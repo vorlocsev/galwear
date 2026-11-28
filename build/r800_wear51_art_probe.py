@@ -253,7 +253,7 @@ def evaluate_case(name,rc,out,err,records,timeout,capped,staged):
     return ("ARGUMENT_HANDLER_OBSERVED" if clean and marker else "REVIEW_REQUIRED"),marker,[]
 
 
-def sandbox_command(qemu,bwrap,guest,logdir,args,boot_output=None):
+def sandbox_command(qemu,bwrap,guest,logdir,args,boot_output=None,*,vm_data=False):
     # QEMU 6.2 implements /proc/self/{stat,cmdline,maps,auxv} using
     # mkstemp in TMPDIR (default /tmp), then unlinks the backing file.
     # A private tmpfs is required even for otherwise read-only probes.
@@ -265,6 +265,12 @@ def sandbox_command(qemu,bwrap,guest,logdir,args,boot_output=None):
              "-E","ANDROID_ROOT=/system","-E","ANDROID_ART_ROOT=/apex/com.android.art",
              "-E","ANDROID_RUNTIME_ROOT=/apex/com.android.runtime",
              "-E","ANDROID_DATA=/data","-E","ANDROID_LOG_TAGS=*:v",*args]
+    if vm_data:
+        if boot_output is not None:
+            raise ValueError("VM data roots are independent of compiler output")
+        where=command.index(args[0])
+        command[where:where]=["-E","ANDROID_I18N_ROOT=/apex/com.android.i18n",
+                              "-E","ANDROID_TZDATA_ROOT=/apex/com.android.tzdata"]
     if boot_output is not None:
         where=command.index("--chdir")
         command[where:where]=["--bind",str(boot_output),"/data"]
@@ -288,7 +294,8 @@ def run_case(qemu,bwrap,guest,scratch,name,args,staged,*,boot_output=None):
         with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as sink:
             sink.bind(str(Path(logdir)/"logdw"))
             sink.setblocking(False)
-            command=sandbox_command(qemu,bwrap,guest,logdir,args,boot_output)
+            command=sandbox_command(qemu,bwrap,guest,logdir,args,boot_output,
+                                    vm_data=name in ("vm-java","vm-missing-class"))
             if boot_output is not None:
                 from r800_wear51_art_boot_probe import MAX_OUTPUT
                 file_limit=MAX_OUTPUT
@@ -359,7 +366,7 @@ def probe(sources,graph,scratch,source,pin,*,qemu_compare=None):
     qemu,bwrap=shutil.which("qemu-arm-static"),shutil.which("bwrap")
     if not qemu or not bwrap:
         raise ValueError("Isolated QEMU unavailable")
-    if set(sources)-{"i18n","neuralnetworks"}!=set(PREFIX)-{"i18n","neuralnetworks"} or graph["status"]!="SELECTED_ART_DEPENDENCY_CANDIDATES_ONLY" or graph["review"]:
+    if set(sources)-{"i18n","neuralnetworks","tzdata"}!=set(PREFIX)-{"i18n","neuralnetworks"} or graph["status"]!="SELECTED_ART_DEPENDENCY_CANDIDATES_ONLY" or graph["review"]:
         raise ValueError("Incomplete ART candidate graph")
     if any(not e["eligible_candidates"] for e in graph["edges"]):
         raise ValueError("Missing eligible ART provider")

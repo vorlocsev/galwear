@@ -49,6 +49,27 @@ class JavaFixtureTests(unittest.TestCase):
         with patch.object(vm,"list_directory",return_value={"entries":{"libicu_jni.so":{"type":"regular"}}}),self.assertRaises(ValueError):
             vm.icu_jni_root(sources)
 
+    def test_original_locale_data_staging(self):
+        sources={p:("debugfs",p,"scratch") for p in ("i18n","tzdata")}
+        icu="icudt75l.dat"
+        def load(tool,image,path,limit,scratch):
+            return (image+path).encode()
+        with tempfile.TemporaryDirectory() as tmp:
+            guest=Path(tmp)
+            with patch.object(vm,"list_directory",return_value={"entries":{icu:{"type":"regular"}}}), patch.object(vm,"ext4_member",side_effect=load):
+                report=vm.stage_locale_data(sources,guest)
+            self.assertEqual(len(report["members"]),1+len(vm.TZ_MEMBERS))
+            self.assertEqual(report["tz_format_major"],8)
+            for path,row in report["members"].items():
+                target=guest/path.lstrip("/")
+                self.assertEqual(vm.sha(target.read_bytes()),row["sha256"])
+                self.assertEqual(target.stat().st_mode & 0o777,0o444)
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(vm,"list_directory",return_value={"entries":{icu:{"type":"symlink"}}}),self.assertRaises(ValueError):
+                vm.stage_locale_data(sources,Path(tmp))
+            with patch.object(vm,"list_directory",return_value={"entries":{icu:{"type":"regular"}}}),patch.object(vm,"ext4_member",return_value=None),self.assertRaises(ValueError):
+                vm.stage_locale_data(sources,Path(tmp))
+
     def test_arm32_public_preload_selection(self):
         raw=b"# original\nlibandroid.so\nlib32.so 32\nlib64.so 64\nlibskip.so nopreload\nlibskip32.so 32 nopreload\nlibandroid.so\n"
         self.assertEqual(vm.preload_names(raw),["libandroid.so","lib32.so"])

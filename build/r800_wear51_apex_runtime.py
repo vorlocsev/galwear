@@ -31,6 +31,8 @@ MODULES={
         ("/lib/libstatspull.so","/lib/libstatssocket.so")),
     "com.android.i18n":("/system/apex/com.android.i18n.apex",
         ("/lib/libicu.so","/lib/libicuuc.so","/lib/libicui18n.so")),
+    "com.android.tzdata":("/system/apex/com.google.android.tzdata6.apex",
+        ("/etc/tz/versioned/8/tz_version","/etc/tz/versioned/8/tzdata")),
     "com.android.neuralnetworks":("/system/apex/com.google.android.neuralnetworks.apex",
         ("/lib/libneuralnetworks.so",)),
     "com.android.art":("/system/apex/com.google.android.art.apex",
@@ -76,8 +78,8 @@ def audit(image,pin,source,output,*,probe_art=False,qemu_compare=None):
                 del raw
                 directory=scratch/module
                 directory.mkdir()
-                if nested is not None and module not in ("com.android.art","com.android.os.statsd","com.android.i18n","com.android.neuralnetworks"):
-                    raise ValueError("Nested wrapper only supported for selected ART, StatsD, i18n and NNAPI")
+                if nested is not None and module not in ("com.android.art","com.android.os.statsd","com.android.i18n","com.android.neuralnetworks","com.android.tzdata"):
+                    raise ValueError("Nested wrapper only supported for selected ART, StatsD, i18n, NNAPI and tzdata")
                 actual_pin=row["container"].get("nested_sha256",row["package_sha256"])
                 def read_partition(requested,limit):
                     if requested!=path:
@@ -111,7 +113,7 @@ def audit(image,pin,source,output,*,probe_art=False,qemu_compare=None):
                 row["reason"]=str(exc)
         if {"system","runtime","art"} <= set(sources):
             try:
-                art_dependencies=art_dependency_audit({k:v for k,v in sources.items() if k not in ("i18n","neuralnetworks")})
+                art_dependencies=art_dependency_audit({k:v for k,v in sources.items() if k not in ("i18n","neuralnetworks","tzdata")})
                 for reader in readers:
                     reader.verify_unchanged()
             except (OverflowError,) + ERRORS as exc:

@@ -216,6 +216,19 @@ class ArtProbeTests(unittest.TestCase):
         self.assertNotIn("--share-net",cmd)
         self.assertEqual(cmd.count("--ro-bind"),3)
 
+    def test_vm_locale_roots_only_on_explicit_vm_command(self):
+        args=["/apex/com.android.art/bin/dalvikvm32"]
+        baseline=probe.sandbox_command("/host/qemu","bwrap",Path("/private/guest"),"/private/log",args)
+        cfg=probe.sandbox_command("/host/qemu","bwrap",Path("/private/guest"),"/private/log",args,vm_data=True)
+        for value in ("ANDROID_I18N_ROOT=/apex/com.android.i18n","ANDROID_TZDATA_ROOT=/apex/com.android.tzdata"):
+            self.assertIn(value,cfg)
+            self.assertNotIn(value,baseline)
+            self.assertEqual(cfg[cfg.index(value)-1],"-E")
+        self.assertNotIn("--bind",cfg)
+        self.assertEqual(cfg[-1],args[0])
+        with self.assertRaises(ValueError):
+            probe.sandbox_command("/host/qemu","bwrap",Path("/private/guest"),"/private/log",args,Path("/private/output"),vm_data=True)
+
     def test_boot_output_only_writable_host_bind(self):
         cmd=probe.sandbox_command("/host/qemu","bwrap",Path("/private/guest"),
                                   "/private/log",["/apex/com.android.art/bin/dex2oat32"],

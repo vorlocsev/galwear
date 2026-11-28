@@ -116,8 +116,8 @@ def walk(load, candidates, roots=ROOTS, runtime_loads=None, *, public_preloads=(
 
 def audit(sources,*,roots=ROOTS,public_preloads=()):
     """sources: fixed labels -> (debugfs, private image, private scratch)."""
-    if not {"system","runtime","art"} <= set(sources) <= {"system","runtime","art","statsd","i18n","neuralnetworks"}:
-        raise ValueError("Expected selected System, Runtime, ART and optional StatsD, i18n and NNAPI filesystems")
+    if not {"system","runtime","art"} <= set(sources) <= {"system","runtime","art","statsd","i18n","neuralnetworks","tzdata"}:
+        raise ValueError("Expected selected System, Runtime, ART and optional StatsD, i18n, NNAPI and data-only tzdata filesystems")
     dirs={"system":("/system/lib",),
           "runtime":("/lib/bionic","/lib","/bin"),
           "art":("/lib",)}

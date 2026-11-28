@@ -5,6 +5,7 @@ No native-code execution claim: explicitly use the interpreter and a private
 verify-mode boot image. All generated and original binary files stay temporary.
 """
 import hashlib
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -84,6 +85,43 @@ def icu_jni_root(sources):
     return found[0]
 
 
+TZ8="/etc/tz/versioned/8"
+TZ_MEMBERS=(TZ8+"/tz_version",TZ8+"/tzdata",TZ8+"/tzlookup.xml",
+            TZ8+"/telephonylookup.xml",*(TZ8+"/icu/"+n for n in
+            ("metaZones.res","windowsZones.res","zoneinfo64.res","timezoneTypes.res")))
+MAX_DATA_BYTES=64*1024**2
+
+
+def stage_locale_data(sources,guest):
+    """Stage selected original Android 15 data only; no host ICU/TZ fallback."""
+    tool,image,workspace=sources["i18n"]
+    entries=list_directory(tool,image,"/etc/icu")["entries"]
+    icu=[n for n,v in entries.items() if v.get("type")=="regular"
+         and re.fullmatch(r"icudt[0-9]{2,3}l\.dat",n)]
+    if len(icu)!=1:
+        raise ValueError("Original ICU data missing or ambiguous: "+str(icu))
+    selections=[("i18n","/etc/icu/"+icu[0]),*(("tzdata",p) for p in TZ_MEMBERS)]
+    evidence={}
+    total=0
+    for label,path in selections:
+        tool,image,workspace=sources[label]
+        raw=ext4_member(tool,image,path,MAX_DATA_BYTES-total,workspace)
+        if not raw or len(raw)>MAX_DATA_BYTES-total:
+            raise ValueError("Original locale member missing or exceeds budget: "+path)
+        total+=len(raw)
+        rel="/apex/com.android."+label+path
+        target=guest/rel.lstrip("/")
+        target.parent.mkdir(parents=True,exist_ok=True)
+        with target.open("xb") as stream:
+            stream.write(raw)
+        target.chmod(0o444)
+        if read_regular(target,MAX_DATA_BYTES)!=raw:
+            raise ValueError("Locale data staging mismatch: "+path)
+        evidence[rel]={"source":label,"bytes":len(raw),"sha256":sha(raw)}
+    return {"status":"ORIGINAL_READ_ONLY_LOCALE_DATA","members":evidence,"bytes":total,
+            "tz_format_major":8}
+
+
 def vm_arguments(classpath,cls):
     if cls not in (CLASS,MISSING_CLASS):
         raise ValueError("Unexpected synthetic Java class")
@@ -152,6 +190,7 @@ def experiment(sources,guest,scratch,boot_dir,boot_result,jars,qemu,bwrap):
             result["public_libraries"]=stage_public_libraries(sources,vm_guest)
             if result["public_libraries"]["sha256"]!=result["public_preloads"]["sha256"]:
                 raise ValueError("Public preload config changed")
+            result["locale_data"]=stage_locale_data(sources,vm_guest)
             cfg=config(objects,vm_oat=True,public_preloads=names)
             (vm_guest/"linkerconfig/ld.config.txt").write_text(cfg)
             data=vm_guest/"data"
