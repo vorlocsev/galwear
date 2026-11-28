@@ -11,6 +11,7 @@ import subprocess
 
 from r800_android_linker_audit import inspect
 from r800_framework_inventory import ext4_member, MAX_MEMBER
+from r800_extract_ext4 import locate
 from r800_pixel_runtime_layout import list_directory
 
 NAME=re.compile(r"[A-Za-z0-9_.+~@-]{1,255}")
@@ -161,13 +162,26 @@ def audit(sources,*,roots=ROOTS,public_preloads=(),zygote=False):
 def audit_zygote(sources):
     """Discover the original app_process32 closure without executing it."""
     tool,image,scratch=sources["system"]
-    entry=list_directory(tool,image,"/system/bin")["entries"].get("app_process32",{})
-    result={"status":"REVIEW_REQUIRED","root":ZYGOTE_ROOT,"entry":entry,
+    result={"status":"REVIEW_REQUIRED","root":ZYGOTE_ROOT,"entry":{},
             "zygote_executed":False,"namespace_resolution_verified":False,"safe_to_flash":False}
-    if entry.get("type")!="regular":
-        result["reason"]="Original regular app_process32 not observed"
+    # The donor /system/bin listing contains metadata not handled by the
+    # strict general directory parser (run 46184760527). The root is fixed:
+    # validate its exact inode/type/size instead of relaxing directory rules.
+    try:
+        found=locate(tool,image,"/system/bin/app_process32",MAX_MEMBER)
+        if found is None:
+            result["reason"]="Original regular app_process32 not observed"
+            return result
+        inode,size=found
+        result["entry"]={"type":"regular","inode":inode,"bytes":size}
+        closure=audit(sources,roots=(ZYGOTE_ROOT,),zygote=True)
+    except (ValueError,OSError,RuntimeError,OverflowError,subprocess.SubprocessError) as exc:
+        result["reason"]=str(exc)
         return result
-    closure=audit(sources,roots=(ZYGOTE_ROOT,),zygote=True)
+    root=closure["objects"].get(ZYGOTE_ROOT)
+    if root is not None and root.get("bytes")!=size:
+        result["reason"]="app_process32 size differs from original inode metadata"
+        return result
     result["graph"]=closure
     result["unresolved"]=[e for e in closure["edges"] if not e["eligible_candidates"]]
     if ZYGOTE_ROOT in closure["objects"] and not closure["review"] and not result["unresolved"]:

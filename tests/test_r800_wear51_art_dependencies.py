@@ -129,14 +129,19 @@ class ArtDependenciesTests(unittest.TestCase):
     def test_zygote_requires_original_regular_entrypoint(self):
         sources={"system":("debugfs","system","scratch")}
         root=graph.ZYGOTE_ROOT
-        with patch.object(graph,"list_directory",return_value={"entries":{"app_process32":{"type":"symlink"}}}),patch.object(graph,"audit") as audit:
-            self.assertEqual(graph.audit_zygote(sources)["status"],"REVIEW_REQUIRED")
-            audit.assert_not_called()
-        with patch.object(graph,"list_directory",return_value={"entries":{"app_process32":{"type":"regular"}}}),patch.object(graph,"audit",return_value={"objects":{root:{}}, "review":{}, "edges":[]}) as audit:
+        for invalid in (None,ValueError("Expected regular donor file")):
+            with patch.object(graph,"locate",side_effect=invalid if isinstance(invalid,Exception) else None,return_value=None),patch.object(graph,"audit") as audit:
+                self.assertEqual(graph.audit_zygote(sources)["status"],"REVIEW_REQUIRED")
+                audit.assert_not_called()
+        with patch.object(graph,"locate",return_value=(42,10516)) as locate,patch.object(graph,"list_directory",side_effect=ValueError("Invalid directory metadata")),patch.object(graph,"audit",return_value={"objects":{root:{"bytes":10516}}, "review":{}, "edges":[]}) as audit:
             result=graph.audit_zygote(sources)
             self.assertEqual(result["status"],"APP_PROCESS32_STATIC_CANDIDATES_ONLY")
             self.assertFalse(result["zygote_executed"])
+            self.assertEqual(result["entry"],{"type":"regular","inode":42,"bytes":10516})
+            locate.assert_called_once_with("debugfs","system","/system/bin/app_process32",graph.MAX_MEMBER)
             audit.assert_called_once_with(sources,roots=(root,),zygote=True)
+        with patch.object(graph,"locate",return_value=(42,10516)),patch.object(graph,"audit",return_value={"objects":{root:{"bytes":1}}, "review":{}, "edges":[]}):
+            self.assertEqual(graph.audit_zygote(sources)["status"],"REVIEW_REQUIRED")
 
     def test_zygote_budget_is_independent_and_root_scoped(self):
         root=graph.ZYGOTE_ROOT
