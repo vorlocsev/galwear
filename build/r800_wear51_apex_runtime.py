@@ -219,7 +219,8 @@ def audit(image,pin,source,output,*,probe_art=False,qemu_compare=None):
                 art_startup=probe(sources,art_dependencies,scratch,source,pin,qemu_compare=qemu_compare)
                 if qemu_compare is not None and zygote_graph["status"]=="APP_PROCESS32_STATIC_CANDIDATES_ONLY":
                     from r800_wear51_art_probe import zygote_linker_probe
-                    zygote_link=zygote_linker_probe(sources,zygote_graph,scratch,qemu_compare)
+                    zygote_link=zygote_linker_probe(sources,zygote_graph,scratch,qemu_compare,
+                        cp_sources=cp_sources,cp_inventory=zygote["classpath_fragments"])
                 for reader in readers:
                     reader.verify_unchanged()
             except (OverflowError,) + ERRORS as exc:

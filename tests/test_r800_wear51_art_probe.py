@@ -525,6 +525,50 @@ class ArtProbeTests(unittest.TestCase):
         from r800_wear51_java_fixture import build
         self.assertEqual(cp.dex_defined_targets(build()),[])
 
+    def test_connectivity_experiment_requires_original_fragment_and_version_properties(self):
+        import tempfile
+        from unittest.mock import patch
+        row={"status":"REVIEW_REQUIRED","exit_code":134,"timeout":False,"output_capped":False,
+             "logdw_records":[{"message":"FATAL EXCEPTION: main\\njava.lang.NoClassDefFoundError: Class not found using the boot class loader"}]}
+        self.assertTrue(probe.needs_connectivity(row))
+        self.assertFalse(probe.needs_connectivity(dict(row,logdw_records=[])))
+        self.assertEqual(probe.app_classpath(framework=True,connectivity=True),
+                         probe.app_classpath(framework=True)+list(probe.TETHERING_JARS))
+        with self.assertRaises(ValueError):
+            probe.app_classpath(connectivity=True)
+        owner="com.android.tethering"
+        fragment=b"fragment"
+        raw={p:p.encode() for p in probe.TETHERING_JARS}
+        members={p:{"bytes":len(v),"sha256":probe.sha(v),"dex_entries":["classes.dex"],
+                    "defined_targets":{"Landroid/net/TrafficStats;":["classes.dex"]} if p==probe.TETHERING_JARS[1] else {},
+                    "bytecode_verified":False} for p,v in raw.items()}
+        inventory={"status":"SELECTED_CLASSPATH_FRAGMENTS_ONLY",
+                   "tethering_apex":{"status":"ORIGINAL_TETHERING_APEX_STATIC_ONLY"},
+                   "fragments":{owner+":/etc/classpaths/bootclasspath.pb":{
+                       "status":"ORIGINAL_FRAGMENT_PARSED","sha256":probe.sha(fragment),
+                       "entries":[{"path":p,"classpath":"BOOTCLASSPATH","eligible_api35":True} for p in probe.TETHERING_JARS]}},
+                   "selected_jar_classes":{p:{"status":"ORIGINAL_CLASS_DEFINITIONS_ONLY",**v} for p,v in members.items()}}
+        with tempfile.TemporaryDirectory() as tmp:
+            guest=Path(tmp)
+            with patch.object(probe,"ext4_member",side_effect=lambda t,i,p,l,w:fragment if p.startswith("/etc/") else raw["/apex/"+owner+p]),patch("r800_wear51_classpath.jar_targets",side_effect=lambda v,p:members[p]):
+                self.assertEqual(probe.stage_app_connectivity({owner:("t","i","w")},inventory,guest)["members"],members)
+                inventory["fragments"][owner+":/etc/classpaths/bootclasspath.pb"]["entries"].reverse()
+                with self.assertRaises(ValueError):
+                    probe.stage_app_connectivity({owner:("t","i","w")},inventory,guest)
+            prop=guest/probe.VERSION_PROPERTY_FIXTURE.lstrip("/")
+            prop.parent.mkdir()
+            prop.write_bytes(bytes(probe.PROPERTY_AREA_BYTES))
+            prop.chmod(0o444)
+            args=probe.app_process_arguments(framework=True,connectivity=True)
+            cmd=probe.sandbox_command("/host/qemu","bwrap",guest,"/private/log",args,
+                app_tool=True,property_fixture=True,framework=True,version_properties=True,connectivity=True)
+            self.assertIn("BOOTCLASSPATH="+":".join(probe.app_classpath(framework=True,connectivity=True)),cmd)
+            self.assertNotIn("--bind",cmd)
+            with self.assertRaises(ValueError):
+                probe.sandbox_command("/host/qemu","bwrap",guest,"/private/log",args,app_tool=True,
+                    property_fixture=True,framework=True,connectivity=True)
+        self.assertEqual(probe.case_file_limit("app-process-connectivity"),64*1024**2)
+
     def test_missing_statsd(self):
         data=objects()
         del data["statsd:/lib/libstatspull.so"]

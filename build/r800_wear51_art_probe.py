@@ -27,7 +27,9 @@ VM="art:/bin/dalvikvm32"
 STUB="system:/system/lib/ld-android.so"
 LIMIT=2*1024**2
 APP_PROPERTY_FSIZE_LIMIT=64*1024**2
-PROPERTY_CASES=("app-process-properties","app-process-properties-fsize","app-process-framework","app-process-framework-version")
+PROPERTY_CASES=("app-process-properties","app-process-properties-fsize","app-process-framework","app-process-framework-version","app-process-connectivity")
+TETHERING_JARS=tuple("/apex/com.android.tethering/javalib/"+n for n in (
+    "framework-connectivity.jar","framework-connectivity-t.jar","framework-tethering.jar"))
 APP_FRAMEWORK_JAR="/system/framework/framework.jar"
 TAIL=16384
 LOG_LIMIT=1024*1024
@@ -441,9 +443,65 @@ def legacy_readonly_property_area(values):
     return (header+data).ljust(PROPERTY_AREA_BYTES,b"\0")
 
 
-def app_classpath(*,framework=False):
+def app_classpath(*,framework=False,connectivity=False):
     from r800_wear51_art_boot_probe import boot_classpath
-    return boot_classpath(include_icu=True)+([APP_FRAMEWORK_JAR] if framework else [])
+    if connectivity and not framework:
+        raise ValueError("Connectivity experiment requires framework")
+    return boot_classpath(include_icu=True)+([APP_FRAMEWORK_JAR] if framework else [])+(
+        list(TETHERING_JARS) if connectivity else [])
+
+
+def needs_connectivity(case):
+    messages="\n".join(row["message"] for row in case["logdw_records"])
+    return (case["status"]=="REVIEW_REQUIRED" and case["exit_code"]==134 and
+            case["timeout"] is False and case["output_capped"] is False and
+            "NoClassDefFoundError: Class not found using the boot class loader" in messages
+            and "FATAL EXCEPTION: main" in messages)
+
+
+def stage_app_connectivity(cp_sources,inventory,guest):
+    """Add the exact observed tethering fragment, preserving original JAR order."""
+    from r800_wear51_classpath import jar_targets, MAX_FRAGMENT
+    if inventory["status"]!="SELECTED_CLASSPATH_FRAGMENTS_ONLY":
+        raise ValueError("Verified selected classpath inventory required")
+    owner="com.android.tethering"
+    if inventory["tethering_apex"]["status"]!="ORIGINAL_TETHERING_APEX_STATIC_ONLY":
+        raise ValueError("Original tethering APEX required")
+    fragment=inventory["fragments"][owner+":/etc/classpaths/bootclasspath.pb"]
+    if fragment["status"]!="ORIGINAL_FRAGMENT_PARSED" or tuple(
+            r["path"] for r in fragment["entries"] if r["classpath"]=="BOOTCLASSPATH"
+            and r["eligible_api35"] is True)!=TETHERING_JARS:
+        raise ValueError("Unexpected original Tethering Boot Classpath")
+    tool,image,workspace=cp_sources[owner]
+    raw=ext4_member(tool,image,"/etc/classpaths/bootclasspath.pb",MAX_FRAGMENT,workspace)
+    if raw is None or sha(raw)!=fragment["sha256"]:
+        raise ValueError("Original Tethering classpath fragment changed")
+    rows={}
+    total=0
+    for path in TETHERING_JARS:
+        expected=inventory["selected_jar_classes"][path]
+        if expected["status"]!="ORIGINAL_CLASS_DEFINITIONS_ONLY":
+            raise ValueError("Original connectivity JAR evidence missing")
+        raw=ext4_member(tool,image,"/javalib/"+path.rsplit("/",1)[1],MAX_MEMBER,workspace)
+        if raw is None or len(raw)!=expected["bytes"] or sha(raw)!=expected["sha256"]:
+            raise ValueError("Original connectivity JAR changed: "+path)
+        total+=len(raw)
+        if total>32*1024**2:
+            raise ValueError("Connectivity JAR staging budget exceeded")
+        observed=jar_targets(raw,path)
+        if observed!={k:v for k,v in expected.items() if k!="status"}:
+            raise ValueError("Connectivity JAR class evidence changed")
+        target=guest/path.lstrip("/")
+        target.parent.mkdir(parents=True,exist_ok=True)
+        with target.open("xb") as stream:
+            stream.write(raw)
+        target.chmod(0o444)
+        rows[path]=observed
+    if "Landroid/net/TrafficStats;" not in rows[TETHERING_JARS[1]]["defined_targets"]:
+        raise ValueError("Original TrafficStats definition not observed")
+    return {"status":"ORIGINAL_TETHERING_BOOT_FRAGMENT_ONLY","members":rows,
+            "fragment_sha256":fragment["sha256"],"full_device_boot_classpath_verified":False,
+            "missing_runtime_class_identified":False}
 
 
 def stage_app_framework(sources,guest):
@@ -471,15 +529,15 @@ def needs_framework(case):
             "Unable to find class com/android/internal/os/ApplicationSharedMemory" in case["stderr_tail"])
 
 
-def app_process_arguments(*,framework=False):
+def app_process_arguments(*,framework=False,connectivity=False):
     """Only the fixed synthetic class, never Zygote or System Server mode."""
     from r800_wear51_java_fixture import CLASS
     return [guest_path(ZYGOTE_ROOT),"-Xint",
-            "-Xbootclasspath:"+":".join(app_classpath(framework=framework)),
+            "-Xbootclasspath:"+":".join(app_classpath(framework=framework,connectivity=connectivity)),
             "-cp","/data/probe.dex","/system/bin",CLASS]
 
 
-def app_process_tool(sources,guest,scratch,qemu,bwrap,staged):
+def app_process_tool(sources,guest,scratch,qemu,bwrap,staged,*,cp_sources=None,cp_inventory=None):
     result={"status":"REVIEW_REQUIRED","java_code_executed":False,
             "zygote_executed":False,"android_boot_tested":False,"safe_to_flash":False}
     try:
@@ -619,12 +677,29 @@ def app_process_tool(sources,guest,scratch,qemu,bwrap,staged):
                         raise ValueError("Original framework archive changed")
                     if result["framework_version_case"]["status"]=="APP_PROCESS_JAVA_MARKER_PASS":
                         result.update(status="APP_PROCESS_FRAMEWORK_VERSION_FIXTURE_ONLY",java_code_executed=True)
+                    elif needs_connectivity(result["framework_version_case"]) and cp_sources is not None and cp_inventory is not None:
+                        # TrafficStats is a source-supported candidate, not an
+                        # identified exception descriptor (CI 46191880919).
+                        result["connectivity_jar_evidence"]=stage_app_connectivity(cp_sources,cp_inventory,guest)
+                        args=app_process_arguments(framework=True,connectivity=True)
+                        result["connectivity_arguments"]=args
+                        result["connectivity_case"]=run_case(qemu,bwrap,guest,scratch,
+                            "app-process-connectivity",args,staged)
+                        for path,row in result["connectivity_jar_evidence"]["members"].items():
+                            if sha((guest/path.lstrip("/")).read_bytes())!=row["sha256"]:
+                                raise ValueError("Original connectivity JAR changed after run")
+                        if sha(version_target.read_bytes())!=sha(version_area) or sha(target.read_bytes())!=sha(area):
+                            raise ValueError("Read-only property fixture changed")
+                        if sha((guest/APP_FRAMEWORK_JAR.lstrip("/")).read_bytes())!=result["framework_jar"]["sha256"]:
+                            raise ValueError("Original framework archive changed")
+                        if result["connectivity_case"]["status"]=="APP_PROCESS_JAVA_MARKER_PASS":
+                            result.update(status="APP_PROCESS_CONNECTIVITY_FIXTURE_ONLY",java_code_executed=True)
     except (OSError,ValueError,RuntimeError,KeyError,OverflowError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
     return result
 
 
-def zygote_linker_probe(sources,closure,scratch,qemu_compare):
+def zygote_linker_probe(sources,closure,scratch,qemu_compare,*,cp_sources=None,cp_inventory=None):
     result={"status":"REVIEW_REQUIRED","zygote_executed":False,
             "android_boot_tested":False,"safe_to_flash":False}
     try:
@@ -681,7 +756,8 @@ def zygote_linker_probe(sources,closure,scratch,qemu_compare):
                 raise ValueError("QEMU comparator changed")
             if case["status"]=="MARKER_PASS" and set(objects[ZYGOTE_ROOT]["needed"])<={p.rsplit("/",1)[-1] for p in case["resolved_paths"]}:
                 result["status"]="APP_PROCESS32_LINKER_LIST_ONLY"
-                result["app_process_tool"]=app_process_tool(sources,guest,private,str(qemu),bwrap,staged)
+                result["app_process_tool"]=app_process_tool(sources,guest,private,str(qemu),bwrap,staged,
+                    cp_sources=cp_sources,cp_inventory=cp_inventory)
                 if sha(qemu.read_bytes())!=meta["qemu_sha256"]:
                     raise ValueError("QEMU comparator changed after tool experiment")
     except (OSError,ValueError,RuntimeError,KeyError,OverflowError,subprocess.SubprocessError) as exc:
@@ -771,7 +847,7 @@ def evaluate_case(name,rc,out,err,records,timeout,capped,staged):
     return ("ARGUMENT_HANDLER_OBSERVED" if clean and marker else "REVIEW_REQUIRED"),marker,[]
 
 
-def sandbox_command(qemu,bwrap,guest,logdir,args,boot_output=None,*,vm_data=False,app_tool=False,property_fixture=False,framework=False,version_properties=False):
+def sandbox_command(qemu,bwrap,guest,logdir,args,boot_output=None,*,vm_data=False,app_tool=False,property_fixture=False,framework=False,version_properties=False,connectivity=False):
     # QEMU 6.2 implements /proc/self/{stat,cmdline,maps,auxv} using
     # mkstemp in TMPDIR (default /tmp), then unlinks the backing file.
     # A private tmpfs is required even for otherwise read-only probes.
@@ -783,12 +859,14 @@ def sandbox_command(qemu,bwrap,guest,logdir,args,boot_output=None,*,vm_data=Fals
              "-E","ANDROID_ROOT=/system","-E","ANDROID_ART_ROOT=/apex/com.android.art",
              "-E","ANDROID_RUNTIME_ROOT=/apex/com.android.runtime",
              "-E","ANDROID_DATA=/data","-E","ANDROID_LOG_TAGS=*:v",*args]
+    if connectivity and not (version_properties and framework and property_fixture and app_tool):
+        raise ValueError("Connectivity requires isolated framework version properties")
     if version_properties and not (framework and property_fixture and app_tool):
         raise ValueError("Version properties restricted to framework experiment")
     if framework and (not app_tool or not property_fixture):
         raise ValueError("Framework experiment requires isolated property fixture")
     if property_fixture:
-        if not app_tool or args!=app_process_arguments(framework=framework) or boot_output is not None:
+        if not app_tool or args!=app_process_arguments(framework=framework,connectivity=connectivity) or boot_output is not None:
             raise ValueError("Property fixture restricted to fixed app tool")
         target=guest/(VERSION_PROPERTY_FIXTURE if version_properties else PROPERTY_FIXTURE).lstrip("/")
         if target.is_symlink() or not target.is_file() or target.stat().st_size!=PROPERTY_AREA_BYTES or target.stat().st_mode & 0o222:
@@ -800,10 +878,10 @@ def sandbox_command(qemu,bwrap,guest,logdir,args,boot_output=None,*,vm_data=Fals
         where=command.index("--proc")
         command[where:where]=["--ro-bind",str(target),"/dev/__properties__"]
     if app_tool:
-        if args!=app_process_arguments(framework=framework) or boot_output is not None:
+        if args!=app_process_arguments(framework=framework,connectivity=connectivity) or boot_output is not None:
             raise ValueError("Only fixed non-Zygote app_process tool arguments permitted")
         where=command.index(args[0])
-        command[where:where]=["-E","BOOTCLASSPATH="+":".join(app_classpath(framework=framework))]
+        command[where:where]=["-E","BOOTCLASSPATH="+":".join(app_classpath(framework=framework,connectivity=connectivity))]
         vm_data=True
     if vm_data:
         if boot_output is not None:
@@ -829,7 +907,7 @@ def case_file_limit(name,boot_output=None):
     if boot_output is not None:
         from r800_wear51_art_boot_probe import MAX_OUTPUT
         return MAX_OUTPUT
-    return APP_PROPERTY_FSIZE_LIMIT if name in ("app-process-properties-fsize","app-process-framework","app-process-framework-version") else LIMIT
+    return APP_PROPERTY_FSIZE_LIMIT if name in ("app-process-properties-fsize","app-process-framework","app-process-framework-version","app-process-connectivity") else LIMIT
 
 
 def run_case(qemu,bwrap,guest,scratch,name,args,staged,*,boot_output=None):
@@ -854,8 +932,9 @@ def run_case(qemu,bwrap,guest,scratch,name,args,staged,*,boot_output=None):
                                     vm_data=name in ("vm-java","vm-missing-class"),
                                     app_tool=name in ("app-process-tool",*PROPERTY_CASES),
                                     property_fixture=name in PROPERTY_CASES,
-                                    framework=name in ("app-process-framework","app-process-framework-version"),
-                                    version_properties=name=="app-process-framework-version")
+                                    framework=name in ("app-process-framework","app-process-framework-version","app-process-connectivity"),
+                                    version_properties=name in ("app-process-framework-version","app-process-connectivity"),
+                                    connectivity=name=="app-process-connectivity")
             file_limit=case_file_limit(name,boot_output)
             with stdout.open("xb") as out,stderr.open("xb") as err:
                 proc=subprocess.Popen(command,stdout=out,stderr=err,
