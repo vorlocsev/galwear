@@ -116,6 +116,25 @@ class JavaFixtureTests(unittest.TestCase):
                     vm.stage_public_libraries(sources,guest)
                 self.assertFalse(target.exists())
 
+    def test_interpreter_evidence_rejects_false_pass(self):
+        import copy
+        from r800_wear51_art_boot_probe import boot_classpath
+        cases={"vm-linker-list":{"status":"MARKER_PASS","exit_code":0,"timeout":False,"output_capped":False}}
+        for name,status,cls,code,out,err in (
+            ("vm-java","JAVA_MARKER_PASS",fixture.CLASS,0,fixture.MARKER+"\n",""),
+            ("vm-missing-class","MISSING_CLASS_CONTROL_PASS",fixture.MISSING_CLASS,1,"",
+             "ClassNotFoundException: "+fixture.MISSING_CLASS)):
+            cases[name]={"status":status,"exit_code":code,"timeout":False,"output_capped":False,
+                         "stdout_tail":out,"stderr_tail":err,"logdw_records":[],
+                         "arguments":vm.vm_arguments(boot_classpath(include_icu=True),cls,include_icu=True)}
+        self.assertTrue(vm.verify_interpreter_cases(cases))
+        for key,value in (("stdout_tail",""),("exit_code",1),("timeout",True),("arguments",[]),
+                          ("logdw_records",[{"message":"Runtime aborting"}])):
+            bad=copy.deepcopy(cases)
+            bad["vm-java"][key]=value
+            with self.subTest(key=key),self.assertRaises(ValueError):
+                vm.verify_interpreter_cases(bad)
+
     def test_vm_arguments_and_controls(self):
         cp=[ART_ROOT+"/javalib/"+n for n in BOOT_JARS]
         args=vm.vm_arguments(cp,fixture.CLASS)

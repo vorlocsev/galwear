@@ -43,6 +43,31 @@ REQUIRED_RUNTIME=("/bin/linker","/lib/bionic/libc.so","/lib/bionic/libm.so","/li
 ERRORS=(OSError,ValueError,RuntimeError,KeyError,zipfile.BadZipFile,subprocess.SubprocessError)
 
 
+def zygote_intake(source):
+    """Read-only selected System entrypoints, not a complete boot classpath."""
+    from r800_pixel_runtime_layout import list_directory
+    tool,image,scratch=source
+    result={"status":"SELECTED_ZYGOTE_INPUTS_STATIC_ONLY","members":{},"directories":{},
+            "zygote_executed":False,"full_device_boot_classpath_verified":False,
+            "safe_to_flash":False}
+    for path in ("/system/bin/app_process32","/system/lib/libandroid_runtime.so",
+                 "/system/framework/framework.jar","/system/framework/services.jar",
+                 "/init.environ.rc","/system/etc/init/hw/init.zygote32.rc"):
+        try:
+            raw=ext4_member(tool,image,path,MAX_MEMBER,scratch)
+            result["members"][path]=({"status":"NOT_FOUND"} if raw is None else
+                                     {"status":"OBSERVED",**classify(path,raw)})
+        except ERRORS as exc:
+            result["members"][path]={"status":"REVIEW_REQUIRED","reason":str(exc)}
+    for path in ("/system/etc/classpaths","/system/framework","/system/etc/init/hw"):
+        try:
+            row=list_directory(tool,image,path)
+            result["directories"][path]=row
+        except ERRORS as exc:
+            result["directories"][path]={"status":"REVIEW_REQUIRED","reason":str(exc)}
+    return result
+
+
 def audit(image,pin,source,output,*,probe_art=False,qemu_compare=None):
     if qemu_compare is not None and not probe_art:
         raise ValueError("Comparator requires explicit ART probe")
@@ -64,6 +89,7 @@ def audit(image,pin,source,output,*,probe_art=False,qemu_compare=None):
         private=scratch/"system.img"
         snapshot_image(image,private,pin)
         sources={"system":(tool,private,scratch)}
+        zygote=zygote_intake(sources["system"])
         readers=[]
         for module,(path,paths) in MODULES.items():
             row={"status":"REVIEW_REQUIRED","members":{}}
@@ -138,7 +164,7 @@ def audit(image,pin,source,output,*,probe_art=False,qemu_compare=None):
             raise ValueError("System changed")
     result={"schema":"galwear-r800-wear51-apex-runtime-v1","source_sha":source,
             "system_sha256":pin,"modules":modules,"art_dependencies":art_dependencies,
-            "art_startup":art_startup,"dalvikvm":vm,"status":"REVIEW_REQUIRED",
+            "art_startup":art_startup,"dalvikvm":vm,"zygote_intake":zygote,"status":"REVIEW_REQUIRED",
             "runtime_executed":False,"art_initialized":False,"apex_activation_verified":False,
             "hardware_tested":False,"safe_to_flash":False}
     runtime=modules["com.android.runtime"]

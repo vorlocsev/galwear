@@ -153,6 +153,30 @@ def vm_arguments(classpath,cls,*,include_icu=False):
             "-cp","/data/probe.dex",cls]
 
 
+def verify_interpreter_cases(cases):
+    """Re-evaluate raw case evidence, not merely the stored PASS labels."""
+    from r800_wear51_art_probe import evaluate_case
+    expected={"vm-java":("JAVA_MARKER_PASS",CLASS,0),
+              "vm-missing-class":("MISSING_CLASS_CONTROL_PASS",MISSING_CLASS,1)}
+    if set(cases)!={"vm-linker-list",*expected}:
+        raise ValueError("Unexpected VM case set")
+    linker=cases["vm-linker-list"]
+    if (linker.get("status")!="MARKER_PASS" or linker.get("exit_code")!=0
+            or linker.get("timeout") is not False or linker.get("output_capped") is not False):
+        raise ValueError("VM linker control failed")
+    for name,(status,cls,code) in expected.items():
+        row=cases[name]
+        if (row.get("status")!=status or row.get("exit_code")!=code
+                or row.get("timeout") is not False or row.get("output_capped") is not False
+                or row.get("arguments")!=vm_arguments(boot_classpath(include_icu=True),cls,include_icu=True)):
+            raise ValueError("VM case evidence mismatch: "+name)
+        actual,marker,_=evaluate_case(name,code,row["stdout_tail"],row["stderr_tail"],
+                                      row["logdw_records"],False,False,{})
+        if actual!=status or not marker:
+            raise ValueError("VM raw execution evidence failed: "+name)
+    return True
+
+
 def experiment(sources,guest,scratch,boot_dir,boot_result,jars,qemu,bwrap):
     from r800_wear51_art_probe import guest_path, config, run_case, LINKER, DEX, STUB
     result={"status":"REVIEW_REQUIRED","java_code_executed":False,
@@ -265,6 +289,7 @@ def experiment(sources,guest,scratch,boot_dir,boot_result,jars,qemu,bwrap):
                 cases[name]["arguments"]=args
             if (cases["vm-java"]["status"]=="JAVA_MARKER_PASS" and
                     cases["vm-missing-class"]["status"]=="MISSING_CLASS_CONTROL_PASS"):
+                verify_interpreter_cases(cases)
                 result.update(status="JAVA_INTERPRETER_FIXTURE_ONLY",java_code_executed=True)
     except (OSError,ValueError,RuntimeError,KeyError,OverflowError,subprocess.SubprocessError) as exc:
         result.update(status="REVIEW_REQUIRED",reason=str(exc))

@@ -489,6 +489,36 @@ jobs:
           assert diff["semantic_cause_verified"] is False
           print("WEAR51_ART_DETERMINISM_OBSERVATION",json.dumps(observed,sort_keys=True))
           PY
+      - name: Require original ARM32 Java interpreter fixture and negative control
+        if: always()
+        run: |
+          PYTHONPATH=build python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          from r800_wear51_vm_probe import verify_interpreter_cases
+          from r800_wear51_art_boot_probe import boot_classpath, OUTPUTS
+          from r800_wear51_apex_runtime import SYSTEM_PIN
+          evidence=Path(os.environ["RUNNER_TEMP"])/"wear51-evidence"
+          startup=json.loads((evidence/"art-startup.json").read_text())
+          boot=json.loads((evidence/"art-boot-probe.json").read_text())
+          java=json.loads((evidence/"java-vm-probe.json").read_text())
+          assert startup["source_sha"]==os.environ["GITHUB_SHA"]
+          assert startup["system_sha256"]==SYSTEM_PIN and startup["qemu_cpu"]=="max"
+          assert startup["boot_image_probe"]==boot and boot["comparison"]["java_vm"]==java
+          assert java["status"]=="JAVA_INTERPRETER_FIXTURE_ONLY" and java["java_code_executed"] is True
+          assert java["vm_classpath"]==boot_classpath(include_icu=True)
+          assert java["execution_mode"]=="interpreter"
+          assert not java["graph_summary"]["unresolved"] and not java["graph_summary"]["review"]
+          ext=java["extended_boot"]["result"]
+          assert ext["status"]=="BOOT_OUTPUT_HEADERS_OBSERVED" and ext["exit_code"]==0
+          assert ext["timeout"] is False and ext["output_capped"] is False
+          assert set(ext["output_headers"])==set(OUTPUTS)
+          assert all(v["status"]=="HEADER_OBSERVED" for v in ext["output_headers"].values())
+          assert java["boot_sha256"]=={k:v["sha256"] for k,v in ext["output_headers"].items()}
+          assert verify_interpreter_cases(java["cases"])
+          assert all(java[k] is False for k in ("compiled_java_code_executed","android_boot_tested","safe_to_flash"))
+          print("WEAR51_JAVA_INTERPRETER_FIXTURE_PASS")
+          PY
       - name: Remove original and extracted binary images
         if: always()
         run: rm -rf -- "$RUNNER_TEMP/wear51-intake"
