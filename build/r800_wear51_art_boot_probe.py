@@ -18,6 +18,11 @@ MAX_BOOT_JARS=64*1024**2
 MAX_OUTPUT=64*1024**2
 ART_ROOT="/apex/com.android.art"
 OUTPUTS=("boot.art","boot.oat","boot.vdex")
+ICU_JAR="/apex/com.android.i18n/javalib/core-icu4j.jar"
+
+
+def boot_classpath(*,include_icu=False):
+    return [ART_ROOT+"/javalib/"+n for n in BOOT_JARS]+([ICU_JAR] if include_icu else [])
 
 
 def sha(raw):
@@ -55,10 +60,10 @@ def stage(sources,guest):
         "safe_to_flash":False}
 
 
-def arguments(classpath,*,compiler_filter="verify",force_determinism=False):
+def arguments(classpath,*,compiler_filter="verify",force_determinism=False,include_icu=False):
     if compiler_filter not in ("verify","speed"):
         raise ValueError("Unsupported experimental compiler filter")
-    expected=[ART_ROOT+"/javalib/"+n for n in BOOT_JARS]
+    expected=boot_classpath(include_icu=include_icu)
     if classpath!=expected:
         raise ValueError("Unexpected boot classpath")
     args=[ART_ROOT+"/bin/dex2oat32",

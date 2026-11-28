@@ -38,6 +38,24 @@ class JavaFixtureTests(unittest.TestCase):
         self.assertEqual((ops[0],ops[2],ops[4],ops[6],ops[7]),
                          (0x0062,0x011a,0x206e,0x0010,0x000e))
 
+    def test_icu_java_archive_and_extended_vm_classpath(self):
+        from r800_wear51_art_boot_probe import boot_classpath, ICU_JAR
+        sources={"i18n":("debugfs","i18n","scratch")}
+        raw=b"original fixture"
+        info={"kind":"JAR_DEX_HEADER_INVENTORY_ONLY","dex_entries":["classes.dex"],"sha256":vm.sha(raw)}
+        with tempfile.TemporaryDirectory() as tmp:
+            guest=Path(tmp)
+            with patch.object(vm,"ext4_member",return_value=raw),patch.object(vm,"classify",return_value=info):
+                report=vm.stage_icu_jar(sources,guest)
+            self.assertEqual(report["sha256"],vm.sha(raw))
+            self.assertEqual((guest/ICU_JAR.lstrip("/")).read_bytes(),raw)
+        cp=boot_classpath(include_icu=True)
+        self.assertIn("-Xbootclasspath:"+":".join(cp),vm.vm_arguments(cp,fixture.CLASS,include_icu=True))
+        with self.assertRaises(ValueError):
+            vm.vm_arguments(cp,fixture.CLASS)
+        with self.assertRaises(ValueError):
+            vm.vm_arguments(boot_classpath(),fixture.CLASS,include_icu=True)
+
     def test_icu_jni_root_requires_unique_regular_original(self):
         sources={p:("debugfs",p,"scratch") for p in ("art","i18n")}
         def listing(tool,image,path):

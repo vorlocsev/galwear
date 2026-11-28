@@ -22,6 +22,18 @@ class BootProbeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             probe.arguments(paths,compiler_filter="everything")
 
+    def test_extended_icu_classpath_is_explicit(self):
+        base=probe.boot_classpath()
+        extended=probe.boot_classpath(include_icu=True)
+        self.assertEqual(extended,base+[probe.ICU_JAR])
+        args=probe.arguments(extended,include_icu=True)
+        self.assertEqual([x for x in args if x.startswith("--dex-file=")],
+                         ["--dex-file="+p for p in extended])
+        with self.assertRaises(ValueError):
+            probe.arguments(extended)
+        with self.assertRaises(ValueError):
+            probe.arguments(base,include_icu=True)
+
     def test_observe_headers(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)

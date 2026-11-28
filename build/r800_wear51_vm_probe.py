@@ -11,10 +11,10 @@ import shutil
 import subprocess
 import tempfile
 
-from r800_framework_inventory import ext4_member, MAX_MEMBER
+from r800_framework_inventory import ext4_member, classify, MAX_MEMBER
 from r800_pixel_runtime_layout import list_directory
 from r800_wear51_art_dependencies import audit, ROOTS, NAME, VM_MAX_BYTES, VM_MAX_OBJECTS, MAX_PUBLIC_PRELOADS
-from r800_wear51_art_boot_probe import OUTPUTS, MAX_OUTPUT, ART_ROOT
+from r800_wear51_art_boot_probe import OUTPUTS, MAX_OUTPUT, ART_ROOT, ICU_JAR, boot_classpath, arguments
 from r800_wear51_java_fixture import build, CLASS, MISSING_CLASS
 from r800_android_userspace_preflight import read_regular
 
@@ -122,11 +122,29 @@ def stage_locale_data(sources,guest):
             "tz_format_major":8}
 
 
-def vm_arguments(classpath,cls):
+def stage_icu_jar(sources,guest):
+    """Use original i18n Java classes, not synthetic registration stubs."""
+    tool,image,workspace=sources["i18n"]
+    raw=ext4_member(tool,image,"/javalib/core-icu4j.jar",MAX_MEMBER,workspace)
+    if not raw:
+        raise ValueError("Original ICU Java archive missing")
+    info=classify("/javalib/core-icu4j.jar",raw,validate_dex=True)
+    if info["kind"]!="JAR_DEX_HEADER_INVENTORY_ONLY" or not info["dex_entries"]:
+        raise ValueError("ICU Java archive has no embedded DEX")
+    target=guest/ICU_JAR.lstrip("/")
+    target.parent.mkdir(parents=True,exist_ok=True)
+    with target.open("xb") as stream:
+        stream.write(raw)
+    target.chmod(0o444)
+    if read_regular(target,MAX_MEMBER)!=raw:
+        raise ValueError("ICU Java archive staging mismatch")
+    return {"path":ICU_JAR,"source":"i18n","status":"ORIGINAL_READ_ONLY_JAR",**info}
+
+
+def vm_arguments(classpath,cls,*,include_icu=False):
     if cls not in (CLASS,MISSING_CLASS):
         raise ValueError("Unexpected synthetic Java class")
-    from r800_wear51_art_boot_probe import BOOT_JARS
-    if classpath!=[ART_ROOT+"/javalib/"+n for n in BOOT_JARS]:
+    if classpath!=boot_classpath(include_icu=include_icu):
         raise ValueError("Unexpected selected boot classpath")
     return [ART_ROOT+"/bin/dalvikvm32","-Xint",
             "-Xbootclasspath:"+":".join(classpath),
@@ -163,6 +181,30 @@ def experiment(sources,guest,scratch,boot_dir,boot_result,jars,qemu,bwrap):
             work=Path(tmp)
             vm_guest=work/"guest"
             shutil.copytree(guest,vm_guest,symlinks=True)
+            # Preserve the five-JAR baseline and its independent gates.
+            if jars["classpath"]!=boot_classpath():
+                raise ValueError("Unexpected baseline classpath")
+            for name in OUTPUTS:
+                row=boot_result["output_headers"][name]
+                raw=read_regular(boot_dir/name,MAX_OUTPUT)
+                if row["status"]!="HEADER_OBSERVED" or len(raw)!=row["bytes"] or sha(raw)!=row["sha256"]:
+                    raise ValueError("Baseline boot image changed: "+name)
+            result["icu_jar"]=stage_icu_jar(sources,vm_guest)
+            vm_cp=boot_classpath(include_icu=True)
+            result["vm_classpath"]=vm_cp
+            extended=work/"extended"
+            extended.mkdir()
+            (extended/"data").mkdir()
+            compiler_args=arguments(vm_cp,include_icu=True)
+            # Compile in a separate private output directory before enabling
+            # VM-only namespace changes; never reuse mismatched boot images.
+            extended_result=run_case(qemu,bwrap,vm_guest,extended,"boot-image",
+                                     compiler_args,{},boot_output=extended/"data")
+            result["extended_boot"]={"arguments":compiler_args,"result":extended_result}
+            if extended_result["status"]!="BOOT_OUTPUT_HEADERS_OBSERVED":
+                return result
+            boot_dir=extended/"data"
+            boot_result=extended_result
             staged={}
             total=0
             for key,row in sorted(objects.items()):
@@ -218,7 +260,7 @@ def experiment(sources,guest,scratch,boot_dir,boot_result,jars,qemu,bwrap):
             if cases["vm-linker-list"]["status"]!="MARKER_PASS":
                 return result
             for name,cls in (("vm-java",CLASS),("vm-missing-class",MISSING_CLASS)):
-                args=vm_arguments(jars["classpath"],cls)
+                args=vm_arguments(vm_cp,cls,include_icu=True)
                 cases[name]=run_case(qemu,bwrap,vm_guest,work,name,args,staged)
                 cases[name]["arguments"]=args
             if (cases["vm-java"]["status"]=="JAVA_MARKER_PASS" and
