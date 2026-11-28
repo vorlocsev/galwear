@@ -593,6 +593,17 @@ class ArtProbeTests(unittest.TestCase):
         self.assertFalse(probe.needs_connectivity_jni(dict(row,stderr_tail="other error")))
         self.assertFalse(probe.needs_connectivity_jni(dict(row,timeout=True)))
 
+    def test_art_source_policy_independent_of_connectivity_paths(self):
+        required={"system","runtime","art","statsd"}
+        self.assertTrue(probe.art_sources_valid(required))
+        self.assertTrue(probe.art_sources_valid(required|{"i18n","neuralnetworks","tzdata"}))
+        for missing in required:
+            self.assertFalse(probe.art_sources_valid(required-{missing}))
+        for extra in ("tethering","unknown"):
+            self.assertFalse(probe.art_sources_valid(required|{extra}))
+        self.assertEqual(probe.guest_path(probe.TETHERING_JNI),
+                         "/apex/com.android.tethering/lib/libframework-connectivity-tiramisu-jni.so")
+
     def test_missing_statsd(self):
         data=objects()
         del data["statsd:/lib/libstatspull.so"]

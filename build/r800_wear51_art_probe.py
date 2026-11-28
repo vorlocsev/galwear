@@ -1079,13 +1079,23 @@ def run_case(qemu,bwrap,guest,scratch,name,args,staged,*,boot_output=None):
             "output_headers":artifacts}
 
 
+# Runtime probe source policy is independent of path translation support.
+ART_REQUIRED_SOURCES=frozenset({"system","runtime","art","statsd"})
+ART_OPTIONAL_SOURCES=frozenset({"i18n","neuralnetworks","tzdata"})
+
+
+def art_sources_valid(sources):
+    labels=set(sources)
+    return ART_REQUIRED_SOURCES<=labels<=ART_REQUIRED_SOURCES|ART_OPTIONAL_SOURCES
+
+
 def probe(sources,graph,scratch,source,pin,*,qemu_compare=None):
     if os.geteuid()==0:
         raise ValueError("Non-root execution required")
     qemu,bwrap=shutil.which("qemu-arm-static"),shutil.which("bwrap")
     if not qemu or not bwrap:
         raise ValueError("Isolated QEMU unavailable")
-    if set(sources)-{"i18n","neuralnetworks","tzdata"}!=set(PREFIX)-{"i18n","neuralnetworks"} or graph["status"]!="SELECTED_ART_DEPENDENCY_CANDIDATES_ONLY" or graph["review"]:
+    if not art_sources_valid(sources) or graph["status"]!="SELECTED_ART_DEPENDENCY_CANDIDATES_ONLY" or graph["review"]:
         raise ValueError("Incomplete ART candidate graph")
     if any(not e["eligible_candidates"] for e in graph["edges"]):
         raise ValueError("Missing eligible ART provider")
