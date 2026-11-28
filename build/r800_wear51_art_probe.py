@@ -15,7 +15,7 @@ import struct
 import tempfile
 import time
 
-from r800_framework_inventory import ext4_member, MAX_MEMBER
+from r800_framework_inventory import ext4_member, MAX_MEMBER, classify
 from r800_wear51_art_dependencies import MAX_BYTES, MAX_OBJECTS, NAME, ZYGOTE_ROOT, ZYGOTE_MAX_OBJECTS, ZYGOTE_MAX_BYTES, APP_TOOL_LOADS, RUNTIME_LOADS, APP_BOOT_JNI
 
 PREFIX={"art":"/apex/com.android.art","runtime":"/apex/com.android.runtime",
@@ -27,7 +27,8 @@ VM="art:/bin/dalvikvm32"
 STUB="system:/system/lib/ld-android.so"
 LIMIT=2*1024**2
 APP_PROPERTY_FSIZE_LIMIT=64*1024**2
-PROPERTY_CASES=("app-process-properties","app-process-properties-fsize")
+PROPERTY_CASES=("app-process-properties","app-process-properties-fsize","app-process-framework")
+APP_FRAMEWORK_JAR="/system/framework/framework.jar"
 TAIL=16384
 LOG_LIMIT=1024*1024
 LOG_RECORDS=512
@@ -408,12 +409,41 @@ def legacy_readonly_property_area(values):
     return (header+data).ljust(PROPERTY_AREA_BYTES,b"\0")
 
 
-def app_process_arguments():
-    """Only the fixed synthetic class, never Zygote or System Server mode."""
+def app_classpath(*,framework=False):
     from r800_wear51_art_boot_probe import boot_classpath
+    return boot_classpath(include_icu=True)+([APP_FRAMEWORK_JAR] if framework else [])
+
+
+def stage_app_framework(sources,guest):
+    """Stage only original framework.jar, never a reconstructed class stub."""
+    tool,image,workspace=sources["system"]
+    raw=ext4_member(tool,image,APP_FRAMEWORK_JAR,MAX_MEMBER,workspace)
+    if raw is None:
+        raise ValueError("Original framework.jar unavailable")
+    info=classify(APP_FRAMEWORK_JAR,raw,validate_dex=True,dex_budget=128*1024**2)
+    if info["kind"]!="JAR_DEX_HEADER_INVENTORY_ONLY" or not info["dex_entries"]:
+        raise ValueError("Original framework.jar has no verified DEX headers")
+    target=guest/APP_FRAMEWORK_JAR.lstrip("/")
+    target.parent.mkdir(parents=True,exist_ok=True)
+    with target.open("xb") as stream:
+        stream.write(raw)
+    target.chmod(0o444)
+    if sha(target.read_bytes())!=info["sha256"]:
+        raise ValueError("Staged framework.jar digest mismatch")
+    return {"status":"ORIGINAL_FRAMEWORK_JAR_ONLY","path":APP_FRAMEWORK_JAR,**info}
+
+
+def needs_framework(case):
+    return (case["status"]=="REVIEW_REQUIRED" and case["exit_code"]==134 and
+            case["timeout"] is False and case["output_capped"] is False and
+            "Unable to find class com/android/internal/os/ApplicationSharedMemory" in case["stderr_tail"])
+
+
+def app_process_arguments(*,framework=False):
+    """Only the fixed synthetic class, never Zygote or System Server mode."""
     from r800_wear51_java_fixture import CLASS
     return [guest_path(ZYGOTE_ROOT),"-Xint",
-            "-Xbootclasspath:"+":".join(boot_classpath(include_icu=True)),
+            "-Xbootclasspath:"+":".join(app_classpath(framework=framework)),
             "-cp","/data/probe.dex","/system/bin",CLASS]
 
 
@@ -524,6 +554,20 @@ def app_process_tool(sources,guest,scratch,qemu,bwrap,staged):
                 final_case=result["property_fsize_case"]
             if final_case["status"]=="APP_PROCESS_JAVA_MARKER_PASS":
                 result.update(status="APP_PROCESS_PROPERTY_FIXTURE_ONLY",java_code_executed=True)
+            elif needs_framework(final_case):
+                # The six-JAR ART runtime reached framework JNI registration
+                # in 46190126592. Add exactly one original framework archive.
+                result["framework_jar"]=stage_app_framework(sources,guest)
+                framework_args=app_process_arguments(framework=True)
+                result["framework_arguments"]=framework_args
+                result["framework_case"]=run_case(qemu,bwrap,guest,scratch,
+                    "app-process-framework",framework_args,staged)
+                if sha(target.read_bytes())!=sha(area):
+                    raise ValueError("Read-only property fixture changed")
+                if sha((guest/APP_FRAMEWORK_JAR.lstrip("/")).read_bytes())!=result["framework_jar"]["sha256"]:
+                    raise ValueError("Original framework archive changed")
+                if result["framework_case"]["status"]=="APP_PROCESS_JAVA_MARKER_PASS":
+                    result.update(status="APP_PROCESS_FRAMEWORK_FIXTURE_ONLY",java_code_executed=True)
     except (OSError,ValueError,RuntimeError,KeyError,OverflowError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
     return result
@@ -676,7 +720,7 @@ def evaluate_case(name,rc,out,err,records,timeout,capped,staged):
     return ("ARGUMENT_HANDLER_OBSERVED" if clean and marker else "REVIEW_REQUIRED"),marker,[]
 
 
-def sandbox_command(qemu,bwrap,guest,logdir,args,boot_output=None,*,vm_data=False,app_tool=False,property_fixture=False):
+def sandbox_command(qemu,bwrap,guest,logdir,args,boot_output=None,*,vm_data=False,app_tool=False,property_fixture=False,framework=False):
     # QEMU 6.2 implements /proc/self/{stat,cmdline,maps,auxv} using
     # mkstemp in TMPDIR (default /tmp), then unlinks the backing file.
     # A private tmpfs is required even for otherwise read-only probes.
@@ -688,8 +732,10 @@ def sandbox_command(qemu,bwrap,guest,logdir,args,boot_output=None,*,vm_data=Fals
              "-E","ANDROID_ROOT=/system","-E","ANDROID_ART_ROOT=/apex/com.android.art",
              "-E","ANDROID_RUNTIME_ROOT=/apex/com.android.runtime",
              "-E","ANDROID_DATA=/data","-E","ANDROID_LOG_TAGS=*:v",*args]
+    if framework and (not app_tool or not property_fixture):
+        raise ValueError("Framework experiment requires isolated property fixture")
     if property_fixture:
-        if not app_tool or args!=app_process_arguments() or boot_output is not None:
+        if not app_tool or args!=app_process_arguments(framework=framework) or boot_output is not None:
             raise ValueError("Property fixture restricted to fixed app tool")
         target=guest/PROPERTY_FIXTURE.lstrip("/")
         if target.is_symlink() or not target.is_file() or target.stat().st_size!=PROPERTY_AREA_BYTES or target.stat().st_mode & 0o222:
@@ -701,11 +747,10 @@ def sandbox_command(qemu,bwrap,guest,logdir,args,boot_output=None,*,vm_data=Fals
         where=command.index("--proc")
         command[where:where]=["--ro-bind",str(target),"/dev/__properties__"]
     if app_tool:
-        if args!=app_process_arguments() or boot_output is not None:
+        if args!=app_process_arguments(framework=framework) or boot_output is not None:
             raise ValueError("Only fixed non-Zygote app_process tool arguments permitted")
-        from r800_wear51_art_boot_probe import boot_classpath
         where=command.index(args[0])
-        command[where:where]=["-E","BOOTCLASSPATH="+":".join(boot_classpath(include_icu=True))]
+        command[where:where]=["-E","BOOTCLASSPATH="+":".join(app_classpath(framework=framework))]
         vm_data=True
     if vm_data:
         if boot_output is not None:
@@ -731,7 +776,7 @@ def case_file_limit(name,boot_output=None):
     if boot_output is not None:
         from r800_wear51_art_boot_probe import MAX_OUTPUT
         return MAX_OUTPUT
-    return APP_PROPERTY_FSIZE_LIMIT if name=="app-process-properties-fsize" else LIMIT
+    return APP_PROPERTY_FSIZE_LIMIT if name in ("app-process-properties-fsize","app-process-framework") else LIMIT
 
 
 def run_case(qemu,bwrap,guest,scratch,name,args,staged,*,boot_output=None):
@@ -755,7 +800,8 @@ def run_case(qemu,bwrap,guest,scratch,name,args,staged,*,boot_output=None):
             command=sandbox_command(qemu,bwrap,guest,logdir,args,boot_output,
                                     vm_data=name in ("vm-java","vm-missing-class"),
                                     app_tool=name in ("app-process-tool",*PROPERTY_CASES),
-                                    property_fixture=name in PROPERTY_CASES)
+                                    property_fixture=name in PROPERTY_CASES,
+                                    framework=name=="app-process-framework")
             file_limit=case_file_limit(name,boot_output)
             with stdout.open("xb") as out,stderr.open("xb") as err:
                 proc=subprocess.Popen(command,stdout=out,stderr=err,

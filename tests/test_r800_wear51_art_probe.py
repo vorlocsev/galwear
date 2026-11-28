@@ -315,6 +315,40 @@ class ArtProbeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             probe.selected_system_property_fixture(report)
 
+    def test_app_framework_is_fixed_and_original(self):
+        import tempfile
+        from unittest.mock import patch
+        base=probe.app_classpath()
+        self.assertEqual(probe.app_classpath(framework=True),base+[probe.APP_FRAMEWORK_JAR])
+        row={"status":"REVIEW_REQUIRED","exit_code":134,"timeout":False,"output_capped":False,
+             "stderr_tail":"Unable to find class com/android/internal/os/ApplicationSharedMemory"}
+        self.assertTrue(probe.needs_framework(row))
+        self.assertFalse(probe.needs_framework(dict(row,stderr_tail="other error")))
+        self.assertFalse(probe.needs_framework(dict(row,output_capped=True)))
+        self.assertEqual(probe.case_file_limit("app-process-framework"),64*1024**2)
+        with tempfile.TemporaryDirectory() as tmp:
+            guest=Path(tmp)
+            raw=b"original jar fixture"
+            info={"kind":"JAR_DEX_HEADER_INVENTORY_ONLY","dex_entries":["classes.dex"],"sha256":probe.sha(raw)}
+            with patch.object(probe,"ext4_member",return_value=raw) as reader,patch.object(probe,"classify",return_value=info):
+                staged=probe.stage_app_framework({"system":("tool","image","workspace")},guest)
+                reader.assert_called_once_with("tool","image",probe.APP_FRAMEWORK_JAR,probe.MAX_MEMBER,"workspace")
+                self.assertEqual(staged["sha256"],probe.sha(raw))
+            self.assertEqual((guest/probe.APP_FRAMEWORK_JAR.lstrip("/")).read_bytes(),raw)
+            prop=guest/probe.PROPERTY_FIXTURE.lstrip("/")
+            prop.parent.mkdir()
+            prop.write_bytes(bytes(probe.PROPERTY_AREA_BYTES))
+            prop.chmod(0o444)
+            args=probe.app_process_arguments(framework=True)
+            cmd=probe.sandbox_command("/host/qemu","bwrap",guest,"/private/log",args,
+                                      app_tool=True,property_fixture=True,framework=True)
+            self.assertIn("BOOTCLASSPATH="+":".join(probe.app_classpath(framework=True)),cmd)
+            self.assertIn("-Xbootclasspath:"+":".join(probe.app_classpath(framework=True)),args)
+            self.assertNotIn("--zygote",args)
+            self.assertNotIn("--bind",cmd)
+            with self.assertRaises(ValueError):
+                probe.sandbox_command("/host/qemu","bwrap",guest,"/private/log",args,app_tool=True,framework=True)
+
     def test_app_process_tool_fixed_non_zygote_command(self):
         from r800_wear51_java_fixture import CLASS, MARKER
         from r800_wear51_art_boot_probe import boot_classpath

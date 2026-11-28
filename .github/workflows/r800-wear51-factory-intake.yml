@@ -257,12 +257,12 @@ jobs:
                   print("WEAR51_ZYGOTE_LINKER",json.dumps({k:v for k,v in zl.items() if k not in ("staged_sha256","synthetic_config","case","app_process_tool")},sort_keys=True))
                   if "app_process_tool" in zl:
                       app=zl["app_process_tool"]
-                      print("WEAR51_APP_PROCESS_TOOL",json.dumps({k:v for k,v in app.items() if k not in ("case","property_case","property_fsize_case","art_jars","locale_data","icu_jar","staged_sha256")},sort_keys=True))
+                      print("WEAR51_APP_PROCESS_TOOL",json.dumps({k:v for k,v in app.items() if k not in ("case","property_case","property_fsize_case","framework_case","art_jars","locale_data","icu_jar","staged_sha256")},sort_keys=True))
                       if "case" in app:
                           print("WEAR51_APP_PROCESS_TOOL_CASE",json.dumps({k:v for k,v in app["case"].items() if k!="logdw_records"},sort_keys=True))
                           for record in app["case"].get("logdw_records",[])[:32]:
                               print("WEAR51_APP_PROCESS_TOOL_LOGDW",json.dumps(record,sort_keys=True))
-                      for field,prefix in (("property_case","WEAR51_APP_PROCESS_PROPERTY"),("property_fsize_case","WEAR51_APP_PROCESS_PROPERTY_FSIZE")):
+                      for field,prefix in (("property_case","WEAR51_APP_PROCESS_PROPERTY"),("property_fsize_case","WEAR51_APP_PROCESS_PROPERTY_FSIZE"),("framework_case","WEAR51_APP_PROCESS_FRAMEWORK")):
                           if field in app:
                               print(prefix+"_CASE",json.dumps({k:v for k,v in app[field].items() if k!="logdw_records"},sort_keys=True))
                               for record in app[field].get("logdw_records",[])[:32]:
