@@ -217,6 +217,61 @@ class ArtProbeTests(unittest.TestCase):
         self.assertFalse(result["effective_properties_verified"])
         self.assertFalse(result["property_area_initialized"])
 
+    def test_readonly_property_fixture_layout_and_sandbox(self):
+        import struct
+        import tempfile
+        report={"status":"SYSTEM_PROPERTY_LITERALS_ONLY","conflicts":[],
+                "unique_values":{"ro.system.product.cpu.abilist32":"armeabi-v7a,armeabi",
+                                 "ro.system.product.cpu.abilist64":"",
+                                 "ro.dalvik.vm.native.bridge":"0"}}
+        values=probe.selected_system_property_fixture(report)
+        self.assertEqual(values["ro.product.cpu.abilist32"],"armeabi-v7a,armeabi")
+        self.assertEqual(values["ro.product.cpu.abilist64"],"")
+        raw=probe.legacy_readonly_property_area(values)
+        self.assertEqual(len(raw),probe.PROPERTY_AREA_BYTES)
+        self.assertEqual(struct.unpack_from("<2I",raw,8),(0x504f5250,0xfc6ed0ab))
+        def get(off):
+            return struct.unpack_from("<I",raw,128+off)[0]
+        for name,value in values.items():
+            parent=0
+            for token in name.encode().split(b"."):
+                node=get(parent+16)
+                while node:
+                    length=get(node)
+                    existing=raw[128+node+20:128+node+20+length]
+                    if existing==token:
+                        break
+                    node=get(node+(8 if (len(token),token)<(length,existing) else 12))
+                self.assertNotEqual(node,0)
+                parent=node
+            info=get(parent+4)
+            self.assertNotEqual(info,0)
+            self.assertEqual(get(info)>>24,len(value))
+            self.assertEqual(raw[128+info+4:128+info+4+len(value)],value.encode())
+        self.assertEqual(raw,probe.legacy_readonly_property_area(dict(reversed(list(values.items())))))
+        with self.assertRaises(ValueError):
+            probe.legacy_readonly_property_area({"persist.bad":"1"})
+        with self.assertRaises(ValueError):
+            probe.legacy_readonly_property_area({"ro.foo.bar":"x"*92})
+        with tempfile.TemporaryDirectory() as tmp:
+            guest=Path(tmp)
+            target=guest/probe.PROPERTY_FIXTURE.lstrip("/")
+            target.parent.mkdir()
+            target.write_bytes(raw)
+            target.chmod(0o444)
+            args=probe.app_process_arguments()
+            cmd=probe.sandbox_command("/host/qemu","bwrap",guest,"/private/log",args,app_tool=True,property_fixture=True)
+            self.assertIn("--unshare-all",cmd)
+            self.assertIn("--cap-drop",cmd)
+            self.assertIn("/dev/__properties__",cmd)
+            self.assertNotIn("--bind",cmd)
+            self.assertNotIn("/dev/__properties__",probe.sandbox_command("/host/qemu","bwrap",guest,"/private/log",args,app_tool=True))
+            with self.assertRaises(ValueError):
+                probe.sandbox_command("/host/qemu","bwrap",guest,"/private/log",args,property_fixture=True)
+        report["conflicts"]=["ro.system.product.cpu.abilist32"]
+        with self.assertRaises(ValueError):
+            probe.selected_system_property_fixture(report)
+
     def test_app_process_tool_fixed_non_zygote_command(self):
         from r800_wear51_java_fixture import CLASS, MARKER
         from r800_wear51_art_boot_probe import boot_classpath

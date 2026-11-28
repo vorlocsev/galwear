@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import select
 import socket
+import struct
 import tempfile
 import time
 
@@ -272,6 +273,84 @@ def app_property_literals(sources):
             "effective_properties_verified":False,"property_area_initialized":False}
 
 
+PROPERTY_FIXTURE="/data/galwear-property-area"
+PROPERTY_AREA_BYTES=128*1024
+
+
+def selected_system_property_fixture(report):
+    """System-only recovery-like ABI derivation, not full donor boot defaults.
+
+    AOSP init/property_service.cpp property_initialize_ro_cpu_abilist:
+    product, odm, vendor, system precedence. Only System is available here.
+    Never claim that this subset establishes the effective device properties.
+    """
+    if report["status"]!="SYSTEM_PROPERTY_LITERALS_ONLY" or report["conflicts"]:
+        raise ValueError("Unambiguous original System properties required")
+    values=report["unique_values"]
+    keys=("ro.system.product.cpu.abilist32","ro.system.product.cpu.abilist64",
+          "ro.dalvik.vm.native.bridge")
+    if not all(k in values for k in keys):
+        raise ValueError("Missing selected System property")
+    arm,other,bridge=(values[k] for k in keys)
+    if (not arm or not set(arm.split(","))<={"armeabi-v7a","armeabi"}
+            or "armeabi-v7a" not in arm.split(",") or other!="" or bridge!="0"):
+        raise ValueError("Unexpected original ARM32-only ABI properties")
+    chosen={"ro.product.cpu.abilist":arm,"ro.product.cpu.abilist32":arm,
+            "ro.product.cpu.abilist64":other,"ro.dalvik.vm.native.bridge":bridge}
+    for key,value in chosen.items():
+        if key in values and values[key]!=value:
+            raise ValueError("Conflicting explicit ABI property: "+key)
+    return chosen
+
+
+def legacy_readonly_property_area(values):
+    """Construct a finite single-file, read-only Bionic compatibility fixture.
+
+    Layout: AOSP prop_area.h (247aa6fb1eed95e80a1566e5f9652a2693a6dfbb),
+    prop_info.h and prop_area.cpp. No serialized contexts, writes or service.
+    """
+    if not 1<=len(values)<=16:
+        raise ValueError("Property fixture count outside budget")
+    data=bytearray(20+92) # root node and reserved dirty-value backup
+    def allocate(raw):
+        offset=len(data)
+        data.extend(raw)
+        data.extend(b"\0"*((-len(data))%4))
+        if len(data)>PROPERTY_AREA_BYTES-128:
+            raise ValueError("Property fixture byte budget exceeded")
+        return offset
+    def get(offset):
+        return struct.unpack_from("<I",data,offset)[0]
+    def put(offset,value):
+        struct.pack_into("<I",data,offset,value)
+    for name,value in sorted(values.items()):
+        if not re.fullmatch(r"ro\.[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+",name) or len(name)>128:
+            raise ValueError("Only bounded read-only property names supported")
+        if not isinstance(value,str) or not value.isascii() or len(value)>91 or (value and not value.isprintable()):
+            raise ValueError("Unsupported short property value")
+        parent=0
+        for token in name.encode().split(b"."):
+            link=parent+16
+            while get(link):
+                node=get(link)
+                length=get(node)
+                existing=bytes(data[node+20:node+20+length])
+                if token==existing:
+                    break
+                link=node+(8 if (len(token),token)<(length,existing) else 12)
+            else:
+                node=allocate(struct.pack("<5I",len(token),0,0,0,0)+token+b"\0")
+                put(link,node)
+            parent=node
+        if get(parent+4):
+            raise ValueError("Duplicate property node")
+        raw=value.encode()
+        info=struct.pack("<I",len(raw)<<24)+raw.ljust(92,b"\0")+name.encode()+b"\0"
+        put(parent+4,allocate(info))
+    header=struct.pack("<4I",len(data),len(values),0x504f5250,0xfc6ed0ab)+bytes(112)
+    return (header+data).ljust(PROPERTY_AREA_BYTES,b"\0")
+
+
 def app_process_arguments():
     """Only the fixed synthetic class, never Zygote or System Server mode."""
     from r800_wear51_art_boot_probe import boot_classpath
@@ -350,6 +429,25 @@ def app_process_tool(sources,guest,scratch,qemu,bwrap,staged):
         result["case"]=case
         if case["status"]=="APP_PROCESS_JAVA_MARKER_PASS":
             result.update(status="APP_PROCESS_TOOL_FIXTURE_ONLY",java_code_executed=True)
+        else:
+            # Separate diagnostic run; do not overwrite the original
+            # no-property result or assert full Android property semantics.
+            values=selected_system_property_fixture(result["property_literals"])
+            area=legacy_readonly_property_area(values)
+            target=guest/PROPERTY_FIXTURE.lstrip("/")
+            with target.open("xb") as stream:
+                stream.write(area)
+            target.chmod(0o444)
+            result["property_fixture"]={"status":"LEGACY_READ_ONLY_SYSTEM_SUBSET_ONLY",
+                "values":values,"bytes":len(area),"sha256":sha(area),
+                "guest_uid":0,"guest_gid":0,"capabilities_dropped":True,
+                "property_service_started":False,"selinux_contexts_verified":False,
+                "full_device_defaults_verified":False}
+            result["property_case"]=run_case(qemu,bwrap,guest,scratch,"app-process-properties",args,staged)
+            if sha(target.read_bytes())!=sha(area):
+                raise ValueError("Read-only property fixture changed")
+            if result["property_case"]["status"]=="APP_PROCESS_JAVA_MARKER_PASS":
+                result.update(status="APP_PROCESS_PROPERTY_FIXTURE_ONLY",java_code_executed=True)
     except (OSError,ValueError,RuntimeError,KeyError,OverflowError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
     return result
@@ -473,7 +571,7 @@ def evaluate_case(name,rc,out,err,records,timeout,capped,staged):
                 required<={path.rsplit("/",1)[-1] for path in paths} and
                 all(path.rsplit("/",1)[-1]==soname for soname,path in resolved))
         return ("MARKER_PASS" if clean and marker else "REVIEW_REQUIRED"),marker,sorted(paths)
-    if name=="app-process-tool":
+    if name in ("app-process-tool","app-process-properties"):
         from r800_wear51_java_fixture import MARKER
         marker=(rc==0 and out.splitlines()==[MARKER])
         clean=clean and not re.search(r"Runtime aborting|SIGSEGV|SIGABRT|Assertion.*failed",combined,re.I)
@@ -502,7 +600,7 @@ def evaluate_case(name,rc,out,err,records,timeout,capped,staged):
     return ("ARGUMENT_HANDLER_OBSERVED" if clean and marker else "REVIEW_REQUIRED"),marker,[]
 
 
-def sandbox_command(qemu,bwrap,guest,logdir,args,boot_output=None,*,vm_data=False,app_tool=False):
+def sandbox_command(qemu,bwrap,guest,logdir,args,boot_output=None,*,vm_data=False,app_tool=False,property_fixture=False):
     # QEMU 6.2 implements /proc/self/{stat,cmdline,maps,auxv} using
     # mkstemp in TMPDIR (default /tmp), then unlinks the backing file.
     # A private tmpfs is required even for otherwise read-only probes.
@@ -514,6 +612,18 @@ def sandbox_command(qemu,bwrap,guest,logdir,args,boot_output=None,*,vm_data=Fals
              "-E","ANDROID_ROOT=/system","-E","ANDROID_ART_ROOT=/apex/com.android.art",
              "-E","ANDROID_RUNTIME_ROOT=/apex/com.android.runtime",
              "-E","ANDROID_DATA=/data","-E","ANDROID_LOG_TAGS=*:v",*args]
+    if property_fixture:
+        if not app_tool or args!=app_process_arguments() or boot_output is not None:
+            raise ValueError("Property fixture restricted to fixed app tool")
+        target=guest/PROPERTY_FIXTURE.lstrip("/")
+        if target.is_symlink() or not target.is_file() or target.stat().st_size!=PROPERTY_AREA_BYTES or target.stat().st_mode & 0o222:
+            raise ValueError("Expected private read-only property fixture")
+        # Bionic rejects property areas not owned by UID/GID 0.
+        # Map only the runner's user into its disposable user namespace;
+        # drop all capabilities and bind the single immutable file after /dev.
+        command[1:1]=["--uid","0","--gid","0","--cap-drop","ALL"]
+        where=command.index("--proc")
+        command[where:where]=["--ro-bind",str(target),"/dev/__properties__"]
     if app_tool:
         if args!=app_process_arguments() or boot_output is not None:
             raise ValueError("Only fixed non-Zygote app_process tool arguments permitted")
@@ -552,7 +662,8 @@ def run_case(qemu,bwrap,guest,scratch,name,args,staged,*,boot_output=None):
             sink.setblocking(False)
             command=sandbox_command(qemu,bwrap,guest,logdir,args,boot_output,
                                     vm_data=name in ("vm-java","vm-missing-class"),
-                                    app_tool=name=="app-process-tool")
+                                    app_tool=name in ("app-process-tool","app-process-properties"),
+                                    property_fixture=name=="app-process-properties")
             if boot_output is not None:
                 from r800_wear51_art_boot_probe import MAX_OUTPUT
                 file_limit=MAX_OUTPUT
