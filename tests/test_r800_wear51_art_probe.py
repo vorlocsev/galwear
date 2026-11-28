@@ -407,6 +407,24 @@ class ArtProbeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             probe.sandbox_command("/host/qemu","bwrap",Path("/private/guest"),"/private/log",args,Path("/private/output"),vm_data=True)
 
+    def test_property_fsize_comparison_is_bounded_and_specific(self):
+        import signal
+        from r800_wear51_art_boot_probe import MAX_OUTPUT
+        self.assertEqual(probe.case_file_limit("app-process-properties"),probe.LIMIT)
+        self.assertEqual(probe.case_file_limit("app-process-properties-fsize"),64*1024**2)
+        self.assertEqual(probe.case_file_limit("vm-java"),probe.LIMIT)
+        self.assertEqual(probe.case_file_limit("boot-image",Path("/private/out")),MAX_OUTPUT)
+        with self.assertRaises(ValueError):
+            probe.case_file_limit("app-process-properties-fsize",Path("/private/out"))
+        row={"status":"REVIEW_REQUIRED","exit_code":128+signal.SIGXFSZ,"timeout":False,"output_capped":False}
+        self.assertTrue(probe.should_compare_fsize(row))
+        self.assertTrue(probe.should_compare_fsize(dict(row,exit_code=-signal.SIGXFSZ)))
+        for patch in ({"exit_code":134},{"exit_code":0},{"timeout":True},{"output_capped":True},{"status":"APP_PROCESS_JAVA_MARKER_PASS"}):
+            self.assertFalse(probe.should_compare_fsize(dict(row,**patch)))
+        from r800_wear51_java_fixture import MARKER
+        self.assertEqual(probe.evaluate_case("app-process-properties-fsize",0,MARKER+"\n","",[],False,False,{})[0],"APP_PROCESS_JAVA_MARKER_PASS")
+        self.assertEqual(probe.evaluate_case("app-process-properties-fsize",0,MARKER+"\n","",[],False,True,{})[0],"REVIEW_REQUIRED")
+
     def test_boot_output_only_writable_host_bind(self):
         cmd=probe.sandbox_command("/host/qemu","bwrap",Path("/private/guest"),
                                   "/private/log",["/apex/com.android.art/bin/dex2oat32"],

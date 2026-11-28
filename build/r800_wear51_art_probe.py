@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import select
 import socket
+import signal
 import struct
 import tempfile
 import time
@@ -25,6 +26,8 @@ DEX="art:/bin/dex2oat32"
 VM="art:/bin/dalvikvm32"
 STUB="system:/system/lib/ld-android.so"
 LIMIT=2*1024**2
+APP_PROPERTY_FSIZE_LIMIT=64*1024**2
+PROPERTY_CASES=("app-process-properties","app-process-properties-fsize")
 TAIL=16384
 LOG_LIMIT=1024*1024
 LOG_RECORDS=512
@@ -509,7 +512,17 @@ def app_process_tool(sources,guest,scratch,qemu,bwrap,staged):
             result["property_case"]=run_case(qemu,bwrap,guest,scratch,"app-process-properties",args,staged)
             if sha(target.read_bytes())!=sha(area):
                 raise ValueError("Read-only property fixture changed")
-            if result["property_case"]["status"]=="APP_PROCESS_JAVA_MARKER_PASS":
+            final_case=result["property_case"]
+            if should_compare_fsize(final_case):
+                # CI 46189614586: exit 153, no captured output overflow.
+                # Compare the same isolated inputs with only RLIMIT_FSIZE
+                # changed; no new writable bind, no unlimited retry.
+                result["property_fsize_case"]=run_case(qemu,bwrap,guest,scratch,
+                    "app-process-properties-fsize",args,staged)
+                if sha(target.read_bytes())!=sha(area):
+                    raise ValueError("Read-only property fixture changed")
+                final_case=result["property_fsize_case"]
+            if final_case["status"]=="APP_PROCESS_JAVA_MARKER_PASS":
                 result.update(status="APP_PROCESS_PROPERTY_FIXTURE_ONLY",java_code_executed=True)
     except (OSError,ValueError,RuntimeError,KeyError,OverflowError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
@@ -634,7 +647,7 @@ def evaluate_case(name,rc,out,err,records,timeout,capped,staged):
                 required<={path.rsplit("/",1)[-1] for path in paths} and
                 all(path.rsplit("/",1)[-1]==soname for soname,path in resolved))
         return ("MARKER_PASS" if clean and marker else "REVIEW_REQUIRED"),marker,sorted(paths)
-    if name in ("app-process-tool","app-process-properties"):
+    if name in ("app-process-tool",*PROPERTY_CASES):
         from r800_wear51_java_fixture import MARKER
         marker=(rc==0 and out.splitlines()==[MARKER])
         clean=clean and not re.search(r"Runtime aborting|SIGSEGV|SIGABRT|Assertion.*failed",combined,re.I)
@@ -706,6 +719,21 @@ def sandbox_command(qemu,bwrap,guest,logdir,args,boot_output=None,*,vm_data=Fals
     return command
 
 
+def should_compare_fsize(case):
+    return (case["status"]=="REVIEW_REQUIRED" and
+            case["exit_code"] in (-signal.SIGXFSZ,128+signal.SIGXFSZ) and
+            case["timeout"] is False and case["output_capped"] is False)
+
+
+def case_file_limit(name,boot_output=None):
+    if (name=="boot-image") != (boot_output is not None):
+        raise ValueError("Explicit private output required only for boot image probe")
+    if boot_output is not None:
+        from r800_wear51_art_boot_probe import MAX_OUTPUT
+        return MAX_OUTPUT
+    return APP_PROPERTY_FSIZE_LIMIT if name=="app-process-properties-fsize" else LIMIT
+
+
 def run_case(qemu,bwrap,guest,scratch,name,args,staged,*,boot_output=None):
     if (name=="boot-image") != (boot_output is not None):
         raise ValueError("Explicit private output required only for boot image probe")
@@ -714,6 +742,7 @@ def run_case(qemu,bwrap,guest,scratch,name,args,staged,*,boot_output=None):
     rc=None
     timed_out=False
     log_capped=False
+    stream_capped=False
     packets=0
     received=0
     records=[]
@@ -725,19 +754,19 @@ def run_case(qemu,bwrap,guest,scratch,name,args,staged,*,boot_output=None):
             sink.setblocking(False)
             command=sandbox_command(qemu,bwrap,guest,logdir,args,boot_output,
                                     vm_data=name in ("vm-java","vm-missing-class"),
-                                    app_tool=name in ("app-process-tool","app-process-properties"),
-                                    property_fixture=name=="app-process-properties")
-            if boot_output is not None:
-                from r800_wear51_art_boot_probe import MAX_OUTPUT
-                file_limit=MAX_OUTPUT
-            else:
-                file_limit=LIMIT
+                                    app_tool=name in ("app-process-tool",*PROPERTY_CASES),
+                                    property_fixture=name in PROPERTY_CASES)
+            file_limit=case_file_limit(name,boot_output)
             with stdout.open("xb") as out,stderr.open("xb") as err:
                 proc=subprocess.Popen(command,stdout=out,stderr=err,
                                       preexec_fn=lambda:limit_child(file_limit))
                 deadline=time.monotonic()+(120 if boot_output is not None else 30)
                 try:
                     while True:
+                        if any(p.stat().st_size>=LIMIT for p in (stdout,stderr)):
+                            stream_capped=True
+                            proc.kill()
+                            break
                         if time.monotonic()>=deadline:
                             timed_out=True
                             proc.kill()
@@ -760,7 +789,7 @@ def run_case(qemu,bwrap,guest,scratch,name,args,staged,*,boot_output=None):
                     if proc.poll() is None:
                         proc.kill()
                     rc=proc.wait(timeout=5)
-    capped=log_capped or any(p.stat().st_size>=LIMIT for p in (stdout,stderr))
+    capped=log_capped or stream_capped or any(p.stat().st_size>=LIMIT for p in (stdout,stderr))
     def tail(path):
         with path.open("rb") as stream:
             limit=128*1024 if name=="zygote-linker-list" else TAIL
@@ -784,6 +813,8 @@ def run_case(qemu,bwrap,guest,scratch,name,args,staged,*,boot_output=None):
         artifacts={}
     return {"status":status,"exit_code":rc,"timeout":timed_out,
             "output_capped":capped,"stdout_tail":out,"stderr_tail":err,
+            "file_size_limit_bytes":file_limit,"stdout_bytes":stdout.stat().st_size,
+            "stderr_bytes":stderr.stat().st_size,"stream_limit_bytes":LIMIT,
             "marker_observed":bool(marker),"resolved_paths":paths,
             "logdw_packets":packets,"logdw_bytes":received,
             "logdw_records":records,"logd_service_emulated":False,
