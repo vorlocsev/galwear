@@ -15,7 +15,7 @@ import tempfile
 import time
 
 from r800_framework_inventory import ext4_member, MAX_MEMBER
-from r800_wear51_art_dependencies import MAX_BYTES, MAX_OBJECTS, NAME, ZYGOTE_ROOT, ZYGOTE_MAX_OBJECTS, ZYGOTE_MAX_BYTES, APP_TOOL_LOADS, RUNTIME_LOADS
+from r800_wear51_art_dependencies import MAX_BYTES, MAX_OBJECTS, NAME, ZYGOTE_ROOT, ZYGOTE_MAX_OBJECTS, ZYGOTE_MAX_BYTES, APP_TOOL_LOADS, RUNTIME_LOADS, APP_BOOT_JNI
 
 PREFIX={"art":"/apex/com.android.art","runtime":"/apex/com.android.runtime",
         "statsd":"/apex/com.android.os.statsd","i18n":"/apex/com.android.i18n",
@@ -186,7 +186,7 @@ def config(objects, *, vm_oat=False, public_preloads=()):
     return "\n".join(lines)+"\n"
 
 
-def zygote_config(objects,*,app_tool=False,public_preloads=()):
+def zygote_config(objects,*,app_tool=False,public_preloads=(),boot_jni=False):
     """Separate synthetic System-default linker section; no process launch."""
     names={label:set() for label in PREFIX}
     for key,row in objects.items():
@@ -207,7 +207,7 @@ def zygote_config(objects,*,app_tool=False,public_preloads=()):
     lines=["dir.system = /system/bin","[system]",
            "additional.namespaces = "+",".join(p for p in active if p!="system")]
     public_preloads=tuple(public_preloads)
-    if public_preloads and not app_tool:
+    if (public_preloads or boot_jni) and not app_tool:
         raise ValueError("Public preload facade requires app tool")
     if len(public_preloads)>128 or len(set(public_preloads))!=len(public_preloads) or any(
             not NAME.fullmatch(n) or not n.startswith("lib") or not n.endswith(".so")
@@ -266,6 +266,27 @@ def zygote_config(objects,*,app_tool=False,public_preloads=()):
                       "namespace.system.links = "+",".join(alias(p) for p in imports)])
         for dst,eligible in imports.items():
             lines.append("namespace.system.link."+alias(dst)+".shared_libs = "+":".join(sorted(eligible)))
+    if boot_jni:
+        # The ART namespace owns ART ELF objects. Expose a forwarding-only
+        # APEX name for original boot JNI callers, rather than a second
+        # search path that could create another ART instance.
+        jni=set(APP_BOOT_JNI)|{"libnativehelper.so"}
+        if not jni<=names["art"]:
+            raise ValueError("Missing selected ART boot JNI libraries")
+        icu_providers=[p for p in active if "libicu_jni.so" in names[p]]
+        if len(icu_providers)!=1 or icu_providers[0] not in ("art","i18n"):
+            raise ValueError("Missing or ambiguous ICU JNI provider")
+        icu=icu_providers[0]
+        if icu=="art":
+            jni.add("libicu_jni.so")
+        lines[2]+=",com_android_art"
+        lines.extend(["namespace.com_android_art.isolated = true",
+                      "namespace.com_android_art.visible = true",
+                      "namespace.com_android_art.search.paths = /apex/com.android.art/.galwear-no-local-search",
+                      "namespace.com_android_art.links = art"+(",i18n" if icu=="i18n" else ""),
+                      "namespace.com_android_art.link.art.shared_libs = "+":".join(sorted(jni))])
+        if icu=="i18n":
+            lines.append("namespace.com_android_art.link.i18n.shared_libs = libicu_jni.so")
     return "\n".join(lines)+"\n"
 
 
@@ -399,7 +420,7 @@ def app_process_tool(sources,guest,scratch,qemu,bwrap,staged):
     try:
         from r800_wear51_art_boot_probe import stage
         from r800_wear51_vm_probe import (stage_icu_jar, stage_locale_data, stage_public_libraries,
-                                         read_public_libraries, preload_names)
+                                         read_public_libraries, preload_names, icu_jni_root)
         from r800_wear51_java_fixture import build
         from r800_wear51_art_dependencies import audit
         try:
@@ -412,11 +433,14 @@ def app_process_tool(sources,guest,scratch,qemu,bwrap,staged):
         public_raw=read_public_libraries(sources)
         preloads=preload_names(public_raw)
         result["public_preloads"]={"names":preloads,"sha256":sha(public_raw),"abi":"arm"}
-        graph=audit(sources,roots=(ZYGOTE_ROOT,),zygote=True,app_tool=True,public_preloads=preloads)
+        boot_roots=tuple("art:/lib/"+n for n in APP_BOOT_JNI)+(icu_jni_root(sources),)
+        result["boot_jni_roots"]=list(boot_roots)
+        graph=audit(sources,roots=(ZYGOTE_ROOT,),zygote=True,app_tool=True,
+                    public_preloads=preloads,boot_jni_roots=boot_roots)
         result["dynamic_graph"]={"counts":graph["counts"],"review":graph["review"],
             "observed_dlopen":[e for e in graph["edges"] if e["kind"]=="OBSERVED_DLOPEN"],
             "unresolved":[e for e in graph["edges"] if not e["eligible_candidates"]]}
-        if graph["review"] or result["dynamic_graph"]["unresolved"]:
+        if graph["review"] or result["dynamic_graph"]["unresolved"] or not set(boot_roots)<=set(graph["objects"]):
             raise ValueError("App tool dynamic dependency closure requires review")
         staged=dict(staged)
         objects=graph["objects"]
@@ -443,7 +467,7 @@ def app_process_tool(sources,guest,scratch,qemu,bwrap,staged):
                 stream.write(raw)
             target.chmod(0o444)
             staged[rel]=row["sha256"]
-        cfg=zygote_config(objects,app_tool=True,public_preloads=preloads)
+        cfg=zygote_config(objects,app_tool=True,public_preloads=preloads,boot_jni=True)
         (guest/"linkerconfig/ld.config.txt").write_text(cfg)
         result["config_sha256"]=sha(cfg.encode())
         result["staged_sha256"]=staged

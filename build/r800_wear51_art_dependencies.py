@@ -31,13 +31,14 @@ MAX_PUBLIC_PRELOADS=128
 ZYGOTE_ROOT="system:/system/bin/app_process32"
 # Observed original AndroidRuntime startup in CI 46186875285 and 46187428146.
 APP_TOOL_LOADS={ZYGOTE_ROOT:("libnativehelper.so","libart.so")}
+APP_BOOT_JNI=("libjavacore.so","libopenjdk.so","libopenjdkjvm.so","libandroidio.so")
 ZYGOTE_MAX_OBJECTS=768
 ZYGOTE_MAX_EDGES=16384
 ZYGOTE_MAX_BYTES=768*1024**2
 ZYGOTE_MAX_DEPTH=24
 
 
-def walk(load, candidates, roots=ROOTS, runtime_loads=None, *, public_preloads=(), zygote=False, app_tool=False):
+def walk(load, candidates, roots=ROOTS, runtime_loads=None, *, public_preloads=(), zygote=False, app_tool=False, boot_jni_roots=()):
     """Explore all eligible candidates, never choose an ambiguous provider."""
     runtime_loads=runtime_loads or {}
     pending=deque((path,0,None) for path in roots)
@@ -51,6 +52,14 @@ def walk(load, candidates, roots=ROOTS, runtime_loads=None, *, public_preloads=(
         raise ValueError("App tool requires original app_process32 root")
     if zygote and (tuple(roots)!=(ZYGOTE_ROOT,) or (public_preloads and not app_tool)):
         raise ValueError("Zygote budget is reserved for its original executable")
+    boot_jni_roots=tuple(boot_jni_roots)
+    if boot_jni_roots:
+        allowed={"art:/lib/"+n for n in APP_BOOT_JNI}
+        if (not app_tool or len(boot_jni_roots)!=5 or
+                not allowed<=set(boot_jni_roots) or
+                len(set(boot_jni_roots)&{"art:/lib/libicu_jni.so","i18n:/lib/libicu_jni.so"})!=1):
+            raise ValueError("Invalid app tool boot JNI roots")
+        pending.extend((p,0,p.rsplit("/",1)[-1]) for p in boot_jni_roots)
     object_limit=ZYGOTE_MAX_OBJECTS if zygote else VM_MAX_OBJECTS if public_preloads else MAX_OBJECTS
     byte_limit=ZYGOTE_MAX_BYTES if zygote else VM_MAX_BYTES if public_preloads else MAX_BYTES
     edge_limit=ZYGOTE_MAX_EDGES if zygote else VM_MAX_EDGES if public_preloads else MAX_EDGES
@@ -122,12 +131,12 @@ def walk(load, candidates, roots=ROOTS, runtime_loads=None, *, public_preloads=(
             row["consumers"].append(edge["consumer"])
     return {"status":"SELECTED_ART_DEPENDENCY_CANDIDATES_ONLY",
             "ambiguous_names":duplicates,
-            "roots":list(roots),"public_preloads":list(public_preloads),"objects":objects,"edges":edges,"review":reviews,
+            "roots":list(roots),"boot_jni_roots":list(boot_jni_roots),"public_preloads":list(public_preloads),"objects":objects,"edges":edges,"review":reviews,
             "counts":counts,"inspected_bytes":total,"namespace_resolution_verified":False,
             "symbol_resolution_verified":False,"art_initialized":False,"safe_to_flash":False}
 
 
-def audit(sources,*,roots=ROOTS,public_preloads=(),zygote=False,app_tool=False):
+def audit(sources,*,roots=ROOTS,public_preloads=(),zygote=False,app_tool=False,boot_jni_roots=()):
     """sources: fixed labels -> (debugfs, private image, private scratch)."""
     if not {"system","runtime","art"} <= set(sources) <= {"system","runtime","art","statsd","i18n","neuralnetworks","tzdata"}:
         raise ValueError("Expected selected System, Runtime, ART and optional StatsD, i18n, NNAPI and data-only tzdata filesystems")
@@ -161,7 +170,7 @@ def audit(sources,*,roots=ROOTS,public_preloads=(),zygote=False,app_tool=False):
     if app_tool and (not zygote or tuple(roots)!=(ZYGOTE_ROOT,)):
         raise ValueError("App tool loads require original app_process32 root")
     loads={**RUNTIME_LOADS,**APP_TOOL_LOADS} if app_tool else RUNTIME_LOADS
-    result=walk(load,candidates,roots=roots,runtime_loads=loads,public_preloads=public_preloads,zygote=zygote,app_tool=app_tool)
+    result=walk(load,candidates,roots=roots,runtime_loads=loads,public_preloads=public_preloads,zygote=zygote,app_tool=app_tool,boot_jni_roots=boot_jni_roots)
     result["selected_directories"]={p:{"status":v["status"],"entries":len(v["entries"])}
                                     for p,v in listings.items()}
     return result

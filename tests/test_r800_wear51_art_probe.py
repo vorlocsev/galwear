@@ -230,6 +230,25 @@ class ArtProbeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"ambiguous"):
             probe.zygote_config(data,app_tool=True,public_preloads=preloads)
 
+    def test_app_tool_art_facade_preserves_single_owner(self):
+        data=objects()
+        del data[probe.DEX]
+        data[probe.ZYGOTE_ROOT]={"soname":None,"needed":["libc.so"]}
+        for name in (*probe.APP_BOOT_JNI,"libnativehelper.so","libprivate.so"):
+            data["art:/lib/"+name]={"soname":name}
+        data["i18n:/lib/libicu_jni.so"]={"soname":"libicu_jni.so","needed":["libnativehelper.so"]}
+        cfg=probe.zygote_config(data,app_tool=True,boot_jni=True)
+        self.assertIn("namespace.com_android_art.visible = true\n",cfg)
+        self.assertIn("namespace.com_android_art.links = art,i18n\n",cfg)
+        self.assertIn("namespace.com_android_art.link.i18n.shared_libs = libicu_jni.so\n",cfg)
+        self.assertIn("namespace.i18n.link.art.shared_libs = libnativehelper.so\n",cfg)
+        self.assertIn("namespace.com_android_art.link.art.shared_libs = "+":".join(sorted((*probe.APP_BOOT_JNI,"libnativehelper.so")))+"\n",cfg)
+        self.assertNotIn("libprivate.so",cfg)
+        self.assertNotIn("namespace.com_android_art.",probe.zygote_config(data,app_tool=True))
+        data["art:/lib/libicu_jni.so"]={"soname":"libicu_jni.so"}
+        with self.assertRaises(ValueError):
+            probe.zygote_config(data,app_tool=True,boot_jni=True)
+
     def test_app_property_literals_do_not_invent_effective_abi(self):
         from unittest.mock import patch
         raw=b"ro.product.cpu.abi=armeabi-v7a\nro.product.cpu.abilist64=\nro.system.product.cpu.abilist32=armeabi-v7a,armeabi\n# ro.product.cpu.abilist32=bad\n"
