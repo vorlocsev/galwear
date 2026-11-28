@@ -172,6 +172,8 @@ class ArtProbeTests(unittest.TestCase):
 
     def test_zygote_linker_section_is_separate_and_scoped(self):
         data=objects()
+        # app_process32 has its own graph, without the ART compiler executable.
+        del data[probe.DEX]
         data[probe.ZYGOTE_ROOT]={"soname":None,"needed":["libandroid_runtime.so","libc.so"]}
         data["system:/system/lib/libandroid_runtime.so"]={"soname":"libandroid_runtime.so","needed":["libnativehelper.so","libicu.so"]}
         data["art:/lib/libnativehelper.so"]={"soname":"libnativehelper.so"}
@@ -183,6 +185,9 @@ class ArtProbeTests(unittest.TestCase):
         self.assertIn("namespace.default.link.i18n.shared_libs = libicu.so\n",cfg)
         self.assertNotIn("allow_all_shared_libs",cfg)
         self.assertEqual(probe.guest_path(probe.ZYGOTE_ROOT),"/system/bin/app_process32")
+        data[probe.DEX]={"soname":None}
+        with self.assertRaisesRegex(ValueError,"Invalid Zygote provider SONAME"):
+            probe.zygote_config(data)
 
     def test_zygote_linker_list_requires_original_runtime_and_binder(self):
         paths=["/system/lib/libandroid_runtime.so","/system/lib/libbinder.so",
