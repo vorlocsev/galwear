@@ -14,7 +14,7 @@ import tempfile
 import time
 
 from r800_framework_inventory import ext4_member, MAX_MEMBER
-from r800_wear51_art_dependencies import MAX_BYTES, MAX_OBJECTS, NAME, ZYGOTE_ROOT, ZYGOTE_MAX_OBJECTS, ZYGOTE_MAX_BYTES
+from r800_wear51_art_dependencies import MAX_BYTES, MAX_OBJECTS, NAME, ZYGOTE_ROOT, ZYGOTE_MAX_OBJECTS, ZYGOTE_MAX_BYTES, APP_TOOL_LOADS
 
 PREFIX={"art":"/apex/com.android.art","runtime":"/apex/com.android.runtime",
         "statsd":"/apex/com.android.os.statsd","i18n":"/apex/com.android.i18n",
@@ -185,7 +185,7 @@ def config(objects, *, vm_oat=False, public_preloads=()):
     return "\n".join(lines)+"\n"
 
 
-def zygote_config(objects):
+def zygote_config(objects,*,app_tool=False):
     """Separate synthetic System-default linker section; no process launch."""
     names={label:set() for label in PREFIX}
     for key,row in objects.items():
@@ -210,6 +210,8 @@ def zygote_config(objects):
         lines.extend([prefix+".isolated = true",prefix+".search.paths = "+paths[src]])
         needed={n for key,row in objects.items() if key.startswith(src+":") and key!=STUB
                 for n in row.get("needed",())}
+        if app_tool and src=="system":
+            needed.update(APP_TOOL_LOADS[ZYGOTE_ROOT])
         # Preserve local providers and prefer original Bionic for its own SONAMEs.
         remaining=needed-names[src]
         imports={}
@@ -247,6 +249,44 @@ def app_process_tool(sources,guest,scratch,qemu,bwrap,staged):
         from r800_wear51_art_boot_probe import stage
         from r800_wear51_vm_probe import stage_icu_jar, stage_locale_data, stage_public_libraries
         from r800_wear51_java_fixture import build
+        from r800_wear51_art_dependencies import audit
+        # Independently extend the already passing static graph by observed
+        # runtime dlopen edges. Keep the linker-list evidence immutable.
+        graph=audit(sources,roots=(ZYGOTE_ROOT,),zygote=True,app_tool=True)
+        result["dynamic_graph"]={"counts":graph["counts"],"review":graph["review"],
+            "observed_dlopen":[e for e in graph["edges"] if e["kind"]=="OBSERVED_DLOPEN"],
+            "unresolved":[e for e in graph["edges"] if not e["eligible_candidates"]]}
+        if graph["review"] or result["dynamic_graph"]["unresolved"]:
+            raise ValueError("App tool dynamic dependency closure requires review")
+        staged=dict(staged)
+        objects=graph["objects"]
+        total=0
+        for key,row in sorted(objects.items()):
+            if key==STUB:
+                continue
+            total+=row["bytes"]
+            if total>ZYGOTE_MAX_BYTES:
+                raise ValueError("App tool staging budget exceeded")
+            rel=guest_path(key)
+            target=guest/rel.lstrip("/")
+            if rel in staged:
+                if staged[rel]!=row["sha256"] or target.is_symlink() or sha(target.read_bytes())!=row["sha256"]:
+                    raise ValueError("App tool baseline object changed: "+key)
+                continue
+            label,path=key.split(":",1)
+            tool,image,workspace=sources[label]
+            raw=ext4_member(tool,image,path,MAX_MEMBER,workspace)
+            if raw is None or len(raw)!=row["bytes"] or sha(raw)!=row["sha256"]:
+                raise ValueError("App tool object digest mismatch: "+key)
+            target.parent.mkdir(parents=True,exist_ok=True)
+            with target.open("xb") as stream:
+                stream.write(raw)
+            target.chmod(0o444)
+            staged[rel]=row["sha256"]
+        cfg=zygote_config(objects,app_tool=True)
+        (guest/"linkerconfig/ld.config.txt").write_text(cfg)
+        result["config_sha256"]=sha(cfg.encode())
+        result["staged_sha256"]=staged
         jars=stage(sources,guest)
         result["art_jars"]=jars
         if jars["status"]!="SELECTED_ART_BOOT_JARS_ONLY":

@@ -143,6 +143,22 @@ class ArtDependenciesTests(unittest.TestCase):
         with patch.object(graph,"locate",return_value=(42,10516)),patch.object(graph,"audit",return_value={"objects":{root:{"bytes":1}}, "review":{}, "edges":[]}):
             self.assertEqual(graph.audit_zygote(sources)["status"],"REVIEW_REQUIRED")
 
+    def test_app_tool_observed_nativehelper_is_not_static_needed(self):
+        sources={p:("debugfs",p,"scratch") for p in ("system","runtime","art")}
+        def listing(tool,image,path):
+            return {"status":"OBSERVED","entries":{"libnativehelper.so":{"type":"regular"}} if image=="art" and path=="/lib" else {}}
+        def load(tool,image,path,limit,scratch):
+            return b"helper" if path.endswith("libnativehelper.so") else b"root"
+        with patch.object(graph,"list_directory",side_effect=listing),patch.object(graph,"ext4_member",side_effect=load),patch.object(graph,"inspect",side_effect=lambda raw:elf("libnativehelper.so") if raw==b"helper" else elf(None)):
+            base=graph.audit(sources,roots=(graph.ZYGOTE_ROOT,),zygote=True)
+            self.assertEqual(base["edges"],[])
+            result=graph.audit(sources,roots=(graph.ZYGOTE_ROOT,),zygote=True,app_tool=True)
+            self.assertEqual(result["objects"][graph.ZYGOTE_ROOT]["needed"],[])
+            self.assertEqual(result["edges"][0]["kind"],"OBSERVED_DLOPEN")
+            self.assertEqual(result["edges"][0]["eligible_candidates"],["art:/lib/libnativehelper.so"])
+            with self.assertRaises(ValueError):
+                graph.audit(sources,app_tool=True)
+
     def test_zygote_budget_is_independent_and_root_scoped(self):
         root=graph.ZYGOTE_ROOT
         with patch.object(graph,"MAX_OBJECTS",1),patch.object(graph,"inspect",side_effect=lambda raw:elf(None,["libdep.so"]) if raw==b"root" else elf("libdep.so")):

@@ -29,6 +29,8 @@ VM_MAX_EDGES=8192
 VM_MAX_BYTES=384*1024**2
 MAX_PUBLIC_PRELOADS=128
 ZYGOTE_ROOT="system:/system/bin/app_process32"
+# Observed original AndroidRuntime startup in CI 46186875285.
+APP_TOOL_LOADS={ZYGOTE_ROOT:("libnativehelper.so",)}
 ZYGOTE_MAX_OBJECTS=768
 ZYGOTE_MAX_EDGES=16384
 ZYGOTE_MAX_BYTES=768*1024**2
@@ -123,7 +125,7 @@ def walk(load, candidates, roots=ROOTS, runtime_loads=None, *, public_preloads=(
             "symbol_resolution_verified":False,"art_initialized":False,"safe_to_flash":False}
 
 
-def audit(sources,*,roots=ROOTS,public_preloads=(),zygote=False):
+def audit(sources,*,roots=ROOTS,public_preloads=(),zygote=False,app_tool=False):
     """sources: fixed labels -> (debugfs, private image, private scratch)."""
     if not {"system","runtime","art"} <= set(sources) <= {"system","runtime","art","statsd","i18n","neuralnetworks","tzdata"}:
         raise ValueError("Expected selected System, Runtime, ART and optional StatsD, i18n, NNAPI and data-only tzdata filesystems")
@@ -154,7 +156,10 @@ def audit(sources,*,roots=ROOTS,public_preloads=(),zygote=False):
         label,path=key.split(":",1)
         tool,image,scratch=sources[label]
         return ext4_member(tool,image,path,MAX_MEMBER,scratch)
-    result=walk(load,candidates,roots=roots,runtime_loads=RUNTIME_LOADS,public_preloads=public_preloads,zygote=zygote)
+    if app_tool and (not zygote or tuple(roots)!=(ZYGOTE_ROOT,)):
+        raise ValueError("App tool loads require original app_process32 root")
+    loads={**RUNTIME_LOADS,**APP_TOOL_LOADS} if app_tool else RUNTIME_LOADS
+    result=walk(load,candidates,roots=roots,runtime_loads=loads,public_preloads=public_preloads,zygote=zygote)
     result["selected_directories"]={p:{"status":v["status"],"entries":len(v["entries"])}
                                     for p,v in listings.items()}
     return result

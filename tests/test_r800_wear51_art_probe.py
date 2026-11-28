@@ -189,6 +189,19 @@ class ArtProbeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"Invalid Zygote provider SONAME"):
             probe.zygote_config(data)
 
+    def test_app_tool_nativehelper_import_is_observed_and_scoped(self):
+        data=objects()
+        del data[probe.DEX]
+        data[probe.ZYGOTE_ROOT]={"soname":None,"needed":["libc.so"]}
+        data["art:/lib/libnativehelper.so"]={"soname":"libnativehelper.so"}
+        data["art:/lib/libprivate.so"]={"soname":"libprivate.so"}
+        self.assertNotIn("namespace.default.link.art.",probe.zygote_config(data))
+        cfg=probe.zygote_config(data,app_tool=True)
+        self.assertIn("namespace.default.link.art.shared_libs = libnativehelper.so\n",cfg)
+        self.assertNotIn("allow_all_shared_libs",cfg)
+        data["i18n:/lib/libnativehelper.so"]={"soname":"libnativehelper.so"}
+        self.assertNotIn("namespace.default.link.art.",probe.zygote_config(data,app_tool=True))
+
     def test_app_process_tool_fixed_non_zygote_command(self):
         from r800_wear51_java_fixture import CLASS, MARKER
         from r800_wear51_art_boot_probe import boot_classpath
