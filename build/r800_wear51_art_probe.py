@@ -107,6 +107,15 @@ def config(objects, *, vm_oat=False, public_preloads=()):
             if eligible:
                 links["system"]+=(dst,)
                 overrides[("system",dst)]=eligible
+        # The ART APEX is represented by the default namespace in this
+        # synthetic config. NativeLoader preloads public libnativehelper.so
+        # from System (run 46180315773). Export only requested, unique ART
+        # public SONAMEs; do not expose private ART dependencies.
+        art_public={n for n in set(public_preloads) & external & names["art"]
+                    if not any(n in names[p] for p in targets)}
+        if art_public:
+            links["system"]+=("default",)
+            overrides[("system","default")]=art_public
     for ns,path in paths.items():
         p="namespace."+ns
         lines.extend([p+".isolated = true",p+".search.paths = "+path])
@@ -118,7 +127,7 @@ def config(objects, *, vm_oat=False, public_preloads=()):
         if links[ns]:
             lines.append(p+".links = "+",".join(links[ns]))
             for dst in links[ns]:
-                allowed_names=overrides.get((ns,dst),names[dst])
+                allowed_names=overrides.get((ns,dst),names["art" if dst=="default" else dst])
                 lines.append(p+".link."+dst+".shared_libs = "+":".join(sorted(allowed_names)))
     return "\n".join(lines)+"\n"
 

@@ -88,6 +88,21 @@ class ArtProbeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             probe.config(data,vm_oat=True,public_preloads=("../libbad.so",))
 
+    def test_system_imports_only_unique_public_art_sonames(self):
+        data=objects()
+        data["art:/lib/libnativehelper.so"]={"soname":"libnativehelper.so"}
+        data["art:/lib/libprivate.so"]={"soname":"libprivate.so"}
+        data["art:/lib/libambiguous.so"]={"soname":"libambiguous.so"}
+        data["i18n:/lib/libambiguous.so"]={"soname":"libambiguous.so"}
+        public=("libnativehelper.so","libambiguous.so","libbase.so","libc.so")
+        cfg=probe.config(data,vm_oat=True,public_preloads=public)
+        self.assertIn("namespace.system.links = runtime,default\n",cfg)
+        self.assertIn("namespace.system.link.default.shared_libs = libnativehelper.so\n",cfg)
+        self.assertNotIn("namespace.system.link.default.",probe.config(data))
+        self.assertNotIn("namespace.system.link.default.",probe.config(data,vm_oat=True))
+        data["system:/system/lib/libnativehelper.so"]={"soname":"libnativehelper.so"}
+        self.assertNotIn("namespace.system.link.default.",probe.config(data,vm_oat=True,public_preloads=public))
+
     def test_vm_oat_export_is_scoped_to_private_boot_directory(self):
         baseline=probe.config(objects())
         self.assertNotIn("namespace.system.visible",baseline)
