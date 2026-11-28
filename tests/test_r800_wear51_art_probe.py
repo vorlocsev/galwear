@@ -189,18 +189,33 @@ class ArtProbeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"Invalid Zygote provider SONAME"):
             probe.zygote_config(data)
 
-    def test_app_tool_nativehelper_import_is_observed_and_scoped(self):
+    def test_app_tool_art_imports_are_observed_and_scoped(self):
         data=objects()
         del data[probe.DEX]
         data[probe.ZYGOTE_ROOT]={"soname":None,"needed":["libc.so"]}
         data["art:/lib/libnativehelper.so"]={"soname":"libnativehelper.so"}
+        data["art:/lib/libart.so"]={"soname":"libart.so"}
         data["art:/lib/libprivate.so"]={"soname":"libprivate.so"}
+        data["art:/lib/libartpalette.so"]={"soname":"libartpalette.so"}
+        data["system:/system/lib/libartpalette-system.so"]={"soname":"libartpalette-system.so"}
         self.assertNotIn("namespace.default.link.art.",probe.zygote_config(data))
         cfg=probe.zygote_config(data,app_tool=True)
-        self.assertIn("namespace.default.link.art.shared_libs = libnativehelper.so\n",cfg)
+        self.assertIn("namespace.default.link.art.shared_libs = libart.so:libnativehelper.so\n",cfg)
+        self.assertIn("namespace.art.link.default.shared_libs = libartpalette-system.so\n",cfg)
         self.assertNotIn("allow_all_shared_libs",cfg)
         data["i18n:/lib/libnativehelper.so"]={"soname":"libnativehelper.so"}
-        self.assertNotIn("namespace.default.link.art.",probe.zygote_config(data,app_tool=True))
+        self.assertIn("namespace.default.link.art.shared_libs = libart.so\n",probe.zygote_config(data,app_tool=True))
+
+    def test_app_property_literals_do_not_invent_effective_abi(self):
+        from unittest.mock import patch
+        raw=b"ro.product.cpu.abi=armeabi-v7a\nro.product.cpu.abilist64=\nro.system.product.cpu.abilist32=armeabi-v7a,armeabi\n# ro.product.cpu.abilist32=bad\n"
+        with patch.object(probe,"ext4_member",side_effect=lambda tool,image,path,limit,workspace:raw if path=="/system/build.prop" else None):
+            result=probe.app_property_literals({"system":("tool","image","workspace")})
+        self.assertEqual(result["unique_values"]["ro.product.cpu.abilist64"],"")
+        self.assertNotIn("ro.product.cpu.abilist32",result["unique_values"])
+        self.assertEqual(result["unique_values"]["ro.system.product.cpu.abilist32"],"armeabi-v7a,armeabi")
+        self.assertFalse(result["effective_properties_verified"])
+        self.assertFalse(result["property_area_initialized"])
 
     def test_app_process_tool_fixed_non_zygote_command(self):
         from r800_wear51_java_fixture import CLASS, MARKER

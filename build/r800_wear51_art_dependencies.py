@@ -29,8 +29,8 @@ VM_MAX_EDGES=8192
 VM_MAX_BYTES=384*1024**2
 MAX_PUBLIC_PRELOADS=128
 ZYGOTE_ROOT="system:/system/bin/app_process32"
-# Observed original AndroidRuntime startup in CI 46186875285.
-APP_TOOL_LOADS={ZYGOTE_ROOT:("libnativehelper.so",)}
+# Observed original AndroidRuntime startup in CI 46186875285 and 46187428146.
+APP_TOOL_LOADS={ZYGOTE_ROOT:("libnativehelper.so","libart.so")}
 ZYGOTE_MAX_OBJECTS=768
 ZYGOTE_MAX_EDGES=16384
 ZYGOTE_MAX_BYTES=768*1024**2

@@ -14,7 +14,7 @@ import tempfile
 import time
 
 from r800_framework_inventory import ext4_member, MAX_MEMBER
-from r800_wear51_art_dependencies import MAX_BYTES, MAX_OBJECTS, NAME, ZYGOTE_ROOT, ZYGOTE_MAX_OBJECTS, ZYGOTE_MAX_BYTES, APP_TOOL_LOADS
+from r800_wear51_art_dependencies import MAX_BYTES, MAX_OBJECTS, NAME, ZYGOTE_ROOT, ZYGOTE_MAX_OBJECTS, ZYGOTE_MAX_BYTES, APP_TOOL_LOADS, RUNTIME_LOADS
 
 PREFIX={"art":"/apex/com.android.art","runtime":"/apex/com.android.runtime",
         "statsd":"/apex/com.android.os.statsd","i18n":"/apex/com.android.i18n",
@@ -210,8 +210,10 @@ def zygote_config(objects,*,app_tool=False):
         lines.extend([prefix+".isolated = true",prefix+".search.paths = "+paths[src]])
         needed={n for key,row in objects.items() if key.startswith(src+":") and key!=STUB
                 for n in row.get("needed",())}
-        if app_tool and src=="system":
-            needed.update(APP_TOOL_LOADS[ZYGOTE_ROOT])
+        if app_tool:
+            for consumer,loads in {**RUNTIME_LOADS,**APP_TOOL_LOADS}.items():
+                if consumer in objects and consumer.startswith(src+":"):
+                    needed.update(loads)
         # Preserve local providers and prefer original Bionic for its own SONAMEs.
         remaining=needed-names[src]
         imports={}
@@ -233,6 +235,43 @@ def zygote_config(objects,*,app_tool=False):
     return "\n".join(lines)+"\n"
 
 
+APP_PROPERTY_KEYS=frozenset({"ro.product.cpu.abi","ro.product.cpu.abilist",
+    "ro.product.cpu.abilist32","ro.product.cpu.abilist64","ro.dalvik.vm.native.bridge",
+    "ro.system.product.cpu.abilist","ro.system.product.cpu.abilist32","ro.system.product.cpu.abilist64",
+    "ro.product.system.cpu.abilist","ro.product.system.cpu.abilist32","ro.product.system.cpu.abilist64"})
+APP_PROPERTY_PATHS=("/system/build.prop","/default.prop","/prop.default","/system/etc/prop.default")
+APP_PROPERTY_LIMIT=1024*1024
+
+
+def app_property_literals(sources):
+    """Observe bounded original System literals; never derive effective properties."""
+    tool,image,workspace=sources["system"]
+    members={}
+    records=[]
+    for path in APP_PROPERTY_PATHS:
+        raw=ext4_member(tool,image,path,APP_PROPERTY_LIMIT,workspace)
+        if raw is None:
+            continue
+        members[path]={"sha256":sha(raw),"bytes":len(raw)}
+        for number,line in enumerate(raw.decode("utf-8").splitlines(),1):
+            if line.lstrip().startswith("#"):
+                continue
+            key,sep,value=line.partition("=")
+            key,value=key.strip(),value.strip()
+            if not sep or key not in APP_PROPERTY_KEYS:
+                continue
+            if len(value)>512 or (value and not value.isprintable()):
+                raise ValueError("Invalid selected property literal: "+key)
+            records.append({"path":path,"line":number,"key":key,"value":value})
+    values={}
+    for row in records:
+        values.setdefault(row["key"],set()).add(row["value"])
+    return {"status":"SYSTEM_PROPERTY_LITERALS_ONLY","members":members,"records":records,
+            "unique_values":{k:next(iter(v)) for k,v in sorted(values.items()) if len(v)==1},
+            "conflicts":sorted(k for k,v in values.items() if len(v)>1),
+            "effective_properties_verified":False,"property_area_initialized":False}
+
+
 def app_process_arguments():
     """Only the fixed synthetic class, never Zygote or System Server mode."""
     from r800_wear51_art_boot_probe import boot_classpath
@@ -250,6 +289,11 @@ def app_process_tool(sources,guest,scratch,qemu,bwrap,staged):
         from r800_wear51_vm_probe import stage_icu_jar, stage_locale_data, stage_public_libraries
         from r800_wear51_java_fixture import build
         from r800_wear51_art_dependencies import audit
+        try:
+            result["property_literals"]=app_property_literals(sources)
+        except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as exc:
+            result["property_literals"]={"status":"REVIEW_REQUIRED","reason":str(exc),
+                                         "effective_properties_verified":False,"property_area_initialized":False}
         # Independently extend the already passing static graph by observed
         # runtime dlopen edges. Keep the linker-list evidence immutable.
         graph=audit(sources,roots=(ZYGOTE_ROOT,),zygote=True,app_tool=True)
