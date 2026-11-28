@@ -116,6 +116,27 @@ def config(objects, *, vm_oat=False, public_preloads=()):
         if art_public:
             links["system"]+=("default",)
             overrides[("system","default")]=art_public
+        # APEX peers need their own direct links: Android linker namespace
+        # links are not transitive. NNAPI -> StatsD was observed in run
+        # 46180787147. Only import DT_NEEDED SONAMEs with a unique provider
+        # among staged namespaces; preserve existing local/runtime/System
+        # resolution and do not expose additional private ART libraries.
+        for src in targets:
+            if src not in paths:
+                continue
+            needed={n for key,row in objects.items()
+                    if key.startswith(src+":")
+                    for n in row.get("needed",())}
+            missing=needed-names[src]-names["runtime"]-names["system"]
+            for dst in targets:
+                if dst==src or dst not in paths or dst in links[src]:
+                    continue
+                eligible={n for n in missing & names[dst]
+                          if sum(n in names[p] for p in targets)==1
+                          and n not in names["art"]}
+                if eligible:
+                    links[src]+=(dst,)
+                    overrides[(src,dst)]=eligible
     for ns,path in paths.items():
         p="namespace."+ns
         lines.extend([p+".isolated = true",p+".search.paths = "+path])

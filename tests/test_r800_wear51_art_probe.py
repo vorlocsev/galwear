@@ -103,6 +103,27 @@ class ArtProbeTests(unittest.TestCase):
         data["system:/system/lib/libnativehelper.so"]={"soname":"libnativehelper.so"}
         self.assertNotIn("namespace.system.link.default.",probe.config(data,vm_oat=True,public_preloads=public))
 
+    def test_vm_apex_peer_links_follow_unique_direct_dependencies(self):
+        data=objects()
+        data["neuralnetworks:/lib/libneuralnetworks.so"]={
+            "soname":"libneuralnetworks.so","needed":["libstatssocket.so","libicu.so","libc.so","libbase.so","libambiguous.so"]}
+        data["i18n:/lib/libicu.so"]={"soname":"libicu.so","needed":["libstatspull.so"]}
+        data["i18n:/lib/libambiguous.so"]={"soname":"libambiguous.so"}
+        data["statsd:/lib/libambiguous.so"]={"soname":"libambiguous.so"}
+        baseline=probe.config(data)
+        self.assertNotIn("namespace.neuralnetworks.link.statsd.",baseline)
+        self.assertNotIn("namespace.i18n.link.statsd.",baseline)
+        cfg=probe.config(data,vm_oat=True)
+        self.assertIn("namespace.neuralnetworks.links = runtime,system,i18n,statsd\n",cfg)
+        self.assertIn("namespace.neuralnetworks.link.statsd.shared_libs = libstatssocket.so\n",cfg)
+        self.assertIn("namespace.neuralnetworks.link.i18n.shared_libs = libicu.so\n",cfg)
+        self.assertIn("namespace.i18n.link.statsd.shared_libs = libstatspull.so\n",cfg)
+        self.assertNotIn("namespace.statsd.link.neuralnetworks.",cfg)
+        self.assertNotIn("namespace.neuralnetworks.link.default.",cfg)
+        self.assertNotIn("allow_all_shared_libs",cfg)
+        data["system:/system/lib/libstatssocket.so"]={"soname":"libstatssocket.so"}
+        self.assertNotIn("namespace.neuralnetworks.link.statsd.",probe.config(data,vm_oat=True))
+
     def test_vm_oat_export_is_scoped_to_private_boot_directory(self):
         baseline=probe.config(objects())
         self.assertNotIn("namespace.system.visible",baseline)
