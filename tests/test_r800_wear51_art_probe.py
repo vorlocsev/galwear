@@ -206,6 +206,30 @@ class ArtProbeTests(unittest.TestCase):
         data["i18n:/lib/libnativehelper.so"]={"soname":"libnativehelper.so"}
         self.assertIn("namespace.default.link.art.shared_libs = libart.so\n",probe.zygote_config(data,app_tool=True))
 
+    def test_app_tool_system_facade_forwards_only_original_preloads(self):
+        data=objects()
+        del data[probe.DEX]
+        data[probe.ZYGOTE_ROOT]={"soname":None,"needed":["libc.so"]}
+        data["system:/system/lib/libandroid.so"]={"soname":"libandroid.so"}
+        data["art:/lib/libnativehelper.so"]={"soname":"libnativehelper.so"}
+        data["art:/lib/libprivate.so"]={"soname":"libprivate.so"}
+        data["i18n:/lib/libicu.so"]={"soname":"libicu.so"}
+        preloads=("libandroid.so","libc.so","libnativehelper.so","libicu.so")
+        cfg=probe.zygote_config(data,app_tool=True,public_preloads=preloads)
+        self.assertIn("namespace.system.visible = true\n",cfg)
+        self.assertIn("namespace.system.search.paths = /system/.galwear-no-local-search\n",cfg)
+        self.assertIn("namespace.system.links = default,runtime,art,i18n\n",cfg)
+        for ns,name in (("default","libandroid.so"),("runtime","libc.so"),("art","libnativehelper.so"),("i18n","libicu.so")):
+            self.assertIn("namespace.system.link."+ns+".shared_libs = "+name+"\n",cfg)
+        self.assertNotIn("libprivate.so",cfg)
+        self.assertNotIn("allow_all_shared_libs",cfg)
+        self.assertNotIn("namespace.system.visible",probe.zygote_config(data,app_tool=True))
+        with self.assertRaises(ValueError):
+            probe.zygote_config(data,public_preloads=preloads)
+        data["art:/lib/libicu.so"]={"soname":"libicu.so"}
+        with self.assertRaisesRegex(ValueError,"ambiguous"):
+            probe.zygote_config(data,app_tool=True,public_preloads=preloads)
+
     def test_app_property_literals_do_not_invent_effective_abi(self):
         from unittest.mock import patch
         raw=b"ro.product.cpu.abi=armeabi-v7a\nro.product.cpu.abilist64=\nro.system.product.cpu.abilist32=armeabi-v7a,armeabi\n# ro.product.cpu.abilist32=bad\n"

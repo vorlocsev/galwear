@@ -186,7 +186,7 @@ def config(objects, *, vm_oat=False, public_preloads=()):
     return "\n".join(lines)+"\n"
 
 
-def zygote_config(objects,*,app_tool=False):
+def zygote_config(objects,*,app_tool=False,public_preloads=()):
     """Separate synthetic System-default linker section; no process launch."""
     names={label:set() for label in PREFIX}
     for key,row in objects.items():
@@ -206,6 +206,13 @@ def zygote_config(objects,*,app_tool=False):
     alias=lambda p:"default" if p=="system" else p
     lines=["dir.system = /system/bin","[system]",
            "additional.namespaces = "+",".join(p for p in active if p!="system")]
+    public_preloads=tuple(public_preloads)
+    if public_preloads and not app_tool:
+        raise ValueError("Public preload facade requires app tool")
+    if len(public_preloads)>128 or len(set(public_preloads))!=len(public_preloads) or any(
+            not NAME.fullmatch(n) or not n.startswith("lib") or not n.endswith(".so")
+            for n in public_preloads):
+        raise ValueError("Invalid app tool public preload list")
     for src in active:
         prefix="namespace."+alias(src)
         lines.extend([prefix+".isolated = true",prefix+".search.paths = "+paths[src]])
@@ -215,6 +222,8 @@ def zygote_config(objects,*,app_tool=False):
             for consumer,loads in {**RUNTIME_LOADS,**APP_TOOL_LOADS}.items():
                 if consumer in objects and consumer.startswith(src+":"):
                     needed.update(loads)
+            if src=="system":
+                needed.update(public_preloads)
         # Preserve local providers and prefer original Bionic for its own SONAMEs.
         remaining=needed-names[src]
         imports={}
@@ -233,6 +242,30 @@ def zygote_config(objects,*,app_tool=False):
             lines.append(prefix+".links = "+",".join(alias(p) for p in imports))
             for dst,eligible in imports.items():
                 lines.append(prefix+".link."+alias(dst)+".shared_libs = "+":".join(sorted(eligible)))
+    if public_preloads:
+        # NativeLoader explicitly asks for exported "system" (46188541619).
+        # Default already owns System. A searchless facade forwards the exact
+        # original preload list directly to each owning namespace; no second
+        # System library search and no transitive-link assumption.
+        imports={}
+        for name in public_preloads:
+            if name in names["system"]:
+                owner="system"
+            elif name in names["runtime"]:
+                owner="runtime"
+            else:
+                providers=[p for p in active if p not in ("system","runtime") and name in names[p]]
+                if len(providers)!=1:
+                    raise ValueError("Public preload provider missing or ambiguous: "+name)
+                owner=providers[0]
+            imports.setdefault(owner,set()).add(name)
+        lines[2]+=",system"
+        lines.extend(["namespace.system.isolated = true",
+                      "namespace.system.visible = true",
+                      "namespace.system.search.paths = /system/.galwear-no-local-search",
+                      "namespace.system.links = "+",".join(alias(p) for p in imports)])
+        for dst,eligible in imports.items():
+            lines.append("namespace.system.link."+alias(dst)+".shared_libs = "+":".join(sorted(eligible)))
     return "\n".join(lines)+"\n"
 
 
@@ -365,7 +398,8 @@ def app_process_tool(sources,guest,scratch,qemu,bwrap,staged):
             "zygote_executed":False,"android_boot_tested":False,"safe_to_flash":False}
     try:
         from r800_wear51_art_boot_probe import stage
-        from r800_wear51_vm_probe import stage_icu_jar, stage_locale_data, stage_public_libraries
+        from r800_wear51_vm_probe import (stage_icu_jar, stage_locale_data, stage_public_libraries,
+                                         read_public_libraries, preload_names)
         from r800_wear51_java_fixture import build
         from r800_wear51_art_dependencies import audit
         try:
@@ -375,7 +409,10 @@ def app_process_tool(sources,guest,scratch,qemu,bwrap,staged):
                                          "effective_properties_verified":False,"property_area_initialized":False}
         # Independently extend the already passing static graph by observed
         # runtime dlopen edges. Keep the linker-list evidence immutable.
-        graph=audit(sources,roots=(ZYGOTE_ROOT,),zygote=True,app_tool=True)
+        public_raw=read_public_libraries(sources)
+        preloads=preload_names(public_raw)
+        result["public_preloads"]={"names":preloads,"sha256":sha(public_raw),"abi":"arm"}
+        graph=audit(sources,roots=(ZYGOTE_ROOT,),zygote=True,app_tool=True,public_preloads=preloads)
         result["dynamic_graph"]={"counts":graph["counts"],"review":graph["review"],
             "observed_dlopen":[e for e in graph["edges"] if e["kind"]=="OBSERVED_DLOPEN"],
             "unresolved":[e for e in graph["edges"] if not e["eligible_candidates"]]}
@@ -406,7 +443,7 @@ def app_process_tool(sources,guest,scratch,qemu,bwrap,staged):
                 stream.write(raw)
             target.chmod(0o444)
             staged[rel]=row["sha256"]
-        cfg=zygote_config(objects,app_tool=True)
+        cfg=zygote_config(objects,app_tool=True,public_preloads=preloads)
         (guest/"linkerconfig/ld.config.txt").write_text(cfg)
         result["config_sha256"]=sha(cfg.encode())
         result["staged_sha256"]=staged
@@ -417,6 +454,8 @@ def app_process_tool(sources,guest,scratch,qemu,bwrap,staged):
         result["icu_jar"]=stage_icu_jar(sources,guest)
         result["locale_data"]=stage_locale_data(sources,guest)
         result["public_libraries"]=stage_public_libraries(sources,guest)
+        if result["public_libraries"]["sha256"]!=result["public_preloads"]["sha256"]:
+            raise ValueError("App tool original preload configuration changed")
         raw=build()
         target=guest/"data/probe.dex"
         with target.open("xb") as stream:

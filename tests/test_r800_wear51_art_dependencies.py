@@ -159,6 +159,19 @@ class ArtDependenciesTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 graph.audit(sources,app_tool=True)
 
+    def test_app_tool_public_preloads_are_separate_from_static_zygote(self):
+        root=graph.ZYGOTE_ROOT
+        with patch.object(graph,"inspect",side_effect=lambda raw:elf(None) if raw==b"root" else elf("libpublic.so")):
+            result=graph.walk(lambda p:b"root" if p==root else b"libpublic.so",
+                              lambda n:["public"],(root,),zygote=True,app_tool=True,
+                              public_preloads=("libpublic.so",))
+            self.assertEqual(result["edges"][0]["kind"],"PUBLIC_PRELOAD")
+            self.assertEqual(result["edges"][0]["eligible_candidates"],["public"])
+            with self.assertRaises(ValueError):
+                graph.walk(lambda p:b"",lambda n:(),(root,),zygote=True,public_preloads=("libpublic.so",))
+            with self.assertRaises(ValueError):
+                graph.walk(lambda p:b"",lambda n:(),(root,),app_tool=True)
+
     def test_zygote_budget_is_independent_and_root_scoped(self):
         root=graph.ZYGOTE_ROOT
         with patch.object(graph,"MAX_OBJECTS",1),patch.object(graph,"inspect",side_effect=lambda raw:elf(None,["libdep.so"]) if raw==b"root" else elf("libdep.so")):

@@ -37,7 +37,7 @@ ZYGOTE_MAX_BYTES=768*1024**2
 ZYGOTE_MAX_DEPTH=24
 
 
-def walk(load, candidates, roots=ROOTS, runtime_loads=None, *, public_preloads=(), zygote=False):
+def walk(load, candidates, roots=ROOTS, runtime_loads=None, *, public_preloads=(), zygote=False, app_tool=False):
     """Explore all eligible candidates, never choose an ambiguous provider."""
     runtime_loads=runtime_loads or {}
     pending=deque((path,0,None) for path in roots)
@@ -47,7 +47,9 @@ def walk(load, candidates, roots=ROOTS, runtime_loads=None, *, public_preloads=(
     public_preloads=tuple(public_preloads)
     if len(public_preloads)>MAX_PUBLIC_PRELOADS or len(set(public_preloads))!=len(public_preloads):
         raise ValueError("Invalid public preload list size or duplicate")
-    if zygote and (tuple(roots)!=(ZYGOTE_ROOT,) or public_preloads):
+    if app_tool and (not zygote or tuple(roots)!=(ZYGOTE_ROOT,)):
+        raise ValueError("App tool requires original app_process32 root")
+    if zygote and (tuple(roots)!=(ZYGOTE_ROOT,) or (public_preloads and not app_tool)):
         raise ValueError("Zygote budget is reserved for its original executable")
     object_limit=ZYGOTE_MAX_OBJECTS if zygote else VM_MAX_OBJECTS if public_preloads else MAX_OBJECTS
     byte_limit=ZYGOTE_MAX_BYTES if zygote else VM_MAX_BYTES if public_preloads else MAX_BYTES
@@ -159,7 +161,7 @@ def audit(sources,*,roots=ROOTS,public_preloads=(),zygote=False,app_tool=False):
     if app_tool and (not zygote or tuple(roots)!=(ZYGOTE_ROOT,)):
         raise ValueError("App tool loads require original app_process32 root")
     loads={**RUNTIME_LOADS,**APP_TOOL_LOADS} if app_tool else RUNTIME_LOADS
-    result=walk(load,candidates,roots=roots,runtime_loads=loads,public_preloads=public_preloads,zygote=zygote)
+    result=walk(load,candidates,roots=roots,runtime_loads=loads,public_preloads=public_preloads,zygote=zygote,app_tool=app_tool)
     result["selected_directories"]={p:{"status":v["status"],"entries":len(v["entries"])}
                                     for p,v in listings.items()}
     return result
