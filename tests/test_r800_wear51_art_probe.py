@@ -124,6 +124,26 @@ class ArtProbeTests(unittest.TestCase):
         data["system:/system/lib/libstatssocket.so"]={"soname":"libstatssocket.so"}
         self.assertNotIn("namespace.neuralnetworks.link.statsd.",probe.config(data,vm_oat=True))
 
+    def test_exported_art_boot_jni_forwarder_has_no_local_library_search(self):
+        data=objects()
+        data["art:/lib/libjavacore.so"]={"soname":"libjavacore.so"}
+        data["art:/lib/libopenjdk.so"]={"soname":"libopenjdk.so"}
+        data["art:/lib/libnativehelper.so"]={"soname":"libnativehelper.so"}
+        data["art:/lib/libart.so"]={"soname":"libart.so"}
+        data["art:/lib/libprivate.so"]={"soname":"libprivate.so"}
+        baseline=probe.config(data)
+        self.assertNotIn("com_android_art",baseline)
+        cfg=probe.config(data,vm_oat=True)
+        self.assertIn("namespace.com_android_art.visible = true\n",cfg)
+        self.assertIn("namespace.com_android_art.isolated = true\n",cfg)
+        self.assertIn("namespace.com_android_art.search.paths = /apex/com.android.art/.galwear-no-local-search\n",cfg)
+        self.assertIn("namespace.com_android_art.links = default\n",cfg)
+        self.assertIn("namespace.com_android_art.link.default.shared_libs = libjavacore.so:libnativehelper.so:libopenjdk.so\n",cfg)
+        self.assertNotIn("namespace.com_android_art.permitted.paths",cfg)
+        self.assertNotIn("allow_all_shared_libs",cfg)
+        self.assertIn("namespace.default.search.paths = /apex/com.android.art/lib\n",cfg)
+        self.assertNotIn("com_android_art",probe.config(objects(),vm_oat=True))
+
     def test_vm_oat_export_is_scoped_to_private_boot_directory(self):
         baseline=probe.config(objects())
         self.assertNotIn("namespace.system.visible",baseline)

@@ -137,9 +137,24 @@ def config(objects, *, vm_oat=False, public_preloads=()):
                 if eligible:
                     links[src]+=(dst,)
                     overrides[(src,dst)]=eligible
+        # NativeLoader resolves boot-classpath APEX callers via the exported
+        # com_android_art name (run 46181336192). Keep existing ART ownership
+        # in default; a forwarding namespace with no actual search directory
+        # avoids loading another copy of libart/libjavacore into a second
+        # independent namespace. Only the selected boot JNI libraries and
+        # nativehelper can be requested directly through this facade.
+        boot_jni=names["art"] & {"libjavacore.so","libopenjdk.so",
+                                 "libopenjdkjvm.so","libandroidio.so","libnativehelper.so"}
+        if boot_jni:
+            lines[2]+=",com_android_art"
+            paths["com_android_art"]="/apex/com.android.art/.galwear-no-local-search"
+            links["com_android_art"]=("default",)
+            overrides[("com_android_art","default")]=boot_jni
     for ns,path in paths.items():
         p="namespace."+ns
         lines.extend([p+".isolated = true",p+".search.paths = "+path])
+        if ns=="com_android_art":
+            lines.append(p+".visible = true")
         if ns=="system" and vm_oat:
             # Original ART uses android_get_exported_namespace("system")
             # for boot OAT outside ART APEX (observed in run 46177117834).
