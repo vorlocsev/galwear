@@ -140,6 +140,56 @@ def audit(image,pin,source,output,*,probe_art=False,qemu_compare=None):
                 readers.append(reader)
             except ERRORS as exc:
                 row["reason"]=str(exc)
+        # Separate read-only classpath intake; never widen the existing ELF
+        # runtime source allowlist just to inspect another APEX's Java archive.
+        from r800_wear51_classpath import audit_fragments
+        cp_sources={"system":sources["system"]}
+        for module in MODULES:
+            label=module.rsplit(".",1)[-1]
+            if label in sources:
+                cp_sources[module]=sources[label]
+        tether={"status":"REVIEW_REQUIRED"}
+        try:
+            module="com.android.tethering"
+            path="/system/apex/com.google.android.tethering.apex"
+            raw=ext4_member(tool,private,path,MAX_APEX,scratch)
+            if raw is None:
+                raise ValueError("Original tethering APEX unavailable")
+            container,nested=inspect_container(raw,module)
+            tether_pin=container.get("nested_sha256",container["container_sha256"])
+            del raw
+            directory=scratch/"classpath-tethering"
+            directory.mkdir()
+            def read_tether(requested,limit):
+                if requested!=path:
+                    raise ValueError("Unexpected tethering APEX path")
+                if nested is not None:
+                    if len(nested)>limit:
+                        raise ValueError("Tethering APEX exceeds byte budget")
+                    return nested
+                return ext4_member(tool,private,path,limit,directory)
+            reader=ApexReader([(module,path,tether_pin)],read_tether,directory)
+            apex_tool,payload,workspace,package,*_=reader.open(module)
+            if nested is not None:
+                if container["wrapper_identity"]!=reader.evidence[module]["identity"]:
+                    raise ValueError("Tethering wrapper identity mismatch")
+                key=container.get("wrapper_pubkey_sha256")
+                if key is not None and package_inventory(package)["pubkey_sha256"]!=key:
+                    raise ValueError("Tethering wrapper public key mismatch")
+            cp_sources[module]=(apex_tool,payload,workspace)
+            readers.append(reader)
+            tether={"status":"ORIGINAL_TETHERING_APEX_STATIC_ONLY","container":container,
+                    "package":reader.evidence[module]}
+        except ERRORS as exc:
+            tether["reason"]=str(exc)
+        try:
+            zygote["classpath_fragments"]=audit_fragments(cp_sources)
+            zygote["classpath_fragments"]["tethering_apex"]=tether
+            for reader in readers:
+                reader.verify_unchanged()
+        except (OverflowError,) + ERRORS as exc:
+            zygote["classpath_fragments"]={"status":"REVIEW_REQUIRED","reason":str(exc),
+                                          "safe_to_flash":False}
         if {"system","runtime","art"} <= set(sources):
             try:
                 art_dependencies=art_dependency_audit({k:v for k,v in sources.items() if k not in ("i18n","neuralnetworks","tzdata")})

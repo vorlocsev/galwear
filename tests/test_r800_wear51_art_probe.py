@@ -505,6 +505,26 @@ class ArtProbeTests(unittest.TestCase):
         self.assertEqual(cmd[i+1:i+3],["/private/output","/data"])
         self.assertEqual(cmd[cmd.index("--tmpfs")+1],"/tmp")
 
+    def test_classpath_fragment_parse_preserves_order_and_scope(self):
+        import r800_wear51_classpath as cp
+        def string(key,value):
+            raw=value.encode()
+            return bytes((key*8+2,len(raw)))+raw
+        def entry(path,kind,minimum=""):
+            body=string(1,path)+bytes((16,kind))+(string(3,minimum) if minimum else b"")
+            return bytes((10,len(body)))+body
+        p="/apex/com.android.tethering/javalib/framework-connectivity.jar"
+        q="/apex/com.android.tethering/javalib/framework-tethering.jar"
+        rows=cp.parse_fragment(entry(p,1)+entry(q,1,"36"),owner="com.android.tethering",boot=True)
+        self.assertEqual([r["path"] for r in rows],[p,q])
+        self.assertEqual([r["eligible_api35"] for r in rows],[True,False])
+        self.assertIsNone(cp.parse_fragment(entry(p,1,"Baklava"),owner="com.android.tethering",boot=True)[0]["eligible_api35"])
+        for raw in (entry(p,1)+entry(p,1),entry(p,2),entry("/system/framework/framework.jar",1),b"\x0a\x7f"):
+            with self.assertRaises(ValueError):
+                cp.parse_fragment(raw,owner="com.android.tethering",boot=True)
+        from r800_wear51_java_fixture import build
+        self.assertEqual(cp.dex_defined_targets(build()),[])
+
     def test_missing_statsd(self):
         data=objects()
         del data["statsd:/lib/libstatspull.so"]

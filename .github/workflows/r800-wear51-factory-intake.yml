@@ -13,6 +13,7 @@ on:
       - build/r800_pixel_runtime_layout.py
       - build/r800_android_linker_audit.py
       - build/r800_wear51_apex_runtime.py
+      - build/r800_wear51_classpath.py
       - build/r800_wear51_apex_container.py
       - build/r800_wear51_art_dependencies.py
       - build/r800_wear51_art_probe.py
@@ -271,6 +272,9 @@ jobs:
                       print("WEAR51_ZYGOTE_LINKER_CASE",json.dumps({k:v for k,v in zl["case"].items() if k!="logdw_records"},sort_keys=True))
                       for record in zl["case"].get("logdw_records",[])[:32]:
                           print("WEAR51_ZYGOTE_LINKER_LOGDW",json.dumps(record,sort_keys=True))
+                  cp=result["zygote_intake"].get("classpath_fragments",{})
+                  (evidence/"classpath-fragments.json").write_text(json.dumps(cp,indent=2,sort_keys=True)+"\n")
+                  print("WEAR51_CLASSPATH_FRAGMENTS",json.dumps(cp,sort_keys=True))
                   print("WEAR51_APEX_RUNTIME",json.dumps({k:v for k,v in result.items() if k not in ("art_dependencies","art_startup","dalvikvm","zygote_dependencies","zygote_linker")},sort_keys=True))
                   print("WEAR51_ART_DEPENDENCIES",json.dumps({k:v for k,v in graph.items() if k not in ("objects","edges")},sort_keys=True))
                   if graph["status"]=="SELECTED_ART_DEPENDENCY_CANDIDATES_ONLY":
@@ -593,6 +597,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/art-boot-probe.json
             ${{ runner.temp }}/wear51-evidence/dalvikvm-static.json
             ${{ runner.temp }}/wear51-evidence/zygote-dependencies.json
+            ${{ runner.temp }}/wear51-evidence/classpath-fragments.json
             ${{ runner.temp }}/wear51-evidence/zygote-linker.json
             ${{ runner.temp }}/wear51-evidence/java-vm-probe.json
             ${{ runner.temp }}/wear51-evidence/qemu-comparator.json
