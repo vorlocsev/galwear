@@ -32,13 +32,16 @@ ZYGOTE_ROOT="system:/system/bin/app_process32"
 # Observed original AndroidRuntime startup in CI 46186875285 and 46187428146.
 APP_TOOL_LOADS={ZYGOTE_ROOT:("libnativehelper.so","libart.so")}
 APP_BOOT_JNI=("libjavacore.so","libopenjdk.so","libopenjdkjvm.so","libandroidio.so")
+# TrafficStats.<clinit> observed in run 46192557887; AOSP Connectivity
+# 75cd08977dce9f5a9bb24846743860e1ed8f0b01 framework-t TrafficStats.java.
+TETHERING_JNI="tethering:/lib/libframework-connectivity-tiramisu-jni.so"
 ZYGOTE_MAX_OBJECTS=768
 ZYGOTE_MAX_EDGES=16384
 ZYGOTE_MAX_BYTES=768*1024**2
 ZYGOTE_MAX_DEPTH=24
 
 
-def walk(load, candidates, roots=ROOTS, runtime_loads=None, *, public_preloads=(), zygote=False, app_tool=False, boot_jni_roots=()):
+def walk(load, candidates, roots=ROOTS, runtime_loads=None, *, public_preloads=(), zygote=False, app_tool=False, boot_jni_roots=(), connectivity_jni=False):
     """Explore all eligible candidates, never choose an ambiguous provider."""
     runtime_loads=runtime_loads or {}
     pending=deque((path,0,None) for path in roots)
@@ -60,6 +63,10 @@ def walk(load, candidates, roots=ROOTS, runtime_loads=None, *, public_preloads=(
                 len(set(boot_jni_roots)&{"art:/lib/libicu_jni.so","i18n:/lib/libicu_jni.so"})!=1):
             raise ValueError("Invalid app tool boot JNI roots")
         pending.extend((p,0,p.rsplit("/",1)[-1]) for p in boot_jni_roots)
+    if connectivity_jni:
+        if not app_tool or not boot_jni_roots:
+            raise ValueError("Connectivity JNI requires scoped app boot JNI experiment")
+        pending.append((TETHERING_JNI,0,TETHERING_JNI.rsplit("/",1)[-1]))
     object_limit=ZYGOTE_MAX_OBJECTS if zygote else VM_MAX_OBJECTS if public_preloads else MAX_OBJECTS
     byte_limit=ZYGOTE_MAX_BYTES if zygote else VM_MAX_BYTES if public_preloads else MAX_BYTES
     edge_limit=ZYGOTE_MAX_EDGES if zygote else VM_MAX_EDGES if public_preloads else MAX_EDGES
@@ -131,14 +138,19 @@ def walk(load, candidates, roots=ROOTS, runtime_loads=None, *, public_preloads=(
             row["consumers"].append(edge["consumer"])
     return {"status":"SELECTED_ART_DEPENDENCY_CANDIDATES_ONLY",
             "ambiguous_names":duplicates,
-            "roots":list(roots),"boot_jni_roots":list(boot_jni_roots),"public_preloads":list(public_preloads),"objects":objects,"edges":edges,"review":reviews,
+            "roots":list(roots),"boot_jni_roots":list(boot_jni_roots),"connectivity_jni_root":TETHERING_JNI if connectivity_jni else None,"public_preloads":list(public_preloads),"objects":objects,"edges":edges,"review":reviews,
             "counts":counts,"inspected_bytes":total,"namespace_resolution_verified":False,
             "symbol_resolution_verified":False,"art_initialized":False,"safe_to_flash":False}
 
 
-def audit(sources,*,roots=ROOTS,public_preloads=(),zygote=False,app_tool=False,boot_jni_roots=()):
+def audit(sources,*,roots=ROOTS,public_preloads=(),zygote=False,app_tool=False,boot_jni_roots=(),connectivity_jni=False):
     """sources: fixed labels -> (debugfs, private image, private scratch)."""
-    if not {"system","runtime","art"} <= set(sources) <= {"system","runtime","art","statsd","i18n","neuralnetworks","tzdata"}:
+    allowed={"system","runtime","art","statsd","i18n","neuralnetworks","tzdata"}
+    if connectivity_jni:
+        if not app_tool or "tethering" not in sources:
+            raise ValueError("Original Tethering source required only for connectivity JNI")
+        allowed.add("tethering")
+    if not {"system","runtime","art"} <= set(sources) <= allowed:
         raise ValueError("Expected selected System, Runtime, ART and optional StatsD, i18n, NNAPI and data-only tzdata filesystems")
     dirs={"system":("/system/lib",),
           "runtime":("/lib/bionic","/lib","/bin"),
@@ -149,6 +161,8 @@ def audit(sources,*,roots=ROOTS,public_preloads=(),zygote=False,app_tool=False,b
         dirs["i18n"]=("/lib",)
     if "neuralnetworks" in sources:
         dirs["neuralnetworks"]=("/lib",)
+    if connectivity_jni:
+        dirs["tethering"]=("/lib",)
     listings={}
     for label,paths in dirs.items():
         tool,image,scratch=sources[label]
@@ -170,7 +184,7 @@ def audit(sources,*,roots=ROOTS,public_preloads=(),zygote=False,app_tool=False,b
     if app_tool and (not zygote or tuple(roots)!=(ZYGOTE_ROOT,)):
         raise ValueError("App tool loads require original app_process32 root")
     loads={**RUNTIME_LOADS,**APP_TOOL_LOADS} if app_tool else RUNTIME_LOADS
-    result=walk(load,candidates,roots=roots,runtime_loads=loads,public_preloads=public_preloads,zygote=zygote,app_tool=app_tool,boot_jni_roots=boot_jni_roots)
+    result=walk(load,candidates,roots=roots,runtime_loads=loads,public_preloads=public_preloads,zygote=zygote,app_tool=app_tool,boot_jni_roots=boot_jni_roots,connectivity_jni=connectivity_jni)
     result["selected_directories"]={p:{"status":v["status"],"entries":len(v["entries"])}
                                     for p,v in listings.items()}
     return result

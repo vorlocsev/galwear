@@ -187,6 +187,20 @@ class ArtDependenciesTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 graph.walk(lambda p:b"",lambda n:[],(root,),zygote=True,boot_jni_roots=jni)
 
+    def test_connectivity_jni_root_is_separate_and_scoped(self):
+        root=graph.ZYGOTE_ROOT
+        jni=tuple("art:/lib/"+n for n in graph.APP_BOOT_JNI)+("i18n:/lib/libicu_jni.so",)
+        with patch.object(graph,"inspect",side_effect=lambda raw:elf(None) if raw==b"root" else elf(raw.decode())):
+            load=lambda p:b"root" if p==root else p.rsplit("/",1)[-1].encode()
+            r=graph.walk(load,lambda n:[],(root,),zygote=True,app_tool=True,
+                         boot_jni_roots=jni,connectivity_jni=True)
+            self.assertIn(graph.TETHERING_JNI,r["objects"])
+            self.assertEqual(r["connectivity_jni_root"],graph.TETHERING_JNI)
+            base=graph.walk(load,lambda n:[],(root,),zygote=True,app_tool=True,boot_jni_roots=jni)
+            self.assertNotIn(graph.TETHERING_JNI,base["objects"])
+            with self.assertRaises(ValueError):
+                graph.walk(load,lambda n:[],(root,),zygote=True,app_tool=True,connectivity_jni=True)
+
     def test_zygote_budget_is_independent_and_root_scoped(self):
         root=graph.ZYGOTE_ROOT
         with patch.object(graph,"MAX_OBJECTS",1),patch.object(graph,"inspect",side_effect=lambda raw:elf(None,["libdep.so"]) if raw==b"root" else elf("libdep.so")):

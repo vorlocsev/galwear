@@ -16,18 +16,18 @@ import tempfile
 import time
 
 from r800_framework_inventory import ext4_member, MAX_MEMBER, classify
-from r800_wear51_art_dependencies import MAX_BYTES, MAX_OBJECTS, NAME, ZYGOTE_ROOT, ZYGOTE_MAX_OBJECTS, ZYGOTE_MAX_BYTES, APP_TOOL_LOADS, RUNTIME_LOADS, APP_BOOT_JNI
+from r800_wear51_art_dependencies import MAX_BYTES, MAX_OBJECTS, NAME, ZYGOTE_ROOT, ZYGOTE_MAX_OBJECTS, ZYGOTE_MAX_BYTES, APP_TOOL_LOADS, RUNTIME_LOADS, APP_BOOT_JNI, TETHERING_JNI
 
 PREFIX={"art":"/apex/com.android.art","runtime":"/apex/com.android.runtime",
         "statsd":"/apex/com.android.os.statsd","i18n":"/apex/com.android.i18n",
-        "neuralnetworks":"/apex/com.android.neuralnetworks","system":""}
+        "neuralnetworks":"/apex/com.android.neuralnetworks","tethering":"/apex/com.android.tethering","system":""}
 LINKER="runtime:/bin/linker"
 DEX="art:/bin/dex2oat32"
 VM="art:/bin/dalvikvm32"
 STUB="system:/system/lib/ld-android.so"
 LIMIT=2*1024**2
 APP_PROPERTY_FSIZE_LIMIT=64*1024**2
-PROPERTY_CASES=("app-process-properties","app-process-properties-fsize","app-process-framework","app-process-framework-version","app-process-connectivity")
+PROPERTY_CASES=("app-process-properties","app-process-properties-fsize","app-process-framework","app-process-framework-version","app-process-connectivity","app-process-connectivity-jni")
 TETHERING_JARS=tuple("/apex/com.android.tethering/javalib/"+n for n in (
     "framework-connectivity.jar","framework-connectivity-t.jar","framework-tethering.jar"))
 APP_FRAMEWORK_JAR="/system/framework/framework.jar"
@@ -49,7 +49,7 @@ def guest_path(key):
     if key in (LINKER,DEX,VM,ZYGOTE_ROOT):
         return PREFIX[label]+path
     directory,name=path.rsplit("/",1)
-    allowed={"art":{"/lib"},"statsd":{"/lib"},"i18n":{"/lib"},"neuralnetworks":{"/lib"},
+    allowed={"art":{"/lib"},"statsd":{"/lib"},"i18n":{"/lib"},"neuralnetworks":{"/lib"},"tethering":{"/lib"},
              "runtime":{"/lib","/lib/bionic"},
              "system":{"/system/lib"}}
     if directory not in allowed[label] or not NAME.fullmatch(name) or not name.endswith(".so"):
@@ -69,6 +69,8 @@ def config(objects, *, vm_oat=False, public_preloads=()):
         names[key.split(":",1)[0]].add(name)
     if not {"libc.so","libm.so","libdl.so","ld-android.so"}<=names["runtime"]:
         raise ValueError("Missing selected Bionic provider")
+    if names["tethering"]:
+        raise ValueError("Tethering is restricted to the separate app tool namespace")
     if not {"libstatspull.so","libstatssocket.so"}<=names["statsd"]:
         raise ValueError("Missing selected StatsD provider")
     lines=["dir.art = /apex/com.android.art/bin","[art]",
@@ -192,7 +194,7 @@ def config(objects, *, vm_oat=False, public_preloads=()):
     return "\n".join(lines)+"\n"
 
 
-def zygote_config(objects,*,app_tool=False,public_preloads=(),boot_jni=False):
+def zygote_config(objects,*,app_tool=False,public_preloads=(),boot_jni=False,connectivity_jni=False):
     """Separate synthetic System-default linker section; no process launch."""
     names={label:set() for label in PREFIX}
     for key,row in objects.items():
@@ -207,11 +209,17 @@ def zygote_config(objects,*,app_tool=False,public_preloads=(),boot_jni=False):
         raise ValueError("Missing selected Bionic provider")
     paths={"system":"/system/lib","runtime":"/apex/com.android.runtime/lib/bionic:/apex/com.android.runtime/lib",
            "art":"/apex/com.android.art/lib","statsd":"/apex/com.android.os.statsd/lib",
-           "i18n":"/apex/com.android.i18n/lib","neuralnetworks":"/apex/com.android.neuralnetworks/lib"}
+           "i18n":"/apex/com.android.i18n/lib","neuralnetworks":"/apex/com.android.neuralnetworks/lib",
+           "tethering":"/apex/com.android.tethering/lib"}
     active=[p for p in paths if names[p]]
-    alias=lambda p:"default" if p=="system" else p
+    if connectivity_jni:
+        if not app_tool or not boot_jni or TETHERING_JNI not in objects:
+            raise ValueError("Original scoped Tethering JNI root required")
+    elif names["tethering"]:
+        raise ValueError("Tethering ELF not allowed in baseline app tool")
+    alias=lambda p:{"system":"default","tethering":"com_android_tethering"}.get(p,p)
     lines=["dir.system = /system/bin","[system]",
-           "additional.namespaces = "+",".join(p for p in active if p!="system")]
+           "additional.namespaces = "+",".join(alias(p) for p in active if p!="system")]
     public_preloads=tuple(public_preloads)
     if (public_preloads or boot_jni) and not app_tool:
         raise ValueError("Public preload facade requires app tool")
@@ -222,6 +230,8 @@ def zygote_config(objects,*,app_tool=False,public_preloads=(),boot_jni=False):
     for src in active:
         prefix="namespace."+alias(src)
         lines.extend([prefix+".isolated = true",prefix+".search.paths = "+paths[src]])
+        if src=="tethering":
+            lines.append(prefix+".visible = true")
         needed={n for key,row in objects.items() if key.startswith(src+":") and key!=STUB
                 for n in row.get("needed",())}
         if app_tool:
@@ -459,6 +469,43 @@ def needs_connectivity(case):
             and "FATAL EXCEPTION: main" in messages)
 
 
+def needs_connectivity_jni(case):
+    return (case["status"]=="REVIEW_REQUIRED" and case["exit_code"]==134 and
+            case["timeout"] is False and case["output_capped"] is False and
+            "Error finding ns com_android_tethering for APEX location /apex/com.android.tethering/javalib/framework-connectivity-t.jar" in case["stderr_tail"])
+
+
+def stage_connectivity_elf(sources,graph,guest,staged):
+    """Keep earlier original objects unchanged while adding a bounded closure."""
+    if graph["review"] or any(not e["eligible_candidates"] for e in graph["edges"]) or TETHERING_JNI not in graph["objects"]:
+        raise ValueError("Connectivity JNI dependency closure requires review")
+    staged=dict(staged)
+    total=0
+    for key,row in sorted(graph["objects"].items()):
+        if key==STUB:
+            continue
+        total+=row["bytes"]
+        if total>ZYGOTE_MAX_BYTES:
+            raise ValueError("Connectivity JNI staging budget exceeded")
+        rel=guest_path(key)
+        target=guest/rel.lstrip("/")
+        if rel in staged:
+            if target.is_symlink() or staged[rel]!=row["sha256"] or sha(target.read_bytes())!=row["sha256"]:
+                raise ValueError("Baseline ELF changed: "+key)
+            continue
+        label,path=key.split(":",1)
+        tool,image,workspace=sources[label]
+        raw=ext4_member(tool,image,path,MAX_MEMBER,workspace)
+        if raw is None or len(raw)!=row["bytes"] or sha(raw)!=row["sha256"]:
+            raise ValueError("Connectivity ELF digest mismatch: "+key)
+        target.parent.mkdir(parents=True,exist_ok=True)
+        with target.open("xb") as stream:
+            stream.write(raw)
+        target.chmod(0o444)
+        staged[rel]=row["sha256"]
+    return staged
+
+
 def stage_app_connectivity(cp_sources,inventory,guest):
     """Add the exact observed tethering fragment, preserving original JAR order."""
     from r800_wear51_classpath import jar_targets, MAX_FRAGMENT
@@ -694,6 +741,34 @@ def app_process_tool(sources,guest,scratch,qemu,bwrap,staged,*,cp_sources=None,c
                             raise ValueError("Original framework archive changed")
                         if result["connectivity_case"]["status"]=="APP_PROCESS_JAVA_MARKER_PASS":
                             result.update(status="APP_PROCESS_CONNECTIVITY_FIXTURE_ONLY",java_code_executed=True)
+                        elif needs_connectivity_jni(result["connectivity_case"]):
+                            jni_sources={**sources,"tethering":cp_sources["com.android.tethering"]}
+                            jni_graph=audit(jni_sources,roots=(ZYGOTE_ROOT,),zygote=True,app_tool=True,
+                                public_preloads=preloads,boot_jni_roots=boot_roots,connectivity_jni=True)
+                            result["connectivity_jni_graph"]={"root":TETHERING_JNI,
+                                "counts":jni_graph["counts"],"review":jni_graph["review"],
+                                "unresolved":[e for e in jni_graph["edges"] if not e["eligible_candidates"]],
+                                "root_elf":jni_graph["objects"].get(TETHERING_JNI)}
+                            jni_staged=stage_connectivity_elf(jni_sources,jni_graph,guest,staged)
+                            jni_cfg=zygote_config(jni_graph["objects"],app_tool=True,public_preloads=preloads,
+                                                 boot_jni=True,connectivity_jni=True)
+                            (guest/"linkerconfig/ld.config.txt").write_text(jni_cfg)
+                            result["connectivity_jni_config_sha256"]=sha(jni_cfg.encode())
+                            result["connectivity_jni_staged_sha256"]=jni_staged
+                            result["connectivity_jni_case"]=run_case(qemu,bwrap,guest,scratch,
+                                "app-process-connectivity-jni",args,jni_staged)
+                            for path,digest in jni_staged.items():
+                                if sha((guest/path.lstrip("/")).read_bytes())!=digest:
+                                    raise ValueError("Original JNI experiment ELF changed")
+                            for path,row in result["connectivity_jar_evidence"]["members"].items():
+                                if sha((guest/path.lstrip("/")).read_bytes())!=row["sha256"]:
+                                    raise ValueError("Original connectivity archive changed")
+                            if sha(version_target.read_bytes())!=sha(version_area) or sha(target.read_bytes())!=sha(area):
+                                raise ValueError("Read-only property fixture changed")
+                            if sha((guest/APP_FRAMEWORK_JAR.lstrip("/")).read_bytes())!=result["framework_jar"]["sha256"]:
+                                raise ValueError("Original framework archive changed")
+                            if result["connectivity_jni_case"]["status"]=="APP_PROCESS_JAVA_MARKER_PASS":
+                                result.update(status="APP_PROCESS_CONNECTIVITY_JNI_FIXTURE_ONLY",java_code_executed=True)
     except (OSError,ValueError,RuntimeError,KeyError,OverflowError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
     return result
@@ -907,7 +982,7 @@ def case_file_limit(name,boot_output=None):
     if boot_output is not None:
         from r800_wear51_art_boot_probe import MAX_OUTPUT
         return MAX_OUTPUT
-    return APP_PROPERTY_FSIZE_LIMIT if name in ("app-process-properties-fsize","app-process-framework","app-process-framework-version","app-process-connectivity") else LIMIT
+    return APP_PROPERTY_FSIZE_LIMIT if name in ("app-process-properties-fsize","app-process-framework","app-process-framework-version","app-process-connectivity","app-process-connectivity-jni") else LIMIT
 
 
 def run_case(qemu,bwrap,guest,scratch,name,args,staged,*,boot_output=None):
@@ -932,9 +1007,9 @@ def run_case(qemu,bwrap,guest,scratch,name,args,staged,*,boot_output=None):
                                     vm_data=name in ("vm-java","vm-missing-class"),
                                     app_tool=name in ("app-process-tool",*PROPERTY_CASES),
                                     property_fixture=name in PROPERTY_CASES,
-                                    framework=name in ("app-process-framework","app-process-framework-version","app-process-connectivity"),
-                                    version_properties=name in ("app-process-framework-version","app-process-connectivity"),
-                                    connectivity=name=="app-process-connectivity")
+                                    framework=name in ("app-process-framework","app-process-framework-version","app-process-connectivity","app-process-connectivity-jni"),
+                                    version_properties=name in ("app-process-framework-version","app-process-connectivity","app-process-connectivity-jni"),
+                                    connectivity=name in ("app-process-connectivity","app-process-connectivity-jni"))
             file_limit=case_file_limit(name,boot_output)
             with stdout.open("xb") as out,stderr.open("xb") as err:
                 proc=subprocess.Popen(command,stdout=out,stderr=err,

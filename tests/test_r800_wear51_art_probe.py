@@ -569,6 +569,30 @@ class ArtProbeTests(unittest.TestCase):
                     property_fixture=True,framework=True,connectivity=True)
         self.assertEqual(probe.case_file_limit("app-process-connectivity"),64*1024**2)
 
+    def test_connectivity_jni_namespace_is_local_and_explicit(self):
+        data=objects()
+        del data[probe.DEX]
+        data[probe.ZYGOTE_ROOT]={"soname":None,"needed":["libc.so"]}
+        for name in (*probe.APP_BOOT_JNI,"libnativehelper.so"):
+            data["art:/lib/"+name]={"soname":name}
+        data["i18n:/lib/libicu_jni.so"]={"soname":"libicu_jni.so"}
+        data[probe.TETHERING_JNI]={"soname":probe.TETHERING_JNI.rsplit("/",1)[-1],
+                                  "needed":["libc.so","libnativehelper.so"]}
+        with self.assertRaises(ValueError):
+            probe.zygote_config(data,app_tool=True,boot_jni=True)
+        cfg=probe.zygote_config(data,app_tool=True,boot_jni=True,connectivity_jni=True)
+        self.assertIn("namespace.com_android_tethering.visible = true\n",cfg)
+        self.assertIn("namespace.com_android_tethering.search.paths = /apex/com.android.tethering/lib\n",cfg)
+        self.assertIn("namespace.com_android_tethering.link.runtime.shared_libs = libc.so\n",cfg)
+        self.assertIn("namespace.com_android_tethering.link.art.shared_libs = libnativehelper.so\n",cfg)
+        self.assertNotIn("allow_all_shared_libs",cfg)
+        self.assertEqual(probe.case_file_limit("app-process-connectivity-jni"),64*1024**2)
+        row={"status":"REVIEW_REQUIRED","exit_code":134,"timeout":False,"output_capped":False,
+             "stderr_tail":"Error finding ns com_android_tethering for APEX location /apex/com.android.tethering/javalib/framework-connectivity-t.jar"}
+        self.assertTrue(probe.needs_connectivity_jni(row))
+        self.assertFalse(probe.needs_connectivity_jni(dict(row,stderr_tail="other error")))
+        self.assertFalse(probe.needs_connectivity_jni(dict(row,timeout=True)))
+
     def test_missing_statsd(self):
         data=objects()
         del data["statsd:/lib/libstatspull.so"]
