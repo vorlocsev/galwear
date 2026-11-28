@@ -126,6 +126,29 @@ class ArtDependenciesTests(unittest.TestCase):
             r=graph.audit(sources,roots=("art:/bin/dalvikvm32",),public_preloads=(name,))
             self.assertEqual(r["edges"][0]["status"],"NOT_FOUND_IN_SELECTED_DIRS")
 
+    def test_zygote_requires_original_regular_entrypoint(self):
+        sources={"system":("debugfs","system","scratch")}
+        root=graph.ZYGOTE_ROOT
+        with patch.object(graph,"list_directory",return_value={"entries":{"app_process32":{"type":"symlink"}}}),patch.object(graph,"audit") as audit:
+            self.assertEqual(graph.audit_zygote(sources)["status"],"REVIEW_REQUIRED")
+            audit.assert_not_called()
+        with patch.object(graph,"list_directory",return_value={"entries":{"app_process32":{"type":"regular"}}}),patch.object(graph,"audit",return_value={"objects":{root:{}}, "review":{}, "edges":[]}) as audit:
+            result=graph.audit_zygote(sources)
+            self.assertEqual(result["status"],"APP_PROCESS32_STATIC_CANDIDATES_ONLY")
+            self.assertFalse(result["zygote_executed"])
+            audit.assert_called_once_with(sources,roots=(root,),zygote=True)
+
+    def test_zygote_budget_is_independent_and_root_scoped(self):
+        root=graph.ZYGOTE_ROOT
+        with patch.object(graph,"MAX_OBJECTS",1),patch.object(graph,"inspect",side_effect=lambda raw:elf(None,["libdep.so"]) if raw==b"root" else elf("libdep.so")):
+            result=graph.walk(lambda p:b"root" if p==root else b"dep",
+                              lambda n:["dep"],(root,),zygote=True)
+            self.assertEqual(len(result["objects"]),2)
+            with self.assertRaises(ValueError):
+                graph.walk(lambda p:b"",lambda n:(),("unrelated",),zygote=True)
+            with self.assertRaises(ValueError):
+                graph.walk(lambda p:b"",lambda n:(),(root,),zygote=True,public_preloads=("libdep.so",))
+
     def test_budget(self):
         with patch.object(graph,"MAX_OBJECTS",1):
             with self.assertRaisesRegex(ValueError,"budget"):

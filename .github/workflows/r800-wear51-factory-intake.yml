@@ -244,7 +244,15 @@ jobs:
                       for edge in vg["edges"]:
                           if not edge["eligible_candidates"]:
                               print("WEAR51_DALVIKVM_MISSING",json.dumps(edge,sort_keys=True))
-                  print("WEAR51_APEX_RUNTIME",json.dumps({k:v for k,v in result.items() if k not in ("art_dependencies","art_startup","dalvikvm")},sort_keys=True))
+                  zg=result["zygote_dependencies"]
+                  (evidence/"zygote-dependencies.json").write_text(json.dumps(zg,indent=2,sort_keys=True)+"\n")
+                  print("WEAR51_ZYGOTE_DEPENDENCIES",json.dumps({k:v for k,v in zg.items() if k not in ("graph","unresolved")},sort_keys=True))
+                  if "graph" in zg:
+                      zgraph=zg["graph"]
+                      print("WEAR51_ZYGOTE_GRAPH",json.dumps({k:v for k,v in zgraph.items() if k not in ("objects","edges","ambiguous_names")},sort_keys=True))
+                      for edge in zg["unresolved"]:
+                          print("WEAR51_ZYGOTE_MISSING",json.dumps(edge,sort_keys=True))
+                  print("WEAR51_APEX_RUNTIME",json.dumps({k:v for k,v in result.items() if k not in ("art_dependencies","art_startup","dalvikvm","zygote_dependencies")},sort_keys=True))
                   print("WEAR51_ART_DEPENDENCIES",json.dumps({k:v for k,v in graph.items() if k not in ("objects","edges")},sort_keys=True))
                   if graph["status"]=="SELECTED_ART_DEPENDENCY_CANDIDATES_ONLY":
                       for edge in graph["edges"]:
@@ -537,6 +545,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/art-startup.json
             ${{ runner.temp }}/wear51-evidence/art-boot-probe.json
             ${{ runner.temp }}/wear51-evidence/dalvikvm-static.json
+            ${{ runner.temp }}/wear51-evidence/zygote-dependencies.json
             ${{ runner.temp }}/wear51-evidence/java-vm-probe.json
             ${{ runner.temp }}/wear51-evidence/qemu-comparator.json
             ${{ runner.temp }}/wear51-evidence/hal-compile.json

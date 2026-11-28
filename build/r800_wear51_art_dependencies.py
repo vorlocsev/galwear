@@ -27,9 +27,14 @@ VM_MAX_OBJECTS=384
 VM_MAX_EDGES=8192
 VM_MAX_BYTES=384*1024**2
 MAX_PUBLIC_PRELOADS=128
+ZYGOTE_ROOT="system:/system/bin/app_process32"
+ZYGOTE_MAX_OBJECTS=768
+ZYGOTE_MAX_EDGES=16384
+ZYGOTE_MAX_BYTES=768*1024**2
+ZYGOTE_MAX_DEPTH=24
 
 
-def walk(load, candidates, roots=ROOTS, runtime_loads=None, *, public_preloads=()):
+def walk(load, candidates, roots=ROOTS, runtime_loads=None, *, public_preloads=(), zygote=False):
     """Explore all eligible candidates, never choose an ambiguous provider."""
     runtime_loads=runtime_loads or {}
     pending=deque((path,0,None) for path in roots)
@@ -39,9 +44,12 @@ def walk(load, candidates, roots=ROOTS, runtime_loads=None, *, public_preloads=(
     public_preloads=tuple(public_preloads)
     if len(public_preloads)>MAX_PUBLIC_PRELOADS or len(set(public_preloads))!=len(public_preloads):
         raise ValueError("Invalid public preload list size or duplicate")
-    object_limit=VM_MAX_OBJECTS if public_preloads else MAX_OBJECTS
-    byte_limit=VM_MAX_BYTES if public_preloads else MAX_BYTES
-    edge_limit=VM_MAX_EDGES if public_preloads else MAX_EDGES
+    if zygote and (tuple(roots)!=(ZYGOTE_ROOT,) or public_preloads):
+        raise ValueError("Zygote budget is reserved for its original executable")
+    object_limit=ZYGOTE_MAX_OBJECTS if zygote else VM_MAX_OBJECTS if public_preloads else MAX_OBJECTS
+    byte_limit=ZYGOTE_MAX_BYTES if zygote else VM_MAX_BYTES if public_preloads else MAX_BYTES
+    edge_limit=ZYGOTE_MAX_EDGES if zygote else VM_MAX_EDGES if public_preloads else MAX_EDGES
+    depth_limit=ZYGOTE_MAX_DEPTH if zygote else MAX_DEPTH
     for name in public_preloads:
         if not NAME.fullmatch(name) or not name.startswith("lib") or not name.endswith(".so"):
             raise ValueError("Invalid public preload SONAME")
@@ -54,7 +62,7 @@ def walk(load, candidates, roots=ROOTS, runtime_loads=None, *, public_preloads=(
         path,depth,expected=pending.popleft()
         if path in visited:
             continue
-        if depth>MAX_DEPTH or len(visited)>=object_limit:
+        if depth>depth_limit or len(visited)>=object_limit:
             raise ValueError("ART dependency graph exceeds object/depth budget")
         visited.add(path)
         try:
@@ -114,7 +122,7 @@ def walk(load, candidates, roots=ROOTS, runtime_loads=None, *, public_preloads=(
             "symbol_resolution_verified":False,"art_initialized":False,"safe_to_flash":False}
 
 
-def audit(sources,*,roots=ROOTS,public_preloads=()):
+def audit(sources,*,roots=ROOTS,public_preloads=(),zygote=False):
     """sources: fixed labels -> (debugfs, private image, private scratch)."""
     if not {"system","runtime","art"} <= set(sources) <= {"system","runtime","art","statsd","i18n","neuralnetworks","tzdata"}:
         raise ValueError("Expected selected System, Runtime, ART and optional StatsD, i18n, NNAPI and data-only tzdata filesystems")
@@ -145,10 +153,27 @@ def audit(sources,*,roots=ROOTS,public_preloads=()):
         label,path=key.split(":",1)
         tool,image,scratch=sources[label]
         return ext4_member(tool,image,path,MAX_MEMBER,scratch)
-    result=walk(load,candidates,roots=roots,runtime_loads=RUNTIME_LOADS,public_preloads=public_preloads)
+    result=walk(load,candidates,roots=roots,runtime_loads=RUNTIME_LOADS,public_preloads=public_preloads,zygote=zygote)
     result["selected_directories"]={p:{"status":v["status"],"entries":len(v["entries"])}
                                     for p,v in listings.items()}
     return result
+
+def audit_zygote(sources):
+    """Discover the original app_process32 closure without executing it."""
+    tool,image,scratch=sources["system"]
+    entry=list_directory(tool,image,"/system/bin")["entries"].get("app_process32",{})
+    result={"status":"REVIEW_REQUIRED","root":ZYGOTE_ROOT,"entry":entry,
+            "zygote_executed":False,"namespace_resolution_verified":False,"safe_to_flash":False}
+    if entry.get("type")!="regular":
+        result["reason"]="Original regular app_process32 not observed"
+        return result
+    closure=audit(sources,roots=(ZYGOTE_ROOT,),zygote=True)
+    result["graph"]=closure
+    result["unresolved"]=[e for e in closure["edges"] if not e["eligible_candidates"]]
+    if ZYGOTE_ROOT in closure["objects"] and not closure["review"] and not result["unresolved"]:
+        result["status"]="APP_PROCESS32_STATIC_CANDIDATES_ONLY"
+    return result
+
 
 def audit_vm(sources):
     """Discover the original standalone VM and its separate static closure."""
