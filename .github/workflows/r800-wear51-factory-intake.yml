@@ -254,7 +254,14 @@ jobs:
                           print("WEAR51_ZYGOTE_MISSING",json.dumps(edge,sort_keys=True))
                   zl=result["zygote_linker"]
                   (evidence/"zygote-linker.json").write_text(json.dumps(zl,indent=2,sort_keys=True)+"\n")
-                  print("WEAR51_ZYGOTE_LINKER",json.dumps({k:v for k,v in zl.items() if k not in ("staged_sha256","synthetic_config","case")},sort_keys=True))
+                  print("WEAR51_ZYGOTE_LINKER",json.dumps({k:v for k,v in zl.items() if k not in ("staged_sha256","synthetic_config","case","app_process_tool")},sort_keys=True))
+                  if "app_process_tool" in zl:
+                      app=zl["app_process_tool"]
+                      print("WEAR51_APP_PROCESS_TOOL",json.dumps({k:v for k,v in app.items() if k not in ("case","art_jars","locale_data","icu_jar")},sort_keys=True))
+                      if "case" in app:
+                          print("WEAR51_APP_PROCESS_TOOL_CASE",json.dumps({k:v for k,v in app["case"].items() if k!="logdw_records"},sort_keys=True))
+                          for record in app["case"].get("logdw_records",[])[:32]:
+                              print("WEAR51_APP_PROCESS_TOOL_LOGDW",json.dumps(record,sort_keys=True))
                   if "case" in zl:
                       print("WEAR51_ZYGOTE_LINKER_CASE",json.dumps({k:v for k,v in zl["case"].items() if k!="logdw_records"},sort_keys=True))
                       for record in zl["case"].get("logdw_records",[])[:32]:
@@ -533,6 +540,34 @@ jobs:
           assert verify_interpreter_cases(java["cases"])
           assert all(java[k] is False for k in ("compiled_java_code_executed","android_boot_tested","safe_to_flash"))
           print("WEAR51_JAVA_INTERPRETER_FIXTURE_PASS")
+          PY
+      - name: Require independent app_process32 dynamic linker regression
+        if: always()
+        run: |
+          PYTHONPATH=build python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          from r800_wear51_art_probe import evaluate_case, sha, guest_path, ZYGOTE_ROOT, LINKER
+          from r800_wear51_apex_runtime import SYSTEM_PIN
+          e=Path(os.environ["RUNNER_TEMP"])/"wear51-evidence"
+          runtime=json.loads((e/"apex-runtime.json").read_text())
+          graph=json.loads((e/"zygote-dependencies.json").read_text())
+          link=json.loads((e/"zygote-linker.json").read_text())
+          qemu=json.loads((e/"qemu-comparator.json").read_text())
+          assert runtime["source_sha"]==os.environ["GITHUB_SHA"] and runtime["system_sha256"]==SYSTEM_PIN
+          assert runtime["zygote_dependencies"]==graph and runtime["zygote_linker"]==link
+          assert graph["status"]=="APP_PROCESS32_STATIC_CANDIDATES_ONLY" and not graph["unresolved"]
+          assert link["status"]=="APP_PROCESS32_LINKER_LIST_ONLY"
+          assert link["qemu_sha256"]==qemu["qemu_sha256"]
+          assert sha(link["synthetic_config"].encode())==link["config_sha256"]
+          assert link["arguments"]==[guest_path(LINKER),"--list",guest_path(ZYGOTE_ROOT)]
+          case=link["case"]
+          status,marker,paths=evaluate_case("zygote-linker-list",case["exit_code"],case["stdout_tail"],
+              case["stderr_tail"],case["logdw_records"],case["timeout"],case["output_capped"],link["staged_sha256"])
+          assert status==case["status"]=="MARKER_PASS" and marker and paths==case["resolved_paths"]
+          assert set(graph["graph"]["objects"][ZYGOTE_ROOT]["needed"])<={p.rsplit("/",1)[-1] for p in paths}
+          assert link["zygote_executed"] is False and link["safe_to_flash"] is False
+          print("WEAR51_APP_PROCESS32_LINKER_PASS")
           PY
       - name: Remove original and extracted binary images
         if: always()

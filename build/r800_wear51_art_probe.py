@@ -231,6 +231,46 @@ def zygote_config(objects):
     return "\n".join(lines)+"\n"
 
 
+def app_process_arguments():
+    """Only the fixed synthetic class, never Zygote or System Server mode."""
+    from r800_wear51_art_boot_probe import boot_classpath
+    from r800_wear51_java_fixture import CLASS
+    return [guest_path(ZYGOTE_ROOT),"-Xint",
+            "-Xbootclasspath:"+":".join(boot_classpath(include_icu=True)),
+            "-cp","/data/probe.dex","/system/bin",CLASS]
+
+
+def app_process_tool(sources,guest,scratch,qemu,bwrap,staged):
+    result={"status":"REVIEW_REQUIRED","java_code_executed":False,
+            "zygote_executed":False,"android_boot_tested":False,"safe_to_flash":False}
+    try:
+        from r800_wear51_art_boot_probe import stage
+        from r800_wear51_vm_probe import stage_icu_jar, stage_locale_data, stage_public_libraries
+        from r800_wear51_java_fixture import build
+        jars=stage(sources,guest)
+        result["art_jars"]=jars
+        if jars["status"]!="SELECTED_ART_BOOT_JARS_ONLY":
+            raise ValueError("Selected ART JARs not available")
+        result["icu_jar"]=stage_icu_jar(sources,guest)
+        result["locale_data"]=stage_locale_data(sources,guest)
+        result["public_libraries"]=stage_public_libraries(sources,guest)
+        raw=build()
+        target=guest/"data/probe.dex"
+        with target.open("xb") as stream:
+            stream.write(raw)
+        target.chmod(0o444)
+        result["fixture_sha256"]=sha(raw)
+        args=app_process_arguments()
+        result["arguments"]=args
+        case=run_case(qemu,bwrap,guest,scratch,"app-process-tool",args,staged)
+        result["case"]=case
+        if case["status"]=="APP_PROCESS_JAVA_MARKER_PASS":
+            result.update(status="APP_PROCESS_TOOL_FIXTURE_ONLY",java_code_executed=True)
+    except (OSError,ValueError,RuntimeError,KeyError,OverflowError,subprocess.SubprocessError) as exc:
+        result["reason"]=str(exc)
+    return result
+
+
 def zygote_linker_probe(sources,closure,scratch,qemu_compare):
     result={"status":"REVIEW_REQUIRED","zygote_executed":False,
             "android_boot_tested":False,"safe_to_flash":False}
@@ -288,6 +328,9 @@ def zygote_linker_probe(sources,closure,scratch,qemu_compare):
                 raise ValueError("QEMU comparator changed")
             if case["status"]=="MARKER_PASS" and set(objects[ZYGOTE_ROOT]["needed"])<={p.rsplit("/",1)[-1] for p in case["resolved_paths"]}:
                 result["status"]="APP_PROCESS32_LINKER_LIST_ONLY"
+                result["app_process_tool"]=app_process_tool(sources,guest,private,str(qemu),bwrap,staged)
+                if sha(qemu.read_bytes())!=meta["qemu_sha256"]:
+                    raise ValueError("QEMU comparator changed after tool experiment")
     except (OSError,ValueError,RuntimeError,KeyError,OverflowError,subprocess.SubprocessError) as exc:
         result.update(status="REVIEW_REQUIRED",reason=str(exc))
     return result
@@ -346,6 +389,11 @@ def evaluate_case(name,rc,out,err,records,timeout,capped,staged):
                 required<={path.rsplit("/",1)[-1] for path in paths} and
                 all(path.rsplit("/",1)[-1]==soname for soname,path in resolved))
         return ("MARKER_PASS" if clean and marker else "REVIEW_REQUIRED"),marker,sorted(paths)
+    if name=="app-process-tool":
+        from r800_wear51_java_fixture import MARKER
+        marker=(rc==0 and out.splitlines()==[MARKER])
+        clean=clean and not re.search(r"Runtime aborting|SIGSEGV|SIGABRT|Assertion.*failed",combined,re.I)
+        return ("APP_PROCESS_JAVA_MARKER_PASS" if clean and marker else "REVIEW_REQUIRED"),marker,[]
     if name in ("vm-java","vm-missing-class"):
         from r800_wear51_java_fixture import MARKER, MISSING_CLASS
         if name=="vm-java":
@@ -370,7 +418,7 @@ def evaluate_case(name,rc,out,err,records,timeout,capped,staged):
     return ("ARGUMENT_HANDLER_OBSERVED" if clean and marker else "REVIEW_REQUIRED"),marker,[]
 
 
-def sandbox_command(qemu,bwrap,guest,logdir,args,boot_output=None,*,vm_data=False):
+def sandbox_command(qemu,bwrap,guest,logdir,args,boot_output=None,*,vm_data=False,app_tool=False):
     # QEMU 6.2 implements /proc/self/{stat,cmdline,maps,auxv} using
     # mkstemp in TMPDIR (default /tmp), then unlinks the backing file.
     # A private tmpfs is required even for otherwise read-only probes.
@@ -382,6 +430,13 @@ def sandbox_command(qemu,bwrap,guest,logdir,args,boot_output=None,*,vm_data=Fals
              "-E","ANDROID_ROOT=/system","-E","ANDROID_ART_ROOT=/apex/com.android.art",
              "-E","ANDROID_RUNTIME_ROOT=/apex/com.android.runtime",
              "-E","ANDROID_DATA=/data","-E","ANDROID_LOG_TAGS=*:v",*args]
+    if app_tool:
+        if args!=app_process_arguments() or boot_output is not None:
+            raise ValueError("Only fixed non-Zygote app_process tool arguments permitted")
+        from r800_wear51_art_boot_probe import boot_classpath
+        where=command.index(args[0])
+        command[where:where]=["-E","BOOTCLASSPATH="+":".join(boot_classpath(include_icu=True))]
+        vm_data=True
     if vm_data:
         if boot_output is not None:
             raise ValueError("VM data roots are independent of compiler output")
@@ -412,7 +467,8 @@ def run_case(qemu,bwrap,guest,scratch,name,args,staged,*,boot_output=None):
             sink.bind(str(Path(logdir)/"logdw"))
             sink.setblocking(False)
             command=sandbox_command(qemu,bwrap,guest,logdir,args,boot_output,
-                                    vm_data=name in ("vm-java","vm-missing-class"))
+                                    vm_data=name in ("vm-java","vm-missing-class"),
+                                    app_tool=name=="app-process-tool")
             if boot_output is not None:
                 from r800_wear51_art_boot_probe import MAX_OUTPUT
                 file_limit=MAX_OUTPUT

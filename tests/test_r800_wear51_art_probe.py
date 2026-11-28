@@ -189,6 +189,27 @@ class ArtProbeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"Invalid Zygote provider SONAME"):
             probe.zygote_config(data)
 
+    def test_app_process_tool_fixed_non_zygote_command(self):
+        from r800_wear51_java_fixture import CLASS, MARKER
+        from r800_wear51_art_boot_probe import boot_classpath
+        args=probe.app_process_arguments()
+        self.assertEqual(args[0],"/system/bin/app_process32")
+        self.assertEqual(args[-1],CLASS)
+        self.assertIn("-Xint",args)
+        self.assertNotIn("--zygote",args)
+        self.assertNotIn("--start-system-server",args)
+        cmd=probe.sandbox_command("/host/qemu","bwrap",Path("/private/guest"),"/private/log",args,app_tool=True)
+        self.assertIn("BOOTCLASSPATH="+":".join(boot_classpath(include_icu=True)),cmd)
+        self.assertIn("ANDROID_I18N_ROOT=/apex/com.android.i18n",cmd)
+        self.assertNotIn("--bind",cmd)
+        with self.assertRaises(ValueError):
+            probe.sandbox_command("/host/qemu","bwrap",Path("/private/guest"),"/private/log",args+["--zygote"],app_tool=True)
+        ev=lambda rc,out,err:probe.evaluate_case("app-process-tool",rc,out,err,[],False,False,{})[0]
+        self.assertEqual(ev(0,MARKER+"\n",""),"APP_PROCESS_JAVA_MARKER_PASS")
+        self.assertEqual(ev(0,"",""),"REVIEW_REQUIRED")
+        self.assertEqual(ev(0,MARKER+"\n","SIGABRT"),"REVIEW_REQUIRED")
+        self.assertEqual(ev(1,MARKER+"\n",""),"REVIEW_REQUIRED")
+
     def test_zygote_linker_list_requires_original_runtime_and_binder(self):
         paths=["/system/lib/libandroid_runtime.so","/system/lib/libbinder.so",
                "/apex/com.android.runtime/lib/bionic/libc.so"]
