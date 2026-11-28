@@ -86,6 +86,7 @@ def audit(image,pin,source,output,*,probe_art=False,qemu_compare=None):
     art_startup={"status":"NOT_TESTED"}
     vm={"status":"NOT_TESTED"}
     zygote_graph={"status":"NOT_TESTED","zygote_executed":False,"safe_to_flash":False}
+    zygote_link={"status":"NOT_TESTED","zygote_executed":False,"safe_to_flash":False}
     with tempfile.TemporaryDirectory(prefix="wear51-apex-",dir=output.parent) as tmp:
         scratch=Path(tmp)
         private=scratch/"system.img"
@@ -166,6 +167,9 @@ def audit(image,pin,source,output,*,probe_art=False,qemu_compare=None):
             try:
                 from r800_wear51_art_probe import probe
                 art_startup=probe(sources,art_dependencies,scratch,source,pin,qemu_compare=qemu_compare)
+                if qemu_compare is not None and zygote_graph["status"]=="APP_PROCESS32_STATIC_CANDIDATES_ONLY":
+                    from r800_wear51_art_probe import zygote_linker_probe
+                    zygote_link=zygote_linker_probe(sources,zygote_graph,scratch,qemu_compare)
                 for reader in readers:
                     reader.verify_unchanged()
             except (OverflowError,) + ERRORS as exc:
@@ -174,7 +178,7 @@ def audit(image,pin,source,output,*,probe_art=False,qemu_compare=None):
             raise ValueError("System changed")
     result={"schema":"galwear-r800-wear51-apex-runtime-v1","source_sha":source,
             "system_sha256":pin,"modules":modules,"art_dependencies":art_dependencies,
-            "art_startup":art_startup,"dalvikvm":vm,"zygote_intake":zygote,"zygote_dependencies":zygote_graph,"status":"REVIEW_REQUIRED",
+            "art_startup":art_startup,"dalvikvm":vm,"zygote_intake":zygote,"zygote_dependencies":zygote_graph,"zygote_linker":zygote_link,"status":"REVIEW_REQUIRED",
             "runtime_executed":False,"art_initialized":False,"apex_activation_verified":False,
             "hardware_tested":False,"safe_to_flash":False}
     runtime=modules["com.android.runtime"]

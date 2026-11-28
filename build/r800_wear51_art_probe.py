@@ -14,7 +14,7 @@ import tempfile
 import time
 
 from r800_framework_inventory import ext4_member, MAX_MEMBER
-from r800_wear51_art_dependencies import MAX_BYTES, MAX_OBJECTS, NAME
+from r800_wear51_art_dependencies import MAX_BYTES, MAX_OBJECTS, NAME, ZYGOTE_ROOT, ZYGOTE_MAX_OBJECTS, ZYGOTE_MAX_BYTES
 
 PREFIX={"art":"/apex/com.android.art","runtime":"/apex/com.android.runtime",
         "statsd":"/apex/com.android.os.statsd","i18n":"/apex/com.android.i18n",
@@ -39,7 +39,7 @@ def guest_path(key):
     label,path=key.split(":",1)
     if label not in PREFIX:
         raise ValueError("Unexpected provider label")
-    if key in (LINKER,DEX,VM):
+    if key in (LINKER,DEX,VM,ZYGOTE_ROOT):
         return PREFIX[label]+path
     directory,name=path.rsplit("/",1)
     allowed={"art":{"/lib"},"statsd":{"/lib"},"i18n":{"/lib"},"neuralnetworks":{"/lib"},
@@ -185,6 +185,114 @@ def config(objects, *, vm_oat=False, public_preloads=()):
     return "\n".join(lines)+"\n"
 
 
+def zygote_config(objects):
+    """Separate synthetic System-default linker section; no process launch."""
+    names={label:set() for label in PREFIX}
+    for key,row in objects.items():
+        guest_path(key)
+        if key in (ZYGOTE_ROOT,STUB):
+            continue
+        name=row["soname"]
+        if not isinstance(name,str) or not NAME.fullmatch(name):
+            raise ValueError("Invalid Zygote provider SONAME")
+        names[key.split(":",1)[0]].add(name)
+    if not {"libc.so","libm.so","libdl.so","ld-android.so"}<=names["runtime"]:
+        raise ValueError("Missing selected Bionic provider")
+    paths={"system":"/system/lib","runtime":"/apex/com.android.runtime/lib/bionic:/apex/com.android.runtime/lib",
+           "art":"/apex/com.android.art/lib","statsd":"/apex/com.android.os.statsd/lib",
+           "i18n":"/apex/com.android.i18n/lib","neuralnetworks":"/apex/com.android.neuralnetworks/lib"}
+    active=[p for p in paths if names[p]]
+    alias=lambda p:"default" if p=="system" else p
+    lines=["dir.system = /system/bin","[system]",
+           "additional.namespaces = "+",".join(p for p in active if p!="system")]
+    for src in active:
+        prefix="namespace."+alias(src)
+        lines.extend([prefix+".isolated = true",prefix+".search.paths = "+paths[src]])
+        needed={n for key,row in objects.items() if key.startswith(src+":") and key!=STUB
+                for n in row.get("needed",())}
+        # Preserve local providers and prefer original Bionic for its own SONAMEs.
+        remaining=needed-names[src]
+        imports={}
+        for dst in ("runtime","system"):
+            if dst!=src and dst in active:
+                eligible=remaining & names[dst]
+                if eligible:
+                    imports[dst]=eligible
+                    remaining-=eligible
+        peers=[p for p in active if p not in (src,"runtime","system")]
+        for dst in peers:
+            eligible={n for n in remaining & names[dst] if sum(n in names[p] for p in peers)==1}
+            if eligible:
+                imports[dst]=eligible
+        if imports:
+            lines.append(prefix+".links = "+",".join(alias(p) for p in imports))
+            for dst,eligible in imports.items():
+                lines.append(prefix+".link."+alias(dst)+".shared_libs = "+":".join(sorted(eligible)))
+    return "\n".join(lines)+"\n"
+
+
+def zygote_linker_probe(sources,closure,scratch,qemu_compare):
+    result={"status":"REVIEW_REQUIRED","zygote_executed":False,
+            "android_boot_tested":False,"safe_to_flash":False}
+    try:
+        if os.geteuid()==0 or closure["status"]!="APP_PROCESS32_STATIC_CANDIDATES_ONLY":
+            raise ValueError("Verified static app_process32 graph and non-root runner required")
+        graph=closure["graph"]
+        objects=graph["objects"]
+        if graph["review"] or closure["unresolved"] or not {ZYGOTE_ROOT,LINKER}<=set(objects) or len(objects)>ZYGOTE_MAX_OBJECTS:
+            raise ValueError("Incomplete Zygote dependency inventory")
+        work=Path(qemu_compare)
+        qemu=work/"extracted/usr/bin/qemu-arm-static"
+        meta=json.loads((work/"comparator.json").read_text())
+        if qemu.is_symlink() or not qemu.is_file() or sha(qemu.read_bytes())!=meta["qemu_sha256"] or meta["host_install_performed"] is not False:
+            raise ValueError("QEMU comparator provenance mismatch")
+        if subprocess.check_output([str(qemu),"--version"],text=True,timeout=10).splitlines()[0]!=meta["qemu_version"] or not meta["qemu_version"].startswith("qemu-arm version 8.2.2"):
+            raise ValueError("Unexpected QEMU comparator version")
+        bwrap=shutil.which("bwrap")
+        if not bwrap:
+            raise ValueError("Sandbox unavailable")
+        with tempfile.TemporaryDirectory(prefix="wear51-zygote-link-",dir=scratch) as tmp:
+            private=Path(tmp)
+            guest=private/"guest"
+            for path in ("system/bin","system/lib","dev","proc","tmp","data","linkerconfig"):
+                (guest/path).mkdir(parents=True,exist_ok=True)
+            (guest/"qemu").touch()
+            staged={}
+            total=0
+            for key,row in sorted(objects.items()):
+                if key==STUB:
+                    continue
+                label,path=key.split(":",1)
+                tool,image,workspace=sources[label]
+                raw=ext4_member(tool,image,path,MAX_MEMBER,workspace)
+                if raw is None or len(raw)!=row["bytes"] or sha(raw)!=row["sha256"]:
+                    raise ValueError("Zygote object digest mismatch: "+key)
+                total+=len(raw)
+                if total>ZYGOTE_MAX_BYTES:
+                    raise ValueError("Zygote staging budget exceeded")
+                rel=guest_path(key)
+                target=guest/rel.lstrip("/")
+                target.parent.mkdir(parents=True,exist_ok=True)
+                with target.open("xb") as stream:
+                    stream.write(raw)
+                target.chmod(0o555 if key in (ZYGOTE_ROOT,LINKER) else 0o444)
+                staged[rel]=row["sha256"]
+            (guest/"system/bin/linker").symlink_to("../../apex/com.android.runtime/bin/linker")
+            cfg=zygote_config(objects)
+            (guest/"linkerconfig/ld.config.txt").write_text(cfg)
+            args=[guest_path(LINKER),"--list",guest_path(ZYGOTE_ROOT)]
+            case=run_case(str(qemu),bwrap,guest,private,"zygote-linker-list",args,staged)
+            result.update(case=case,arguments=args,config_sha256=sha(cfg.encode()),
+                          synthetic_config=cfg,staged_sha256=staged,qemu_sha256=meta["qemu_sha256"])
+            if sha(qemu.read_bytes())!=meta["qemu_sha256"]:
+                raise ValueError("QEMU comparator changed")
+            if case["status"]=="MARKER_PASS" and set(objects[ZYGOTE_ROOT]["needed"])<={p.rsplit("/",1)[-1] for p in case["resolved_paths"]}:
+                result["status"]="APP_PROCESS32_LINKER_LIST_ONLY"
+    except (OSError,ValueError,RuntimeError,KeyError,OverflowError,subprocess.SubprocessError) as exc:
+        result.update(status="REVIEW_REQUIRED",reason=str(exc))
+    return result
+
+
 def limit_child(file_limit=LIMIT):
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
     resource.setrlimit(resource.RLIMIT_FSIZE,(file_limit,file_limit))
@@ -221,6 +329,15 @@ def evaluate_case(name,rc,out,err,records,timeout,capped,staged):
             path.rsplit("/",1)[-1]==name for name,path in resolved))
         status="MARKER_PASS" if clean and marker else "REVIEW_REQUIRED"
         return status,marker,sorted(paths)
+    if name=="zygote-linker-list":
+        resolved=re.findall(r"(?m)^\s*(\S+)\s+=>\s+(/\S+)\s+\(",out)
+        paths={path for _,path in resolved}
+        required={"/system/lib/libandroid_runtime.so","/system/lib/libbinder.so",
+                  "/apex/com.android.runtime/lib/bionic/libc.so"}
+        marker=(rc==0 and required<=paths<=set(staged) and
+                all(path.rsplit("/",1)[-1]==soname for soname,path in resolved)
+                and not re.search(r"=>\s*not found",combined,re.I))
+        return ("MARKER_PASS" if clean and marker else "REVIEW_REQUIRED"),marker,sorted(paths)
     if name=="vm-linker-list":
         resolved=re.findall(r"(?m)^\s*(\S+)\s+=>\s+(/\S+)\s+\(",out)
         paths={path for _,path in resolved}
@@ -332,8 +449,11 @@ def run_case(qemu,bwrap,guest,scratch,name,args,staged,*,boot_output=None):
     capped=log_capped or any(p.stat().st_size>=LIMIT for p in (stdout,stderr))
     def tail(path):
         with path.open("rb") as stream:
-            stream.seek(max(0,path.stat().st_size-TAIL))
-            return stream.read(TAIL).decode("utf-8","replace")
+            limit=128*1024 if name=="zygote-linker-list" else TAIL
+            stream.seek(max(0,path.stat().st_size-limit))
+            return stream.read(limit).decode("utf-8","replace")
+    if name=="zygote-linker-list" and any(p.stat().st_size>128*1024 for p in (stdout,stderr)):
+        capped=True
     out,err=tail(stdout),tail(stderr)
     if boot_output is not None:
         from r800_wear51_art_boot_probe import inspect_outputs

@@ -170,6 +170,32 @@ class ArtProbeTests(unittest.TestCase):
         self.assertEqual(cfg.replace("namespace.system.visible = true\n","").replace("namespace.system.permitted.paths = /data/arm\n",""),baseline)
         self.assertNotIn("allow_all_shared_libs",cfg)
 
+    def test_zygote_linker_section_is_separate_and_scoped(self):
+        data=objects()
+        data[probe.ZYGOTE_ROOT]={"soname":None,"needed":["libandroid_runtime.so","libc.so"]}
+        data["system:/system/lib/libandroid_runtime.so"]={"soname":"libandroid_runtime.so","needed":["libnativehelper.so","libicu.so"]}
+        data["art:/lib/libnativehelper.so"]={"soname":"libnativehelper.so"}
+        data["i18n:/lib/libicu.so"]={"soname":"libicu.so"}
+        cfg=probe.zygote_config(data)
+        self.assertIn("dir.system = /system/bin\n[system]\n",cfg)
+        self.assertIn("namespace.default.search.paths = /system/lib\n",cfg)
+        self.assertIn("namespace.default.link.art.shared_libs = libnativehelper.so\n",cfg)
+        self.assertIn("namespace.default.link.i18n.shared_libs = libicu.so\n",cfg)
+        self.assertNotIn("allow_all_shared_libs",cfg)
+        self.assertEqual(probe.guest_path(probe.ZYGOTE_ROOT),"/system/bin/app_process32")
+
+    def test_zygote_linker_list_requires_original_runtime_and_binder(self):
+        paths=["/system/lib/libandroid_runtime.so","/system/lib/libbinder.so",
+               "/apex/com.android.runtime/lib/bionic/libc.so"]
+        out="".join(p.rsplit("/",1)[-1]+" => "+p+" (0x1234)\n" for p in paths)
+        staged=dict.fromkeys(paths,"fixture")
+        ev=lambda output,rc=0:probe.evaluate_case("zygote-linker-list",rc,output,"",[],False,False,staged)[0]
+        self.assertEqual(ev(out),"MARKER_PASS")
+        self.assertEqual(ev(out+"libbad.so => not found\n"),"REVIEW_REQUIRED")
+        self.assertEqual(ev(out,1),"REVIEW_REQUIRED")
+        del staged[paths[1]]
+        self.assertEqual(ev(out),"REVIEW_REQUIRED")
+
     def test_logdw_record(self):
         packet=b"\0"*11+b"\x06dex2oat\0Usage: dex2oat [options]...\0"
         self.assertEqual(probe.decode_log_record(packet),
