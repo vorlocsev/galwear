@@ -167,8 +167,15 @@ int binder_roundtrip(void)
     struct binder_transaction_data tr;
     char ack;
     pid_t client = getpid();
+#ifdef GALWEAR_ARM32_COMPAT_PROBE
+    /* Only the separate static ARM32 child of the diagnostic guest PID1.
+     * The same transaction protocol is used, not a fake Binder endpoint. */
+    if (client <= 1 || getppid() != 1 || sizeof(void *) != 4 || pipe(ready))
+        return 1;
+#else
     if (client != 1 || pipe(ready))
         return 1;
+#endif
     if (pipe(done)) {
         close(ready[0]);
         close(ready[1]);

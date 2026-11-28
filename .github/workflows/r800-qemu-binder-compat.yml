@@ -1,0 +1,83 @@
+name: SM-R800 full-system ARM32 Binder compat (NON-RELEASE)
+on:
+  push:
+    branches:
+      - development/r800-integration-20261127
+    paths:
+      - .github/workflows/r800-qemu-binder-compat.yml
+      - build/r800_qemu_binder_compat.py
+      - build/r800_qemu_virt_compile.sh
+      - build/r800_qemu_virt_contract.py
+      - tests/test_qemu_binder_compat.py
+      - src/initramfs/binder-compat-*.c
+      - src/initramfs/binder-roundtrip.c
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  binder-compat:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - name: Exact commit and synthetic contracts
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          sh -n build/r800_qemu_virt_compile.sh
+          python3 -m unittest discover -s tests -p 'test_qemu_virt_contract.py' -v
+          python3 -m unittest discover -s tests -p 'test_qemu_binder_compat.py' -v
+      - name: Fetch pinned kernel source
+        run: |
+          sh build/r800_aosp_source_probe.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP/virt-source" "$RUNNER_TEMP/virt-source-evidence.json"
+          git -C "$RUNNER_TEMP/virt-source" sparse-checkout disable
+      - name: Build private generic virt COMPAT kernel
+        run: |
+          docker run --rm --pull=always \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            -v "$RUNNER_TEMP/virt-source:/source" \
+            -v "$RUNNER_TEMP:/scratch" \
+            alpine:3.21 sh -eu -c '
+              apk add --no-cache clang19=19.1.4-r0 lld=19.1.4-r0 llvm19=19.1.4-r1 git make bash bc bison flex perl python3 openssl-dev elfutils-dev build-base linux-headers coreutils findutils
+              git config --global --add safe.directory /source
+              sh /repo/build/r800_initramfs_compile_smoke.sh /repo /scratch/virt-init
+              sh /repo/build/r800_qemu_virt_compile.sh /source /repo /scratch/virt-kernel /scratch/virt-init/initramfs.list compat
+            '
+      - name: Verify embedded baseline
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-arm gcc-arm-linux-gnueabihf libc6-dev-armhf-cross gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          python3 build/r800_qemu_system_init.py --init "$RUNNER_TEMP/virt-init/init" --compile-evidence "$RUNNER_TEMP/virt-init/initramfs-evidence.json" --generic-kernel "$RUNNER_TEMP/virt-kernel/arch/arm64/boot/Image" --embedded-archive "$RUNNER_TEMP/virt-kernel/usr/initramfs_data.cpio" --out-dir "$RUNNER_TEMP/virt-baseline" --report "$RUNNER_TEMP/virt-baseline.json"
+      - name: Compile static ARM32 Binder diagnostic and AArch64 PID1
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/virt-compat"
+          mkdir -p "$out/uapi/linux/android"
+          cp "$RUNNER_TEMP/virt-source/include/uapi/linux/android/binder.h" "$out/uapi/linux/android/"
+          sha256sum "$out/uapi/linux/android/binder.h" > "$out/binder-uapi.sha256"
+          arm-linux-gnueabihf-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -pthread -Wl,--build-id=none -DGALWEAR_ARM32_COMPAT_PROBE -I"$out/uapi" src/initramfs/binder-compat-child.c src/initramfs/binder-roundtrip.c -o "$out/child"
+          python3 - "$out/child" "$out/payload.c" <<'PY'
+          import sys
+          from pathlib import Path
+          raw=Path(sys.argv[1]).read_bytes()
+          assert 128<=len(raw)<=1024*1024
+          Path(sys.argv[2]).write_text("#include <stddef.h>\nconst unsigned char arm32_probe[]={"+",".join(map(str,raw))+"};\nconst size_t arm32_probe_size=sizeof arm32_probe;\n")
+          PY
+          aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none src/initramfs/binder-compat-pid1.c "$out/payload.c" -o "$out/init"
+          python3 build/r800_initramfs_spec.py --init "$out/init" --list "$out/initramfs.list" --report "$out/initramfs-evidence.json"
+      - name: Execute ARM32 Binder roundtrip in guest kernel
+        run: |
+          python3 build/r800_qemu_binder_compat.py --init "$RUNNER_TEMP/virt-compat/init" --compile-evidence "$RUNNER_TEMP/virt-compat/initramfs-evidence.json" --child "$RUNNER_TEMP/virt-compat/child" --kernel "$RUNNER_TEMP/virt-kernel/arch/arm64/boot/Image" --baseline "$RUNNER_TEMP/virt-baseline.json" --config-evidence "$RUNNER_TEMP/virt-kernel/virt-config-evidence.json" --out-dir "$RUNNER_TEMP/virt-compat-boot" --report "$RUNNER_TEMP/virt-compat.json"
+      - name: Upload diagnostic evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: r800-arm32-binder-compat-evidence-only
+          path: |
+            ${{ runner.temp }}/virt-source-evidence.json
+            ${{ runner.temp }}/virt-kernel/virt-config-evidence.json
+            ${{ runner.temp }}/virt-baseline.json
+            ${{ runner.temp }}/virt-baseline/generic-console.log
+            ${{ runner.temp }}/virt-compat/binder-uapi.sha256
+            ${{ runner.temp }}/virt-compat/initramfs-evidence.json
+            ${{ runner.temp }}/virt-compat.json
+            ${{ runner.temp }}/virt-compat-boot/generic-console.log

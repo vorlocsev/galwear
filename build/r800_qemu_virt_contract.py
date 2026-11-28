@@ -33,13 +33,16 @@ NO_BLOCK_TRANSPORT = ("VIRTIO_BLK", "VIRTIO_MMIO", "EXT4_FS")
 
 
 def inspect(text: str, source: str, profile: str = "minimal") -> dict:
-    if profile not in ("minimal", "property", "block"):
+    if profile not in ("minimal", "property", "block", "compat"):
         raise ValueError("Unknown virt profile")
-    required = REQUIRED + (PROPERTY_REQUIRED if profile != "minimal" else ())
+    property_profile = profile in ("property", "block")
+    required = REQUIRED + (PROPERTY_REQUIRED if property_profile else ())
+    if profile == "compat":
+        required += ("COMPAT",)
     if profile == "block":
         required += BLOCK_REQUIRED
     forbidden = (tuple(key for key in FORBIDDEN if key != "NET") + PROPERTY_FORBIDDEN
-                 if profile != "minimal" else FORBIDDEN + ("SECURITY_SELINUX",))
+                 if property_profile else FORBIDDEN + ("SECURITY_SELINUX",))
     forbidden += BLOCK_FORBIDDEN if profile == "block" else NO_BLOCK_TRANSPORT
     config = parse(text)
     for key in required:
@@ -56,12 +59,13 @@ def inspect(text: str, source: str, profile: str = "minimal") -> dict:
         raise ValueError("Embedded list changed")
     if config.get("CONFIG_CMDLINE") != '""':
         raise ValueError("Unexpected built-in command line")
-    if profile != "minimal" and config.get("CONFIG_DEFAULT_SECURITY") != '"selinux"':
+    if property_profile and config.get("CONFIG_DEFAULT_SECURITY") != '"selinux"':
         raise ValueError("Expected SELinux default security module")
     return {"status": "VIRT_CONFIG_STATIC_ONLY", "profile": profile, "required": list(required),
             "disabled": list(forbidden), "selinux_policy_loaded": False, "property_service_started": False, "nr_cpus": 2,
             "config_sha256": hashlib.sha256(text.encode()).hexdigest(),
-            "virtio_block_profile": profile == "block", "property_event_loop_configured": profile != "minimal",
+            "virtio_block_profile": profile == "block", "property_event_loop_configured": property_profile,
+            "arm32_compat_configured": config.get("CONFIG_COMPAT") == "y",
             "property_event_loop_runtime_tested": False, "r800_hardware_config": False, "safe_to_flash": False}
 
 
@@ -70,7 +74,7 @@ def main() -> int:
     p.add_argument("--config", type=Path, required=True)
     p.add_argument("--list", type=Path, required=True)
     p.add_argument("--report", type=Path, required=True)
-    p.add_argument("--profile", choices=("minimal", "property", "block"), default="minimal")
+    p.add_argument("--profile", choices=("minimal", "property", "block", "compat"), default="minimal")
     a = p.parse_args()
     try:
         if not a.list.is_absolute() or a.list.name != "initramfs.list":
