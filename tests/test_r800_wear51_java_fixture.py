@@ -38,6 +38,17 @@ class JavaFixtureTests(unittest.TestCase):
         self.assertEqual((ops[0],ops[2],ops[4],ops[6],ops[7]),
                          (0x0062,0x011a,0x206e,0x0010,0x000e))
 
+    def test_icu_jni_root_requires_unique_regular_original(self):
+        sources={p:("debugfs",p,"scratch") for p in ("art","i18n")}
+        def listing(tool,image,path):
+            return {"entries":{"libicu_jni.so":{"type":"regular"}} if image=="i18n" else {}}
+        with patch.object(vm,"list_directory",side_effect=listing):
+            self.assertEqual(vm.icu_jni_root(sources),"i18n:/lib/libicu_jni.so")
+        with patch.object(vm,"list_directory",return_value={"entries":{}}),self.assertRaises(ValueError):
+            vm.icu_jni_root(sources)
+        with patch.object(vm,"list_directory",return_value={"entries":{"libicu_jni.so":{"type":"regular"}}}),self.assertRaises(ValueError):
+            vm.icu_jni_root(sources)
+
     def test_arm32_public_preload_selection(self):
         raw=b"# original\nlibandroid.so\nlib32.so 32\nlib64.so 64\nlibskip.so nopreload\nlibskip32.so 32 nopreload\nlibandroid.so\n"
         self.assertEqual(vm.preload_names(raw),["libandroid.so","lib32.so"])

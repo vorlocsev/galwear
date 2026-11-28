@@ -144,6 +144,22 @@ class ArtProbeTests(unittest.TestCase):
         self.assertIn("namespace.default.search.paths = /apex/com.android.art/lib\n",cfg)
         self.assertNotIn("com_android_art",probe.config(objects(),vm_oat=True))
 
+    def test_icu_jni_forwarding_uses_unique_original_provider(self):
+        data=objects()
+        data["art:/lib/libjavacore.so"]={"soname":"libjavacore.so"}
+        data["art:/lib/libnativehelper.so"]={"soname":"libnativehelper.so"}
+        data["i18n:/lib/libicu_jni.so"]={"soname":"libicu_jni.so","needed":["libnativehelper.so"]}
+        data["i18n:/lib/libprivate.so"]={"soname":"libprivate.so"}
+        cfg=probe.config(data,vm_oat=True)
+        self.assertIn("namespace.com_android_art.links = default,i18n\n",cfg)
+        self.assertIn("namespace.com_android_art.link.i18n.shared_libs = libicu_jni.so\n",cfg)
+        self.assertIn("namespace.i18n.link.default.shared_libs = libnativehelper.so\n",cfg)
+        self.assertNotIn("namespace.com_android_art",probe.config(data))
+        data["art:/lib/libicu_jni.so"]={"soname":"libicu_jni.so"}
+        self.assertNotIn("namespace.com_android_art.link.i18n.",probe.config(data,vm_oat=True))
+        del data["i18n:/lib/libicu_jni.so"]
+        self.assertIn("namespace.com_android_art.link.default.shared_libs = libicu_jni.so:libjavacore.so:libnativehelper.so\n",probe.config(data,vm_oat=True))
+
     def test_vm_oat_export_is_scoped_to_private_boot_directory(self):
         baseline=probe.config(objects())
         self.assertNotIn("namespace.system.visible",baseline)

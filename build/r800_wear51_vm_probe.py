@@ -69,6 +69,21 @@ def stage_public_libraries(sources,guest):
             "status":"ORIGINAL_READ_ONLY_CONFIG"}
 
 
+def icu_jni_root(sources):
+    """Select the observed ICU JNI request from exactly one original ARM32 location."""
+    found=[]
+    for label in ("art","i18n"):
+        if label not in sources:
+            continue
+        tool,image,workspace=sources[label]
+        listing=list_directory(tool,image,"/lib")["entries"]
+        if listing.get("libicu_jni.so",{}).get("type")=="regular":
+            found.append(label+":/lib/libicu_jni.so")
+    if len(found)!=1:
+        raise ValueError("ICU JNI original provider missing or ambiguous: "+str(found))
+    return found[0]
+
+
 def vm_arguments(classpath,cls):
     if cls not in (CLASS,MISSING_CLASS):
         raise ValueError("Unexpected synthetic Java class")
@@ -97,7 +112,9 @@ def experiment(sources,guest,scratch,boot_dir,boot_result,jars,qemu,bwrap):
         public_raw=read_public_libraries(sources)
         names=preload_names(public_raw)
         result["public_preloads"]={"sha256":sha(public_raw),"names":names,"abi":"arm"}
-        graph=audit(sources,roots=(*ROOTS,VM,*("art:/lib/"+n for n in observed)),public_preloads=names)
+        icu_root=icu_jni_root(sources)
+        result["icu_jni_root"]=icu_root
+        graph=audit(sources,roots=(*ROOTS,VM,*("art:/lib/"+n for n in observed),icu_root),public_preloads=names)
         result["graph_summary"]={"roots":graph["roots"],"counts":graph["counts"],
                                  "review":graph["review"],
                                  "unresolved":[e for e in graph["edges"] if not e["eligible_candidates"]]}

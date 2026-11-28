@@ -145,11 +145,28 @@ def config(objects, *, vm_oat=False, public_preloads=()):
         # nativehelper can be requested directly through this facade.
         boot_jni=names["art"] & {"libjavacore.so","libopenjdk.so",
                                  "libopenjdkjvm.so","libandroidio.so","libnativehelper.so"}
+        # The observed core-oj.jar request can be served by original ART
+        # or i18n, but never by an arbitrary or duplicate provider.
+        icu_jni="libicu_jni.so"
+        icu_providers=[p for p in names if icu_jni in names[p]]
+        if icu_providers==["art"]:
+            boot_jni.add(icu_jni)
         if boot_jni:
             lines[2]+=",com_android_art"
             paths["com_android_art"]="/apex/com.android.art/.galwear-no-local-search"
             links["com_android_art"]=("default",)
             overrides[("com_android_art","default")]=boot_jni
+            if icu_providers==["i18n"]:
+                links["com_android_art"]+=("i18n",)
+                overrides[("com_android_art","i18n")]={icu_jni}
+                # Allow the original ICU JNI dependency on nativehelper
+                # only if its ELF explicitly requests the unique ART copy.
+                helper="libnativehelper.so"
+                if (helper in objects["i18n:/lib/libicu_jni.so"].get("needed",())
+                        and helper in names["art"]
+                        and all(helper not in names[p] for p in names if p!="art")):
+                    links["i18n"]+=("default",)
+                    overrides[("i18n","default")]={helper}
     for ns,path in paths.items():
         p="namespace."+ns
         lines.extend([p+".isolated = true",p+".search.paths = "+path])
