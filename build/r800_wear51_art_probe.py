@@ -27,7 +27,7 @@ VM="art:/bin/dalvikvm32"
 STUB="system:/system/lib/ld-android.so"
 LIMIT=2*1024**2
 APP_PROPERTY_FSIZE_LIMIT=64*1024**2
-PROPERTY_CASES=("app-process-properties","app-process-properties-fsize","app-process-framework")
+PROPERTY_CASES=("app-process-properties","app-process-properties-fsize","app-process-framework","app-process-framework-version")
 APP_FRAMEWORK_JAR="/system/framework/framework.jar"
 TAIL=16384
 LOG_LIMIT=1024*1024
@@ -294,7 +294,10 @@ def zygote_config(objects,*,app_tool=False,public_preloads=(),boot_jni=False):
     return "\n".join(lines)+"\n"
 
 
-APP_PROPERTY_KEYS=frozenset({"ro.product.cpu.abi","ro.product.cpu.abilist",
+APP_VERSION_KEYS=frozenset({"ro.build.version.all_codenames","ro.build.version.codename",
+    "ro.build.version.release","ro.build.version.release_or_codename","ro.build.version.sdk",
+    "ro.build.version.preview_sdk","ro.build.version.security_patch","ro.build.id"})
+APP_PROPERTY_KEYS=APP_VERSION_KEYS | frozenset({"ro.product.cpu.abi","ro.product.cpu.abilist",
     "ro.product.cpu.abilist32","ro.product.cpu.abilist64","ro.dalvik.vm.native.bridge",
     "ro.system.product.cpu.abilist","ro.system.product.cpu.abilist32","ro.system.product.cpu.abilist64",
     "ro.product.system.cpu.abilist","ro.product.system.cpu.abilist32","ro.product.system.cpu.abilist64"})
@@ -332,6 +335,7 @@ def app_property_literals(sources):
 
 
 PROPERTY_FIXTURE="/data/galwear-property-area"
+VERSION_PROPERTY_FIXTURE="/data/galwear-version-property-area"
 PROPERTY_AREA_BYTES=128*1024
 
 
@@ -359,6 +363,34 @@ def selected_system_property_fixture(report):
         if key in values and values[key]!=value:
             raise ValueError("Conflicting explicit ABI property: "+key)
     return chosen
+
+
+def selected_framework_property_fixture(report):
+    """Preserve donor System literals; no synthesized version or codename.
+
+    AOSP android-15.0.0_r1 Build.VERSION indexes ALL_CODENAMES[0].
+    CI 46190678540 reached RuntimeInit.main, then failed at Build.java:529.
+    """
+    chosen=selected_system_property_fixture(report)
+    values=report["unique_values"]
+    required={"ro.build.version.all_codenames","ro.build.version.codename",
+              "ro.build.version.release","ro.build.version.sdk"}
+    if not required<=values.keys() or any(not values[k] for k in required):
+        raise ValueError("Missing original System version literals")
+    if (values["ro.build.version.all_codenames"]!="REL" or values["ro.build.version.codename"]!="REL"
+            or values["ro.build.version.sdk"]!="35" or values["ro.build.version.release"]!="15"):
+        raise ValueError("Unexpected original Android 15 release properties")
+    chosen.update({k:values[k] for k in APP_VERSION_KEYS if k in values})
+    return chosen
+
+
+def needs_framework_version(case):
+    messages="\n".join(row["message"] for row in case["logdw_records"])
+    return (case["status"]=="REVIEW_REQUIRED" and case["exit_code"]==134 and
+            case["timeout"] is False and case["output_capped"] is False and
+            "android/os/Build$VERSION" in messages and
+            "ArrayIndexOutOfBoundsException: length=0; index=0" in messages and
+            "RuntimeInit.getDefaultUserAgent" in messages)
 
 
 def legacy_readonly_property_area(values):
@@ -568,6 +600,25 @@ def app_process_tool(sources,guest,scratch,qemu,bwrap,staged):
                     raise ValueError("Original framework archive changed")
                 if result["framework_case"]["status"]=="APP_PROCESS_JAVA_MARKER_PASS":
                     result.update(status="APP_PROCESS_FRAMEWORK_FIXTURE_ONLY",java_code_executed=True)
+                elif needs_framework_version(result["framework_case"]):
+                    version_values=selected_framework_property_fixture(result["property_literals"])
+                    version_area=legacy_readonly_property_area(version_values)
+                    version_target=guest/VERSION_PROPERTY_FIXTURE.lstrip("/")
+                    with version_target.open("xb") as stream:
+                        stream.write(version_area)
+                    version_target.chmod(0o444)
+                    result["version_property_fixture"]={
+                        **result["property_fixture"],"values":version_values,
+                        "bytes":len(version_area),"sha256":sha(version_area),
+                        "status":"LEGACY_READ_ONLY_SYSTEM_VERSION_SUBSET_ONLY"}
+                    result["framework_version_case"]=run_case(qemu,bwrap,guest,scratch,
+                        "app-process-framework-version",framework_args,staged)
+                    if sha(version_target.read_bytes())!=sha(version_area) or sha(target.read_bytes())!=sha(area):
+                        raise ValueError("Read-only property fixture changed")
+                    if sha((guest/APP_FRAMEWORK_JAR.lstrip("/")).read_bytes())!=result["framework_jar"]["sha256"]:
+                        raise ValueError("Original framework archive changed")
+                    if result["framework_version_case"]["status"]=="APP_PROCESS_JAVA_MARKER_PASS":
+                        result.update(status="APP_PROCESS_FRAMEWORK_VERSION_FIXTURE_ONLY",java_code_executed=True)
     except (OSError,ValueError,RuntimeError,KeyError,OverflowError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
     return result
@@ -720,7 +771,7 @@ def evaluate_case(name,rc,out,err,records,timeout,capped,staged):
     return ("ARGUMENT_HANDLER_OBSERVED" if clean and marker else "REVIEW_REQUIRED"),marker,[]
 
 
-def sandbox_command(qemu,bwrap,guest,logdir,args,boot_output=None,*,vm_data=False,app_tool=False,property_fixture=False,framework=False):
+def sandbox_command(qemu,bwrap,guest,logdir,args,boot_output=None,*,vm_data=False,app_tool=False,property_fixture=False,framework=False,version_properties=False):
     # QEMU 6.2 implements /proc/self/{stat,cmdline,maps,auxv} using
     # mkstemp in TMPDIR (default /tmp), then unlinks the backing file.
     # A private tmpfs is required even for otherwise read-only probes.
@@ -732,12 +783,14 @@ def sandbox_command(qemu,bwrap,guest,logdir,args,boot_output=None,*,vm_data=Fals
              "-E","ANDROID_ROOT=/system","-E","ANDROID_ART_ROOT=/apex/com.android.art",
              "-E","ANDROID_RUNTIME_ROOT=/apex/com.android.runtime",
              "-E","ANDROID_DATA=/data","-E","ANDROID_LOG_TAGS=*:v",*args]
+    if version_properties and not (framework and property_fixture and app_tool):
+        raise ValueError("Version properties restricted to framework experiment")
     if framework and (not app_tool or not property_fixture):
         raise ValueError("Framework experiment requires isolated property fixture")
     if property_fixture:
         if not app_tool or args!=app_process_arguments(framework=framework) or boot_output is not None:
             raise ValueError("Property fixture restricted to fixed app tool")
-        target=guest/PROPERTY_FIXTURE.lstrip("/")
+        target=guest/(VERSION_PROPERTY_FIXTURE if version_properties else PROPERTY_FIXTURE).lstrip("/")
         if target.is_symlink() or not target.is_file() or target.stat().st_size!=PROPERTY_AREA_BYTES or target.stat().st_mode & 0o222:
             raise ValueError("Expected private read-only property fixture")
         # Bionic rejects property areas not owned by UID/GID 0.
@@ -776,7 +829,7 @@ def case_file_limit(name,boot_output=None):
     if boot_output is not None:
         from r800_wear51_art_boot_probe import MAX_OUTPUT
         return MAX_OUTPUT
-    return APP_PROPERTY_FSIZE_LIMIT if name in ("app-process-properties-fsize","app-process-framework") else LIMIT
+    return APP_PROPERTY_FSIZE_LIMIT if name in ("app-process-properties-fsize","app-process-framework","app-process-framework-version") else LIMIT
 
 
 def run_case(qemu,bwrap,guest,scratch,name,args,staged,*,boot_output=None):
@@ -801,7 +854,8 @@ def run_case(qemu,bwrap,guest,scratch,name,args,staged,*,boot_output=None):
                                     vm_data=name in ("vm-java","vm-missing-class"),
                                     app_tool=name in ("app-process-tool",*PROPERTY_CASES),
                                     property_fixture=name in PROPERTY_CASES,
-                                    framework=name=="app-process-framework")
+                                    framework=name in ("app-process-framework","app-process-framework-version"),
+                                    version_properties=name=="app-process-framework-version")
             file_limit=case_file_limit(name,boot_output)
             with stdout.open("xb") as out,stderr.open("xb") as err:
                 proc=subprocess.Popen(command,stdout=out,stderr=err,

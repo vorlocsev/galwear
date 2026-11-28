@@ -315,6 +315,43 @@ class ArtProbeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             probe.selected_system_property_fixture(report)
 
+    def test_framework_version_properties_use_original_literals_only(self):
+        import tempfile
+        report={"status":"SYSTEM_PROPERTY_LITERALS_ONLY","conflicts":[],
+                "unique_values":{"ro.system.product.cpu.abilist32":"armeabi-v7a,armeabi",
+                    "ro.system.product.cpu.abilist64":"","ro.dalvik.vm.native.bridge":"0",
+                    "ro.build.version.all_codenames":"REL","ro.build.version.codename":"REL",
+                    "ro.build.version.release":"15","ro.build.version.sdk":"35",
+                    "ro.build.id":"BW1A.251005.003.W1"}}
+        chosen=probe.selected_framework_property_fixture(report)
+        self.assertEqual(chosen["ro.build.version.all_codenames"],"REL")
+        self.assertNotIn("ro.build.version.all_codenames",probe.selected_system_property_fixture(report))
+        self.assertNotIn("ro.product.model",chosen)
+        raw=probe.legacy_readonly_property_area(chosen)
+        with tempfile.TemporaryDirectory() as tmp:
+            guest=Path(tmp)
+            target=guest/probe.VERSION_PROPERTY_FIXTURE.lstrip("/")
+            target.parent.mkdir()
+            target.write_bytes(raw)
+            target.chmod(0o444)
+            args=probe.app_process_arguments(framework=True)
+            cmd=probe.sandbox_command("/host/qemu","bwrap",guest,"/private/log",args,
+                app_tool=True,property_fixture=True,framework=True,version_properties=True)
+            self.assertIn(str(target),cmd)
+            self.assertNotIn(str(guest/probe.PROPERTY_FIXTURE.lstrip("/")),cmd)
+            self.assertNotIn("--bind",cmd)
+            with self.assertRaises(ValueError):
+                probe.sandbox_command("/host/qemu","bwrap",guest,"/private/log",args,version_properties=True)
+        self.assertEqual(probe.case_file_limit("app-process-framework-version"),64*1024**2)
+        del report["unique_values"]["ro.build.version.all_codenames"]
+        with self.assertRaises(ValueError):
+            probe.selected_framework_property_fixture(report)
+        row={"status":"REVIEW_REQUIRED","exit_code":134,"timeout":False,"output_capped":False,
+             "logdw_records":[{"message":"Landroid/os/Build$VERSION; ArrayIndexOutOfBoundsException: length=0; index=0 at RuntimeInit.getDefaultUserAgent"}]}
+        self.assertTrue(probe.needs_framework_version(row))
+        self.assertFalse(probe.needs_framework_version(dict(row,logdw_records=[{"message":"Binder unavailable"}])))
+        self.assertFalse(probe.needs_framework_version(dict(row,timeout=True)))
+
     def test_app_framework_is_fixed_and_original(self):
         import tempfile
         from unittest.mock import patch
