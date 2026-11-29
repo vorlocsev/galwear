@@ -15,6 +15,7 @@
 #include <sys/sysmacros.h>
 #include <sys/vfs.h>
 #include <sys/xattr.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -97,10 +98,10 @@ static int status_page(void)
     return close(fd) || rc || !ok;
 }
 
-static int prepare_binder(void)
+static int find_binder_minor(void)
 {
     FILE *f=fopen("/proc/misc","re");
-    if (!f) return 1;
+    if (!f) return -1;
     char line[128],name[64],extra[2];
     unsigned minor_number=0,count=0;
     while (fgets(line,sizeof(line),f)) {
@@ -111,16 +112,74 @@ static int prepare_binder(void)
         }
     }
     int bad=ferror(f);
-    if (fclose(f) || bad || count!=1 || minor_number>255) return 1;
-    return mknod("/dev/binder",S_IFCHR|0666,makedev(10,minor_number)) ||
+    if (fclose(f) || bad || count!=1 || minor_number>255) return -1;
+    return (int)minor_number;
+}
+
+#ifndef GALWEAR_WEAR51_UEVENTD_BINDER
+static int prepare_binder(void)
+{
+    int n=find_binder_minor();
+    return n<0 || mknod("/dev/binder",S_IFCHR|0666,makedev(10,n)) ||
            chmod("/dev/binder",0666);
 }
+#else
+/* Diagnostic reproduction of Android's explicitly labeled ueventd child.
+ * Both exec and fscreate are checked by the unchanged enforcing policy. */
+static int write_context(const char *path,const char *context)
+{
+    int fd=open(path,O_WRONLY|O_CLOEXEC|O_NOFOLLOW);
+    if (fd<0) return 1;
+    size_t len=strlen(context)+1;
+    ssize_t n=write(fd,context,len);
+    return close(fd) || n!=(ssize_t)len;
+}
+
+static int ueventd_create(const char *arg)
+{
+    char *end=NULL;
+    long n=strtol(arg,&end,10);
+    if (getppid()!=1 || !*arg || *end || n<0 || n>255 ||
+        !read_equals("/proc/self/attr/current","u:r:ueventd:s0") ||
+        !read_equals("/sys/fs/selinux/enforce","1")) return 31;
+    const char context[]="u:object_r:binder_device:s0";
+    if (write_context("/proc/self/attr/fscreate",context)) return 32;
+    umask(0);
+    if (mknod("/dev/binder",S_IFCHR|0666,makedev(10,n))) return 33;
+    char actual[128];
+    struct stat st;
+    ssize_t len=lgetxattr("/dev/binder","security.selinux",actual,sizeof(actual));
+    if (len!=(ssize_t)sizeof(context) || memcmp(actual,context,sizeof(context)) ||
+        lstat("/dev/binder",&st) || !S_ISCHR(st.st_mode) ||
+        major(st.st_rdev)!=10 || minor(st.st_rdev)!=(unsigned)n ||
+        (st.st_mode&0777)!=0666) return 34;
+    return 0;
+}
+
+static int launch_ueventd(const char *minor_arg)
+{
+    pid_t pid=fork();
+    if (pid<0) return 40;
+    if (!pid) {
+        if (write_context("/proc/self/attr/exec","u:r:ueventd:s0")) _exit(41);
+        char *const args[]={TARGET,"--diagnostic-ueventd",(char *)minor_arg,NULL};
+        char *const env[]={NULL};
+        execve(TARGET,args,env);
+        _exit(42);
+    }
+    int status;
+    if (waitpid(pid,&status,0)!=pid || !WIFEXITED(status)) return 43;
+    return WEXITSTATUS(status);
+}
+#endif
 
 static int binder_version(void)
 {
     struct stat st;
-    if (label("/dev/binder","u:object_r:binder_device:s0") ||
-        lstat("/dev/binder",&st) || !S_ISCHR(st.st_mode) || major(st.st_rdev)!=10)
+#ifndef GALWEAR_WEAR51_UEVENTD_BINDER
+    if (label("/dev/binder","u:object_r:binder_device:s0")) return 1;
+#endif
+    if (lstat("/dev/binder",&st) || !S_ISCHR(st.st_mode) || major(st.st_rdev)!=10)
         return 1;
     int fd=open("/dev/binder",O_RDWR|O_NOFOLLOW|O_CLOEXEC);
     if (fd<0) return 2;
@@ -130,8 +189,11 @@ static int binder_version(void)
 }
 #endif
 
-static int second_stage(void)
+static int second_stage(const char *minor_arg)
 {
+#ifndef GALWEAR_WEAR51_UEVENTD_BINDER
+    (void)minor_arg;
+#endif
     if (!read_equals("/proc/self/attr/current", "u:r:init:s0") ||
         !read_equals("/sys/fs/selinux/enforce", "1")) return 21;
     /* Android first stage uses tmpfs /dev; no devtmpfs relabel workaround. */
@@ -146,7 +208,18 @@ static int second_stage(void)
     /* Retain independent observations even if one interface is denied. */
     if (emit(fd,status_page() ? "r800-sm-prereq: selinux-status=FAIL" :
                                "r800-sm-prereq: selinux-status=PASS version=1 enforcing=1")) return 27;
+#ifdef GALWEAR_WEAR51_UEVENTD_BINDER
+    int created=launch_ueventd(minor_arg);
+    char creation[100];
+    if (!created)
+        snprintf(creation,sizeof(creation),"r800-ueventd: create=PASS domain=u:r:ueventd:s0");
+    else
+        snprintf(creation,sizeof(creation),"r800-ueventd: create=FAIL exit=%d",created);
+    if (emit(fd,creation)) return 29;
+    int binder=created ? 1 : binder_version();
+#else
     int binder=binder_version();
+#endif
     const char *binder_result=binder==0 ? "r800-sm-prereq: binder=PASS version=8" :
         binder==1 ? "r800-sm-prereq: binder=FAIL label" :
         binder==2 ? "r800-sm-prereq: binder=FAIL open" : "r800-sm-prereq: binder=FAIL ioctl";
@@ -167,8 +240,15 @@ static int second_stage(void)
 
 int main(int argc, char **argv)
 {
+#ifdef GALWEAR_WEAR51_UEVENTD_BINDER
+    if (argc==3 && !strcmp(argv[1],"--diagnostic-ueventd")) return ueventd_create(argv[2]);
+#endif
     if (getpid()!=1 || setvbuf(stdout,NULL,_IONBF,0)) return 1;
-    if (argc==2 && !strcmp(argv[1],"--diagnostic-second-stage")) return second_stage();
+#ifdef GALWEAR_WEAR51_UEVENTD_BINDER
+    if (argc==3 && !strcmp(argv[1],"--diagnostic-second-stage")) return second_stage(argv[2]);
+#else
+    if (argc==2 && !strcmp(argv[1],"--diagnostic-second-stage")) return second_stage(NULL);
+#endif
     if (argc!=1) return 2;
     puts("r800-readonly-init: NON-RELEASE smoke image; no eMMC mount, no Wear OS handover");
     struct statfs fs;
@@ -178,7 +258,12 @@ int main(int argc, char **argv)
         statfs("/sys/fs/selinux",&fs) || (unsigned long)fs.f_type!=0xf97cff8cUL ||
         mount("tmpfs","/dev","tmpfs",MS_NOSUID|MS_NOEXEC,"mode=0755,size=4m") ||
         mknod("/dev/kmsg",S_IFCHR|0600,makedev(1,11))) return 3;
-#ifdef GALWEAR_WEAR51_SM_PREREQUISITES
+#ifdef GALWEAR_WEAR51_UEVENTD_BINDER
+    int n=find_binder_minor();
+    if (n<0) return 7;
+    char minor_arg[16];
+    snprintf(minor_arg,sizeof(minor_arg),"%d",n);
+#elif defined(GALWEAR_WEAR51_SM_PREREQUISITES)
     if (prepare_binder()) return 7;
 #endif
     puts("r800-wear51-transition: tmpfs-dev=ready");
@@ -186,7 +271,11 @@ int main(int argc, char **argv)
         !read_equals("/sys/fs/selinux/enforce","1") ||
         !read_equals("/proc/self/attr/current","u:r:kernel:s0")) return 4;
     if (label(TARGET,"u:object_r:init_exec:s0")) return 5;
+#ifdef GALWEAR_WEAR51_UEVENTD_BINDER
+    char *const args[]={TARGET,"--diagnostic-second-stage",minor_arg,NULL};
+#else
     char *const args[]={TARGET,"--diagnostic-second-stage",NULL};
+#endif
     char *const env[]={NULL};
     execve(TARGET,args,env);
     return 6;

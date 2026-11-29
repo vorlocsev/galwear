@@ -154,6 +154,30 @@ def verify_compat_policy_config(cfg,pin):
         raise ValueError("Matching isolated SELinux COMPAT configuration required")
     return cfg
 
+UEVENTD_REQUIRED_RULES={
+    ("init","init","process","setexec"),
+    ("init","ueventd","process","transition"),
+    ("ueventd","init_exec","file","entrypoint"),
+    ("ueventd","ueventd","process","setfscreate"),
+    ("ueventd","binder_device","chr_file","create"),
+    ("ueventd","binder_device","chr_file","getattr"),
+}
+
+def inspect_ueventd_creation(log):
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    markers=[line for line in lines if line.startswith(b"r800-ueventd:")]
+    passed=b"r800-ueventd: create=PASS domain=u:r:ueventd:s0"
+    sm=[i for i,line in enumerate(lines) if line.startswith(b"r800-sm-prereq:")]
+    if (len(markers)!=1 or len(sm)!=3 or
+            not sm[0]<lines.index(markers[0])<sm[1] or
+            (markers[0]!=passed and not re.fullmatch(rb"r800-ueventd: create=FAIL exit=(?:3[1-4]|4[0-3])",markers[0]))):
+        raise ValueError("Invalid ueventd creation evidence")
+    if markers[0]!=passed and lines[sm[1]]!=b"r800-sm-prereq: binder=FAIL label":
+        raise ValueError("Binder result inconsistent with ueventd failure")
+    return {"ueventd_diagnostic_creation_verified":markers[0]==passed,
+            "original_ueventd_executed":False,
+            "ueventd_creation_observation":markers[0].decode("ascii")}
+
 def inspect_sm_prerequisites(log):
     lines=log.replace(b"\r\n",b"\n").splitlines()
     markers=[line for line in lines if line.startswith(b"r800-sm-prereq:")]
@@ -173,7 +197,7 @@ def inspect_sm_prerequisites(log):
             "service_manager_started":False,"context_manager_registered":False,
             "original_libselinux_executed":False}
 
-def experiment_init_transition(inventory,root,inputs,permissions,*,profile="property",sm_prerequisites=False):
+def experiment_init_transition(inventory,root,inputs,permissions,*,profile="property",sm_prerequisites=False,ueventd_creation=False):
     result={"status":"REVIEW_REQUIRED","source_sha":inventory["source_sha"],
             "factory_sha256":inventory["factory_sha256"],"init_domain_entered":False,
             "policy_loaded":False,"enforcing_verified":False,"android_init_started":False,
@@ -181,7 +205,10 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
             "exynos9110_emulated":False,"safe_to_flash":False}
     result["kernel_profile"]=profile
     result["sm_prerequisites_requested"]=sm_prerequisites
+    result["ueventd_creation_requested"]=ueventd_creation
     try:
+        if ueventd_creation and not sm_prerequisites:
+            raise ValueError("ueventd experiment requires ServiceManager prerequisites")
         if sm_prerequisites and profile!="compat-policy":
             raise ValueError("ServiceManager prerequisites require compat-policy")
         if profile not in ("property","compat-policy"):
@@ -198,6 +225,11 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                            and x.get("target")=="init" and x.get("direct_transition_observed") is True
                            for x in permissions["transitions"])):
             raise ValueError("Matching original kernel-to-init rule evidence required")
+        if ueventd_creation:
+            missing=UEVENTD_REQUIRED_RULES-observed
+            result["missing_ueventd_rules"]=[list(row) for row in sorted(missing)]
+            if missing:
+                raise ValueError("Original policy does not confirm required ueventd rules")
         contexts=verified_transition_contexts(inventory,root)
         if sm_prerequisites:
             data=(root/"original-plat-file-contexts").read_bytes()
@@ -214,7 +246,8 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
         cfg=(verify_compat_policy_config(read_bounded_json(cfg_path),pin)
              if profile=="compat-policy" else verify_config(cfg_path,pin))
         result["arm32_compat_configured"]=cfg.get("arm32_compat_configured") is True
-        pid1=inputs/("policy-pid1-sm-prereq" if sm_prerequisites else "policy-pid1-transition")
+        pid1=inputs/("policy-pid1-ueventd" if ueventd_creation else
+                     "policy-pid1-sm-prereq" if sm_prerequisites else "policy-pid1-transition")
         archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",raw,{})
         with tempfile.TemporaryDirectory(prefix="wear51-init-transition-",dir=root) as tmp:
             work=Path(tmp)
@@ -237,6 +270,8 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                     markers["arm32_el0_log_observed"]=True
                 if sm_prerequisites:
                     markers.update(inspect_sm_prerequisites(data))
+                if ueventd_creation:
+                    markers.update(inspect_ueventd_creation(data))
             finally:
                 if log.is_file() and log.stat().st_size<=MAX_LOG:
                     result["console_tail"]=log.read_bytes()[-8192:].decode("utf-8","replace")
@@ -253,6 +288,11 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
             status="VIRT_WEAR51_DIAGNOSTIC_INIT_DOMAIN_ONLY"
             if sm_prerequisites:
                 status=("VIRT_WEAR51_SM_KERNEL_PREREQUISITES_ONLY" if
+                        markers["selinux_status_page_verified"] and markers["init_binder_version_verified"]
+                        else "REVIEW_REQUIRED")
+            if ueventd_creation:
+                status=("VIRT_WEAR51_UEVENTD_BINDER_PREREQUISITES_ONLY" if
+                        markers["ueventd_diagnostic_creation_verified"] and
                         markers["selinux_status_page_verified"] and markers["init_binder_version_verified"]
                         else "REVIEW_REQUIRED")
             result.update(live,**markers,status=status,policy_loaded=True,enforcing_verified=True)
@@ -358,6 +398,14 @@ TRANSITION_ALLOW_CHECKS=(
     ("servicemanager","selinuxfs","file","read"),
     ("servicemanager","binder_device","chr_file","open"),
     ("servicemanager","servicemanager","binder","set_context_mgr"),
+    ("init","init","process","setexec"),
+    ("init","ueventd","process","transition"),
+    ("ueventd","init_exec","file","entrypoint"),
+    ("ueventd","ueventd","process","setfscreate"),
+    ("ueventd","binder_device","chr_file","create"),
+    ("ueventd","binder_device","chr_file","getattr"),
+    ("init","binder_device","chr_file","open"),
+    ("init","binder_device","chr_file","ioctl"),
 )
 
 def unconditional_allow(lines,klass,permission):

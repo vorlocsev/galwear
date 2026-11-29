@@ -176,5 +176,19 @@ class PolicyBoot(unittest.TestCase):
             with self.assertRaises(ValueError):
                 p.inspect_sm_prerequisites(bad)
 
+    def test_ueventd_creation_evidence(self):
+        status=b"r800-sm-prereq: selinux-status=PASS version=1 enforcing=1\n"
+        passed=b"r800-ueventd: create=PASS domain=u:r:ueventd:s0\n"
+        failed=b"r800-ueventd: create=FAIL exit=33\n"
+        binder=b"r800-sm-prereq: binder=PASS version=8\n"
+        done=b"r800-sm-prereq: observation-complete\n"
+        self.assertTrue(p.inspect_ueventd_creation(status+passed+binder+done)["ueventd_diagnostic_creation_verified"])
+        self.assertFalse(p.inspect_ueventd_creation(status+failed+b"r800-sm-prereq: binder=FAIL label\n"+done)["ueventd_diagnostic_creation_verified"])
+        for bad in (status+failed+binder+done,status+binder+passed+done,
+                    status+passed+passed+binder+done,
+                    status+passed.replace(b"u:r:ueventd:s0",b"u:r:init:s0")+binder+done):
+            with self.assertRaises(ValueError):
+                p.inspect_ueventd_creation(bad)
+
 if __name__=="__main__":
     unittest.main()
