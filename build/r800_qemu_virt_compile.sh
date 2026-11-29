@@ -36,7 +36,8 @@ else
     cp "$REPO/src/kernel/qemu-virt-minimal.config" "$OUT/virt.config"
 fi
 if [ "$PROFILE" = compat ]; then
-    printf 'CONFIG_COMPAT=y\n' >> "$OUT/virt.config"
+    # Original Perfetto aborted in CI 46243088828 with eventfd ENOSYS.
+    printf 'CONFIG_COMPAT=y\nCONFIG_EVENTFD=y\nCONFIG_EPOLL=y\n' >> "$OUT/virt.config"
 fi
 printf 'CONFIG_INITRAMFS_SOURCE="%s"\n' "$LIST" >> "$OUT/virt.config"
 make -C "$SOURCE" O="$OUT" KCONFIG_ALLCONFIG="$OUT/virt.config" allnoconfig

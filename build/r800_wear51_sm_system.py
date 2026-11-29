@@ -19,6 +19,7 @@ from r800_framework_inventory import ext4_member
 
 SETUP=b"r800-sm: guest binder=ready selinux-policy=not-loaded"
 CONTROL=b"r800-sm: prelaunch ping=1"
+EVENT_LOOP=b"r800-sm: eventfd epoll roundtrip=PASS"
 BEGIN=b"r800-sm: original servicemanager begin uid=1000 gid=1000"
 ALIVE=b"r800-sm: child alive at observation"
 STOP=b"r800-sm: child stopped by diagnostic"
@@ -81,14 +82,14 @@ def inspect_console(raw,*,explicit=False):
             "production_policy_verified":False,"android_boot_tested":False,
             "safe_to_flash":False}
     start=EXPECTED.rstrip(b"\n")
-    if any(lines.count(x)!=1 for x in (start,SETUP,CONTROL,BEGIN)):
+    if any(lines.count(x)!=1 for x in (start,SETUP,EVENT_LOOP,CONTROL,BEGIN)):
         return result
-    if not lines.index(start)<lines.index(SETUP)<lines.index(CONTROL)<lines.index(BEGIN):
+    if not lines.index(start)<lines.index(SETUP)<lines.index(EVENT_LOOP)<lines.index(CONTROL)<lines.index(BEGIN):
         return result
     if (lines.count(MODE)!=(1 if explicit else 0) or
             (explicit and not lines.index(CONTROL)<lines.index(MODE)<lines.index(BEGIN))):
         return result
-    result.update(negative_control_passed=True,original_process_attempted=True,
+    result.update(negative_control_passed=True,event_loop_roundtrip_verified=True,original_process_attempted=True,
                   launch_mode="explicit-apex-linker" if explicit else "kernel-pt-interp")
     if lines.count(DONE)!=1 or lines.index(DONE)<=lines.index(BEGIN):
         return result
@@ -121,6 +122,7 @@ def experiment(guest,scratch,link,closure,inputs,system):
         digest=verify_baseline(inputs/"baseline.json",kernel)
         cfg=read_bounded_json(inputs/"kernel/virt-config-evidence.json")
         if (cfg.get("profile")!="compat" or cfg.get("arm32_compat_configured") is not True
+                or cfg.get("eventfd_configured") is not True or cfg.get("epoll_configured") is not True
                 or cfg.get("compiled_kernel_sha256")!=digest or cfg.get("safe_to_flash") is not False):
             raise ValueError("Matching isolated COMPAT kernel required")
         init=inputs/"sm-pid1/init"

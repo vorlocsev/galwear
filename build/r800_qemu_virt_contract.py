@@ -38,7 +38,7 @@ def inspect(text: str, source: str, profile: str = "minimal") -> dict:
     property_profile = profile in ("property", "block")
     required = REQUIRED + (PROPERTY_REQUIRED if property_profile else ())
     if profile == "compat":
-        required += ("COMPAT",)
+        required += ("COMPAT", "EVENTFD", "EPOLL")
     if profile == "block":
         required += BLOCK_REQUIRED
     forbidden = (tuple(key for key in FORBIDDEN if key != "NET") + PROPERTY_FORBIDDEN
@@ -66,6 +66,8 @@ def inspect(text: str, source: str, profile: str = "minimal") -> dict:
             "config_sha256": hashlib.sha256(text.encode()).hexdigest(),
             "virtio_block_profile": profile == "block", "property_event_loop_configured": property_profile,
             "arm32_compat_configured": config.get("CONFIG_COMPAT") == "y",
+            "eventfd_configured": config.get("CONFIG_EVENTFD") == "y",
+            "epoll_configured": config.get("CONFIG_EPOLL") == "y",
             "property_event_loop_runtime_tested": False, "r800_hardware_config": False, "safe_to_flash": False}
 
 

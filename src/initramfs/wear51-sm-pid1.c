@@ -13,6 +13,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/eventfd.h>
+#include <sys/epoll.h>
 #include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/resource.h>
@@ -100,6 +102,23 @@ static int bounded_ping(void)
     return 2;
 }
 
+static int event_loop_probe(void)
+{
+    int fd=eventfd(0,EFD_CLOEXEC|EFD_NONBLOCK);
+    int ep=epoll_create1(EPOLL_CLOEXEC);
+    if(fd<0||ep<0)
+        return -1;
+    struct epoll_event event={.events=EPOLLIN,.data.u64=0x4757};
+    uint64_t value=1,received=0;
+    if(epoll_ctl(ep,EPOLL_CTL_ADD,fd,&event) ||
+       write(fd,&value,sizeof(value))!=(ssize_t)sizeof(value) ||
+       epoll_wait(ep,&event,1,1000)!=1 || event.data.u64!=0x4757 ||
+       !(event.events&EPOLLIN) ||
+       read(fd,&received,sizeof(received))!=(ssize_t)sizeof(received) || received!=value)
+        return -1;
+    return close(ep)||close(fd)?-1:0;
+}
+
 static int explicit_linker_mode(void)
 {
     char cmdline[1024]={0};
@@ -131,6 +150,11 @@ int main(void)
     if(setrlimit(RLIMIT_CORE,&core))
         return 3;
     puts("r800-sm: guest binder=ready selinux-policy=not-loaded");
+    if(event_loop_probe()){
+        perror("r800-sm: event loop");
+        return 11;
+    }
+    puts("r800-sm: eventfd epoll roundtrip=PASS");
     int before=bounded_ping();
     printf("r800-sm: prelaunch ping=%d\n",before);
     if(before!=1)

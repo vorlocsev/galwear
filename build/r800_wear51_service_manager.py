@@ -59,6 +59,36 @@ def mapping_inventory(source):
             "vendor_policy_version_verified":False,"mapping_selected":False}
 
 
+def bootstrap_inventory(source,original):
+    """Read the actual early-init interpreter separately from Runtime APEX."""
+    from r800_wear51_sm_system import elf_interpreter
+    path=elf_interpreter(original)
+    row={"pt_interp":path,"status":"REVIEW_REQUIRED","bootstrap_linker_executed":False}
+    if path!="/system/bin/bootstrap/linker":
+        row["reason"]="Unexpected original interpreter path"
+        return row
+    tool,image,scratch=source
+    try:
+        # Listing the exact small directory preserves symlink/regular evidence.
+        listing=list_directory(tool,image,"/system/bin/bootstrap")
+        row["directory_status"]=listing["status"]
+        row["entry"]=listing["entries"].get("linker")
+        if not row["entry"] or row["entry"].get("type")!="regular":
+            row["reason"]="Original bootstrap linker not confirmed as regular file"
+            return row
+        raw=ext4_member(tool,image,path,MAX_MEMBER,scratch)
+        if raw is None:
+            raise ValueError("Bootstrap linker missing")
+        info=classify(path,raw)
+        row["elf"]=info
+        row["status"]="ORIGINAL_BOOTSTRAP_LINKER_STATIC_ONLY" if info["abi"]=="arm" and info["elf_type"]=="ET_DYN" else "REVIEW_REQUIRED"
+        libs=list_directory(tool,image,"/system/lib/bootstrap")
+        row["bootstrap_lib_directory"]={"status":libs["status"],"entries":sorted(libs["entries"])}
+    except ERRORS as exc:
+        row["reason"]=str(exc)
+    return row
+
+
 def audit(sources):
     result={"status":"REVIEW_REQUIRED","root":ROOT,"entry":{},"configs":{},
             "unresolved":[],"service_manager_started":False,"context_manager_registered":False,
@@ -81,6 +111,10 @@ def audit(sources):
             raise ValueError("Original ServiceManager inode bytes unavailable")
         info=classify(PATH,raw)
         result["original_elf"]=info
+        try:
+            result["bootstrap_inventory"]=bootstrap_inventory(sources["system"],raw)
+        except ERRORS as exc:
+            result["bootstrap_inventory"]={"status":"REVIEW_REQUIRED","reason":str(exc)}
         try:
             result["mapping_inventory"]=mapping_inventory(sources["system"])
         except ERRORS as exc:

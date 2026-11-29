@@ -69,5 +69,15 @@ class ServiceManagerIntake(unittest.TestCase):
         with self.assertRaises(ValueError):
             zygote_config(objs,service_manager=True,app_tool=True)
 
+    def test_bootstrap_linker_keeps_original_identity(self):
+        from unittest.mock import patch
+        with patch("r800_wear51_sm_system.elf_interpreter",return_value="/system/bin/bootstrap/linker"), patch.object(m,"list_directory",side_effect=[
+                {"status":"DIRECTORY_OBSERVED","entries":{"linker":{"type":"regular"}}},
+                {"status":"DIRECTORY_OBSERVED","entries":{"libc.so":{"type":"regular"}}}]), patch.object(m,"ext4_member",return_value=b"original"),patch.object(m,"classify",return_value={"abi":"arm","elf_type":"ET_DYN","sha256":"a"*64}):
+            row=m.bootstrap_inventory(("tool","img","scratch"),b"service")
+        self.assertEqual(row["status"],"ORIGINAL_BOOTSTRAP_LINKER_STATIC_ONLY")
+        self.assertFalse(row["bootstrap_linker_executed"])
+        self.assertEqual(row["bootstrap_lib_directory"]["entries"],["libc.so"])
+
 if __name__=="__main__":
     unittest.main()

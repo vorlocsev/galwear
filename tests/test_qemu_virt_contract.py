@@ -64,13 +64,19 @@ class VirtTests(unittest.TestCase):
     def test_compat_profile_requires_arm32_compat_and_keeps_isolation(self):
         with self.assertRaisesRegex(ValueError, "CONFIG_COMPAT"):
             a.inspect(CONFIG, LIST, "compat")
-        report = a.inspect(CONFIG + "CONFIG_COMPAT=y\n", LIST, "compat")
+        compat = CONFIG + "CONFIG_COMPAT=y\nCONFIG_EVENTFD=y\nCONFIG_EPOLL=y\n"
+        report = a.inspect(compat, LIST, "compat")
+        for key in ("EVENTFD", "EPOLL"):
+            with self.assertRaisesRegex(ValueError, "CONFIG_" + key):
+                a.inspect(compat.replace("CONFIG_" + key + "=y\n", ""), LIST, "compat")
+        self.assertTrue(report["eventfd_configured"])
+        self.assertTrue(report["epoll_configured"])
         self.assertTrue(report["arm32_compat_configured"])
         self.assertFalse(report["property_event_loop_configured"])
         self.assertFalse(report["safe_to_flash"])
         for key in ("NET", "MMC", "VIRTIO_BLK", "SECURITY_SELINUX"):
             with self.assertRaises(ValueError):
-                a.inspect(CONFIG + "CONFIG_COMPAT=y\nCONFIG_" + key + "=y\n", LIST, "compat")
+                a.inspect(compat + "CONFIG_" + key + "=y\n", LIST, "compat")
 
     def test_invalid_profile(self):
         with self.assertRaisesRegex(ValueError, "Unknown virt profile"):
