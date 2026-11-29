@@ -173,6 +173,115 @@ def inspect_devtmpfs_console(log):
         raise ValueError("Devtmpfs console marker after policy activity")
     return {"devtmpfs_console_reopened_reported":True}
 
+# Necessary (not sufficient) permissions for the next Android init experiment.
+# sesearch expands matching type attributes; conditional rules never count.
+TRANSITION_ALLOW_CHECKS=(
+    ("kernel","rootfs","file","relabelfrom"),
+    ("kernel","init_exec","file","relabelto"),
+    ("kernel","init_exec","file","execute"),
+    ("kernel","init","process","transition"),
+    ("init","init_exec","file","entrypoint"),
+    ("kernel","device","chr_file","relabelfrom"),
+    ("kernel","console_device","chr_file","relabelto"),
+    ("init","device","chr_file","relabelfrom"),
+    ("init","console_device","chr_file","relabelto"),
+    ("init","console_device","chr_file","open"),
+    ("init","console_device","chr_file","write"),
+    ("init","kmsg_device","chr_file","write"),
+    ("init","servicemanager_exec","file","execute"),
+    ("init","servicemanager","process","transition"),
+    ("servicemanager","servicemanager_exec","file","entrypoint"),
+    ("servicemanager","selinuxfs","file","read"),
+    ("servicemanager","binder_device","chr_file","open"),
+    ("servicemanager","servicemanager","binder","set_context_mgr"),
+)
+
+def unconditional_allow(lines,klass,permission):
+    pattern=re.compile(r"allow\s+\w+\s+\w+:"+re.escape(klass)+r"\s+(\{[^}]+\}|\w+)\s*;")
+    return [line.strip() for line in lines if (m:=pattern.fullmatch(line.strip()))
+            and permission in m[1].strip("{} ").split()]
+
+def unconditional_transition(lines,source,executable,target):
+    expected="type_transition "+source+" "+executable+":process "+target+";"
+    return [line.strip() for line in lines if " ".join(line.split())==expected]
+
+def audit_init_permissions(inventory,root,tool=None):
+    """Query original donor binary without loading, rebuilding or altering it."""
+    report={"status":"REVIEW_REQUIRED","source_sha":inventory["source_sha"],
+            "factory_sha256":inventory["factory_sha256"],
+            "checks":[],"transitions":[],"runtime_transition_verified":False,
+            "android_init_started":False,"service_manager_started":False,
+            "safe_to_flash":False}
+    try:
+        raw=verified_blob(inventory,root)
+        tool=Path(tool or shutil.which("sesearch") or "").resolve(strict=True)
+        if not tool.is_file():
+            raise ValueError("sesearch unavailable")
+        tool_sha=digest(tool,64*1024**2)["sha256"]
+        report.update(policy_sha256=sha(raw),sesearch_sha256=tool_sha)
+        with tempfile.TemporaryDirectory(prefix="wear51-policy-query-",dir=root) as tmp:
+            policy=Path(tmp)/"policy"
+            policy.write_bytes(raw)
+
+            def query(args):
+                proc=subprocess.run([str(tool),*args,str(policy)],capture_output=True,
+                                    text=True,timeout=30,check=True)
+                if len(proc.stdout)>1024*1024:
+                    raise ValueError("Policy query output exceeds bound")
+                return proc.stdout.splitlines()
+
+            for source,target,klass,perm in TRANSITION_ALLOW_CHECKS:
+                lines=query(["--allow","-s",source,"-t",target,"-c",klass,"-p",perm])
+                matches=unconditional_allow(lines,klass,perm)
+                report["checks"].append({"source":source,"target":target,"class":klass,
+                                         "permission":perm,"unconditional_rule_observed":bool(matches),
+                                         "matching_rules":matches[:20]})
+            for source,executable,target in (("kernel","init_exec","init"),
+                                               ("init","servicemanager_exec","servicemanager")):
+                lines=query(["-T","-s",source,"-t",executable,"-c","process"])
+                matches=unconditional_transition(lines,source,executable,target)
+                report["transitions"].append({"source":source,"executable":executable,
+                                              "target":target,"direct_transition_observed":bool(matches),
+                                              "matching_rules":matches[:20]})
+            if policy.read_bytes()!=raw or verified_blob(inventory,root)!=raw or digest(tool,64*1024**2)["sha256"]!=tool_sha:
+                raise ValueError("Policy query inputs changed")
+        report["status"]="ORIGINAL_INIT_POLICY_RULES_OBSERVED_ONLY"
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
+        report["reason"]=str(exc)
+    return report
+
+def inspect_relabel_panic(log):
+    """Preserve the exact relabel denial and subsequent PID1 fatal exit, not a PASS."""
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    startup=EXPECTED.rstrip(b"\n")
+    if lines.count(startup)!=1 or lines.count(CONSOLE_MARKER)!=1:
+        return {}
+    if not any(b"Run /init as init process" in line for line in lines[:lines.index(startup)]):
+        return {}
+    if lines.index(startup)>=lines.index(CONSOLE_MARKER):
+        return {}
+    late=lines[lines.index(CONSOLE_MARKER)+1:]
+    loads=[i for i,line in enumerate(late) if line.startswith(b"audit: type=1403 ")]
+    if len(loads)!=1 or not late[loads[0]].endswith(b"lsm=selinux res=1"):
+        return {}
+    after=late[loads[0]+1:]
+    pattern=re.compile(rb'^audit: type=1400 audit\([0-9]+\.[0-9]+:[0-9]+\): '
+                       rb'avc:\s+denied\s+"?\s*\{\s*"?\s*relabelfrom\s*"?\s*\}\s*"?\s+for\s+"?\s*'
+                       rb'pid=1 comm="init" name="console" dev="devtmpfs" ino=[0-9]+ '
+                       rb'scontext=u:r:kernel:s0 tcontext=u:object_r:device:s0 '
+                       rb'tclass=chr_file permissive=0$')
+    denied=[i for i,line in enumerate(after) if pattern.fullmatch(line)]
+    fatal=b"Kernel panic - not syncing: Attempted to kill init! exitcode=0x00000900"
+    if len(denied)!=1 or after.count(fatal)!=1 or denied[0]>=after.index(fatal):
+        return {}
+    if any(line.startswith((b"r800-stock-policy:",HEARTBEAT_PREFIX,b"r800-wear51-label:"))
+           for line in late):
+        return {}
+    return {"kernel_policy_load_audit_observed":True,
+            "devtmpfs_console_reopened_reported":True,
+            "kernel_console_relabel_denied_observed":True,
+            "pid1_relabel_failure_panic_observed":True}
+
 def experiment(inventory,root,inputs,*,console_mode="rootfs"):
     result={"status":"REVIEW_REQUIRED","source_sha":inventory["source_sha"],
             "factory_sha256":inventory["factory_sha256"],"policy_loaded":False,
@@ -185,6 +294,8 @@ def experiment(inventory,root,inputs,*,console_mode="rootfs"):
     result["console_mode"]=console_mode
     result["devtmpfs_console_reopened_reported"]=False
     result["console_relabel_verified"]=False
+    result["kernel_console_relabel_denied_observed"]=False
+    result["pid1_relabel_failure_panic_observed"]=False
     try:
         if console_mode not in ("rootfs","devtmpfs","labeled-devtmpfs"):
             raise ValueError("Unknown console mode")
@@ -235,6 +346,8 @@ def experiment(inventory,root,inputs,*,console_mode="rootfs"):
                             result.update(inspect_devtmpfs_console(data))
                         except ValueError:
                             pass
+                if console_mode=="labeled-devtmpfs" and log.is_file() and log.stat().st_size<=MAX_LOG:
+                    result.update(inspect_relabel_panic(log.read_bytes()))
                 raise observation_error
             data=log.read_bytes()
             if console_mode!="rootfs":

@@ -74,7 +74,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 update
-          sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 install -y --no-install-recommends qemu-user-static bubblewrap android-sdk-libsparse-utils e2fsprogs secilc
+          sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 install -y --no-install-recommends qemu-user-static bubblewrap android-sdk-libsparse-utils e2fsprogs secilc setools
           qemu-arm-static --version
           bwrap --version
           scratch=$(mktemp -d "$RUNNER_TEMP/wear51-qemu-preflight.XXXXXX")
@@ -213,7 +213,7 @@ jobs:
                   "hardware_tested":False,"safe_to_flash":False}
           from r800_wear51_selinux_intake import inspect_partition as inspect_policy, summarize as summarize_policy
           from r800_wear51_selinux_compile import stage as stage_cil, compile_selected
-          from r800_wear51_policy_boot import stage_original, experiment as boot_policy
+          from r800_wear51_policy_boot import stage_original, experiment as boot_policy, audit_init_permissions
           import shutil
           cil_root=root/"private-cil"
           cil_root.mkdir(mode=0o700)
@@ -444,6 +444,9 @@ jobs:
               compiled["binary_equivalence_verified"]=False
               (evidence/"selinux-compile.json").write_text(json.dumps(compiled,indent=2,sort_keys=True)+"\n")
               print("WEAR51_SELINUX_COMPILE",json.dumps(compiled,sort_keys=True))
+              permissions=audit_init_permissions(policy,cil_root)
+              (evidence/"selinux-init-permissions.json").write_text(json.dumps(permissions,indent=2,sort_keys=True)+"\n")
+              print("WEAR51_SELINUX_INIT_PERMISSIONS",json.dumps(permissions,sort_keys=True))
               booted=boot_policy(policy,cil_root,root/"system-guest")
               booted["devtmpfs_console_comparison"]=boot_policy(
                   policy,cil_root,root/"system-guest",console_mode="devtmpfs")
@@ -783,6 +786,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/service-manager-system.json
             ${{ runner.temp }}/wear51-evidence/selinux-intake.json
             ${{ runner.temp }}/wear51-evidence/selinux-compile.json
+            ${{ runner.temp }}/wear51-evidence/selinux-init-permissions.json
             ${{ runner.temp }}/wear51-evidence/selinux-boot.json
             ${{ runner.temp }}/wear51-evidence/zygote-linker.json
             ${{ runner.temp }}/wear51-evidence/full-system-payload.json

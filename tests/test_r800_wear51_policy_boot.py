@@ -88,5 +88,33 @@ class PolicyBoot(unittest.TestCase):
         self.assertTrue(result["postload_console_blocked"])
         self.assertEqual(result["kernel_console_denial_contexts"],["device"])
 
+    def test_unconditional_policy_queries(self):
+        lines=["allow domain init_exec:file { read execute };",
+               "allow kernel init_exec:file execute; [ enabled ]:True",
+               "allow domain init_exec:file read;",
+               "allow domain init_exec:dir execute;"]
+        self.assertEqual(p.unconditional_allow(lines,"file","execute"),lines[:1])
+        self.assertEqual(p.unconditional_allow(lines,"file","entrypoint"),[])
+        rules=["type_transition kernel init_exec:process init;",
+               "type_transition kernel init_exec:process init; [ flag ]:True",
+               "type_transition kernel init_exec:process other;"]
+        self.assertEqual(p.unconditional_transition(rules,"kernel","init_exec","init"),rules[:1])
+
+    def test_relabel_panic_not_live_success(self):
+        startup=b"Run /init as init process\n"+p.EXPECTED.rstrip(b"\n")+b"\n"+p.CONSOLE_MARKER+b"\n"
+        load=b"audit: type=1403 audit(0.276:2): auid=4294967295 ses=4294967295 lsm=selinux res=1\n"
+        denial=(b'audit: type=1400 audit(0.280:3): avc:  denied " {" relabelfrom" } for " '
+                b'pid=1 comm="init" name="console" dev="devtmpfs" ino=1033 '
+                b'scontext=u:r:kernel:s0 tcontext=u:object_r:device:s0 tclass=chr_file permissive=0\n')
+        panic=b"Kernel panic - not syncing: Attempted to kill init! exitcode=0x00000900\n"
+        good=p.inspect_relabel_panic(startup+load+denial+panic)
+        self.assertTrue(good["pid1_relabel_failure_panic_observed"])
+        self.assertNotIn("policy_loaded",good)
+        for bad in (startup+load+denial,startup+load+panic+denial,
+                    startup+load+denial.replace(b"permissive=0",b"permissive=1")+panic,
+                    startup+load+denial+panic.replace(b"0900",b"0800"),
+                    startup+load+denial+p.LABEL_MARKER+b"\n"+panic):
+            self.assertEqual(p.inspect_relabel_panic(bad),{})
+
 if __name__=="__main__":
     unittest.main()
