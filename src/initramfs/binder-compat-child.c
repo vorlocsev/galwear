@@ -2,8 +2,7 @@
  * ARM32 static diagnostic for a private full-system QEMU guest only.
  */
 #define _GNU_SOURCE
-#include <sys/types.h>
-#include <linux/android/binder.h>
+#include "binder-userspace-uapi.h"
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>

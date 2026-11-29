@@ -11,6 +11,7 @@ on:
       - tests/test_qemu_binder_compat.py
       - src/initramfs/binder-compat-*.c
       - src/initramfs/binder-roundtrip.c
+      - src/initramfs/binder-userspace-uapi.h
   workflow_dispatch:
 permissions:
   contents: read
@@ -55,6 +56,37 @@ jobs:
           cp "$RUNNER_TEMP/virt-source/include/uapi/linux/android/binder.h" "$out/uapi/linux/android/"
           sha256sum "$out/uapi/linux/android/binder.h" > "$out/binder-uapi.sha256"
           arm-linux-gnueabihf-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -pthread -Wl,--build-id=none -DGALWEAR_ARM32_COMPAT_PROBE -I"$out/uapi" src/initramfs/binder-compat-child.c src/initramfs/binder-roundtrip.c -o "$out/child"
+          arm-linux-gnueabihf-nm --defined-only "$out/child" > "$out/child-symbols.txt"
+          if grep -Eq '[[:space:]]__packed
+          import sys
+          from pathlib import Path
+          raw=Path(sys.argv[1]).read_bytes()
+          assert 128<=len(raw)<=1024*1024
+          Path(sys.argv[2]).write_text("#include <stddef.h>\nconst unsigned char arm32_probe[]={"+",".join(map(str,raw))+"};\nconst size_t arm32_probe_size=sizeof arm32_probe;\n")
+          PY
+          aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none src/initramfs/binder-compat-pid1.c "$out/payload.c" -o "$out/init"
+          python3 build/r800_initramfs_spec.py --init "$out/init" --list "$out/initramfs.list" --report "$out/initramfs-evidence.json"
+      - name: Execute ARM32 Binder roundtrip in guest kernel
+        run: |
+          python3 build/r800_qemu_binder_compat.py --init "$RUNNER_TEMP/virt-compat/init" --compile-evidence "$RUNNER_TEMP/virt-compat/initramfs-evidence.json" --child "$RUNNER_TEMP/virt-compat/child" --kernel "$RUNNER_TEMP/virt-kernel/arch/arm64/boot/Image" --baseline "$RUNNER_TEMP/virt-baseline.json" --config-evidence "$RUNNER_TEMP/virt-kernel/virt-config-evidence.json" --out-dir "$RUNNER_TEMP/virt-compat-boot" --report "$RUNNER_TEMP/virt-compat.json"
+      - name: Upload diagnostic evidence only
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: r800-arm32-binder-compat-evidence-only
+          path: |
+            ${{ runner.temp }}/virt-source-evidence.json
+            ${{ runner.temp }}/virt-kernel/virt-config-evidence.json
+            ${{ runner.temp }}/virt-baseline.json
+            ${{ runner.temp }}/virt-baseline/generic-console.log
+            ${{ runner.temp }}/virt-compat/binder-uapi.sha256
+            ${{ runner.temp }}/virt-compat/initramfs-evidence.json
+            ${{ runner.temp }}/virt-compat.json
+            ${{ runner.temp }}/virt-compat-boot/generic-console.log
+ "$out/child-symbols.txt"; then
+            echo "Unexpected __packed object in ARM32 diagnostic" >&2
+            exit 1
+          fi
           python3 - "$out/child" "$out/payload.c" <<'PY'
           import sys
           from pathlib import Path
