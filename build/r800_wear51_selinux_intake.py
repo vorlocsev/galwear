@@ -102,22 +102,34 @@ def summarize(parts,source,factory):
     versions=set()
     mappings={}
     binaries=[]
+    incomplete=[]
     for part,record in sorted(parts.items()):
+        if re.sub(r"_[ab]$","",part) not in PARTITIONS:
+            continue
+        if record.get("status")!="ORIGINAL_PARTITION_POLICY_METADATA_ONLY":
+            incomplete.append(part)
+            continue
         for root,row in record.get("roots",{}).items():
             for path,member in row.get("members",{}).items():
                 if member.get("status")!="ORIGINAL_METADATA_ONLY":
                     continue
                 if re.sub(r"_[ab]$","",part) in ("vendor","odm") and "policy_version" in member:
                     versions.add(member["policy_version"])
-                if re.sub(r"_[ab]$","",part)=="system" and "/mapping/" in path:
-                    mappings[path.rsplit("/",1)[-1]]={"partition":part,"path":path,"sha256":member["sha256"]}
+                if (re.sub(r"_[ab]$","",part)=="system" and "/mapping/" in path
+                        and member.get("cil_text_observed") is True):
+                    candidate={"partition":part,"path":path,"sha256":member["sha256"]}
+                    bucket=mappings.setdefault(path.rsplit("/",1)[-1],[])
+                    if candidate not in bucket:
+                        bucket.append(candidate)
                 if path.endswith("/precompiled_sepolicy"):
                     binaries.append({"partition":part,"path":path,"sha256":member["sha256"],
                                      "binary_policy_version":member.get("binary_policy_version")})
     version=next(iter(versions)) if len(versions)==1 else None
-    match=mappings.get(version+".cil") if version else None
+    candidates=mappings.get(version+".cil",[]) if version else []
+    match=candidates[0] if len(candidates)==1 and not incomplete else None
     return {"status":"ORIGINAL_SPLIT_SELINUX_INVENTORY_ONLY","source_sha":source,
             "factory_sha256":factory,"partitions":parts,"vendor_policy_versions":sorted(versions),
-            "matching_platform_mapping":match,"precompiled_policy_candidates":binaries,
+            "matching_platform_mapping":match,"platform_mapping_candidates":candidates,
+            "incomplete_policy_partitions":incomplete,"precompiled_policy_candidates":binaries,
             "mapping_selected_for_boot":False,"policy_compiled":False,"policy_loaded":False,
             "enforcing_verified":False,"service_manager_started":False,"safe_to_flash":False}

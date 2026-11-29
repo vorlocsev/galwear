@@ -8,9 +8,9 @@ import r800_wear51_selinux_intake as p
 class PolicyIntake(unittest.TestCase):
     def test_version_and_matching_mapping_are_metadata_only(self):
         def part(name,path,extra):
-            return {"roots":{"/etc/selinux":{"members":{path:{
+            return {"status":"ORIGINAL_PARTITION_POLICY_METADATA_ONLY","roots":{"/etc/selinux":{"members":{path:{
                 "status":"ORIGINAL_METADATA_ONLY","sha256":"a"*64,**extra}}}}}
-        parts={"system":part("system","/system/etc/selinux/mapping/202404.cil",{}),
+        parts={"system":part("system","/system/etc/selinux/mapping/202404.cil",{"cil_text_observed":True}),
                "vendor":part("vendor","/etc/selinux/plat_sepolicy_vers.txt",{"policy_version":"202404"})}
         r=p.summarize(parts,"source","factory")
         self.assertEqual(r["vendor_policy_versions"],["202404"])
@@ -20,6 +20,28 @@ class PolicyIntake(unittest.TestCase):
         self.assertFalse(r["safe_to_flash"])
         parts["odm"]=part("odm","/etc/selinux/plat_sepolicy_vers.txt",{"policy_version":"34.0"})
         self.assertIsNone(p.summarize(parts,"source","factory")["matching_platform_mapping"])
+
+    def test_incomplete_or_ambiguous_mapping_fails_closed(self):
+        def part(path,extra,status="ORIGINAL_PARTITION_POLICY_METADATA_ONLY"):
+            return {"status":status,"roots":{"/etc/selinux":{"members":{path:{
+                "status":"ORIGINAL_METADATA_ONLY","sha256":"a"*64,**extra}}}}}
+        vendor=part("/etc/selinux/plat_sepolicy_vers.txt",{"policy_version":"202404"})
+        system=part("/etc/selinux/mapping/202404.cil",{"cil_text_observed":True})
+        parts={"vendor":vendor,"system":system}
+        self.assertIsNotNone(p.summarize(parts,"source","factory")["matching_platform_mapping"])
+        parts["system_b"]=part("/etc/selinux/mapping/202404.cil",{"cil_text_observed":True})
+        r=p.summarize(parts,"source","factory")
+        self.assertIsNone(r["matching_platform_mapping"])
+        self.assertEqual(len(r["platform_mapping_candidates"]),2)
+        parts["system_b"]["status"]="REVIEW_REQUIRED"
+        r=p.summarize(parts,"source","factory")
+        self.assertIsNone(r["matching_platform_mapping"])
+        self.assertEqual(r["incomplete_policy_partitions"],["system_b"])
+        del parts["system_b"]
+        system["roots"]["/etc/selinux"]["members"]["/etc/selinux/mapping/202404.cil"]["cil_text_observed"]=False
+        self.assertIsNone(p.summarize(parts,"source","factory")["matching_platform_mapping"])
+        vendor["status"]="REVIEW_REQUIRED"
+        self.assertEqual(p.summarize(parts,"source","factory")["vendor_policy_versions"],[])
 
     def test_does_not_follow_symlink_or_guess_version(self):
         with patch.object(p,"list_directory",side_effect=[
