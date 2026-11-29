@@ -4,7 +4,8 @@ import hashlib
 import re
 import subprocess
 from r800_extract_ext4 import locate
-from r800_framework_inventory import ext4_member, MAX_MEMBER
+from r800_framework_inventory import ext4_member, MAX_MEMBER, classify
+from r800_pixel_runtime_layout import list_directory
 from r800_wear51_art_dependencies import audit as dependency_audit
 
 ROOT="system:/system/bin/servicemanager"
@@ -16,6 +17,8 @@ CONFIGS=("/system/etc/init/servicemanager.rc",
          "/system/etc/selinux/plat_property_contexts",
          "/system/etc/selinux/mapping/35.0.cil")
 MAX_CONFIG=16*1024**2
+REQUIRED_SOURCES=frozenset({"system","runtime","art"})
+MAPPING="/system/etc/selinux/mapping"
 ERRORS=(OSError,ValueError,RuntimeError,KeyError,OverflowError,subprocess.SubprocessError)
 
 def config_evidence(source,path):
@@ -43,6 +46,19 @@ def config_evidence(source,path):
         row["contains_default_service_label"]=any(l.split()==["*","u:object_r:default_android_service:s0"] for l in text.splitlines())
     return row
 
+def mapping_inventory(source):
+    """Observe actual filenames without assuming API level equals policy version."""
+    tool,image,scratch=source
+    listing=list_directory(tool,image,MAPPING)
+    entries=listing["entries"]
+    names=sorted(n for n,v in entries.items() if v.get("type")=="regular"
+                 and re.fullmatch(r"[A-Za-z0-9_.-]{1,128}[.]cil",n))
+    if len(names)>128:
+        raise ValueError("SELinux mapping inventory exceeds budget")
+    return {"status":listing["status"],"regular_cil_names":names,
+            "vendor_policy_version_verified":False,"mapping_selected":False}
+
+
 def audit(sources):
     result={"status":"REVIEW_REQUIRED","root":ROOT,"entry":{},"configs":{},
             "unresolved":[],"service_manager_started":False,"context_manager_registered":False,
@@ -60,6 +76,21 @@ def audit(sources):
             raise ValueError("Original regular ServiceManager ELF not observed")
         inode,size=found
         result["entry"]={"type":"regular","inode":inode,"bytes":size}
+        raw=ext4_member(tool,image,PATH,MAX_MEMBER,scratch)
+        if raw is None or len(raw)!=size:
+            raise ValueError("Original ServiceManager inode bytes unavailable")
+        info=classify(PATH,raw)
+        result["original_elf"]=info
+        try:
+            result["mapping_inventory"]=mapping_inventory(sources["system"])
+        except ERRORS as exc:
+            result["mapping_inventory"]={"status":"REVIEW_REQUIRED","reason":str(exc)}
+        result["available_sources"]=sorted(sources)
+        result["missing_required_sources"]=sorted(REQUIRED_SOURCES-set(sources))
+        if result["missing_required_sources"]:
+            raise ValueError("Original Runtime and ART sources not yet available")
+        if info["abi"]!="arm" or info["elf_type"]!="ET_DYN":
+            raise ValueError("Expected original ARM32 ServiceManager PIE")
         # Existing default bounded graph, independent of ART and Zygote roots.
         graph=dependency_audit(sources,roots=(ROOT,))
         result["graph"]=graph
@@ -68,7 +99,7 @@ def audit(sources):
         result["root_elf"]=root
         result["counts"]=graph["counts"]
         result["review"]=graph["review"]
-        if root is None or root["bytes"]!=size:
+        if root is None or root["bytes"]!=size or root["sha256"]!=info["sha256"]:
             raise ValueError("ServiceManager ELF missing or size mismatch")
         rc=result["configs"][CONFIGS[0]]
         if not graph["review"] and not result["unresolved"] and rc.get("expected_entrypoint") is True:
