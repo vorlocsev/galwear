@@ -146,7 +146,7 @@ def inspect_console(raw,*,explicit=False):
                       service_manager_started=True)
     return result
 
-def experiment(guest,scratch,link,closure,inputs,system):
+def experiment(guest,scratch,link,closure,inputs,system,*,sources=None):
     result={"status":"REVIEW_REQUIRED","full_system_launched":False,
             "service_manager_started":False,"context_manager_registered":False,
             "service_lookup_verified":False,"selinux_policy_loaded":False,
@@ -218,7 +218,7 @@ def experiment(guest,scratch,link,closure,inputs,system):
                     len(platform_raw)!=platform["bytes"] or sha(platform_raw)!=platform["sha256"]):
                 raise ValueError("Original platform file contexts unavailable")
             result["labeled_ext4_intake"]=prepare_labeled_image(
-                members,payload,platform_raw,platform["sha256"],scratch)
+                members,payload,platform_raw,platform["sha256"],scratch,sources=sources)
         except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
             result["labeled_ext4_intake"]={"status":"REVIEW_REQUIRED","reason":str(exc),
                                            "safe_to_flash":False}

@@ -2,7 +2,8 @@
 """Offline, disposable ext4 payload with platform-derived SELinux xattrs.
 
 No host mount, policy load, block device or release artifact. APEX-specific
-and split file-context precedence are not established by this experiment.
+contexts are read from the original APEX filesystem when available.
+Full split file-context precedence is not established by this experiment.
 """
 import ctypes
 import hashlib
@@ -88,7 +89,71 @@ def validate_members(members,payload):
         raise ValueError("Payload directory budget exceeded")
     return paths,total
 
-def prepare(members,payload,contexts,context_pin,scratch):
+def apex_origin(path):
+    """Map mounted APEX paths back to the exact extracted filesystem."""
+    from r800_wear51_art_probe import PREFIX
+    validate_path(path)
+    matches=[(key,path[len(prefix):] or "/") for key,prefix in PREFIX.items()
+             if key!="system" and (path==prefix or path.startswith(prefix+"/"))]
+    if len(matches)!=1:
+        raise ValueError("Unexpected original APEX provider: "+path)
+    return matches[0]
+
+def read_original_xattr(tool,image,path,mode,scratch):
+    """Require the actual inode type and xattr; no host context fallback."""
+    if path!="/" and (not PATH_PATTERN.fullmatch(path) or
+                      any(x in (".","..") for x in path.split("/"))):
+        raise ValueError("Unexpected APEX source inode path")
+    meta=subprocess.run([str(tool),"-R","stat "+path,str(image)],
+                        check=True,capture_output=True,text=True,timeout=10).stdout
+    expected="directory" if stat.S_ISDIR(mode) else "regular"
+    if not re.search(r"\bType:\s+"+expected+r"\b",meta):
+        raise ValueError("Original APEX inode type mismatch: "+path)
+    with tempfile.TemporaryDirectory(prefix="apex-xattr-",dir=scratch) as tmp:
+        target=Path(tmp)/"context"
+        # Relative output name avoids debugfs whitespace parsing.
+        subprocess.run([str(tool),"-R","ea_get -f context "+path+" security.selinux",str(Path(image).resolve())],
+                       cwd=tmp,check=True,capture_output=True,timeout=10)
+        if not target.is_file() or not 1<=target.stat().st_size<=256:
+            raise ValueError("Missing original APEX SELinux xattr: "+path)
+        raw=target.read_bytes()
+    value=raw[:-1] if raw.endswith(b"\0") else raw
+    if not CONTEXT_PATTERN.fullmatch(value):
+        raise ValueError("Invalid original APEX SELinux xattr: "+path)
+    return value.decode("ascii"),raw
+
+def original_apex_labels(paths,members,sources):
+    from r800_framework_inventory import ext4_member, MAX_MEMBER
+    labels,evidence,raw_labels,pins={},{},{},{}
+    for path,mode in sorted(paths.items()):
+        if not path.startswith("/apex/"):
+            continue
+        provider,relative=apex_origin(path)
+        if provider not in sources:
+            raise ValueError("Original APEX source unavailable: "+provider)
+        tool,image,scratch=sources[provider]
+        image=Path(image)
+        if image.is_symlink() or not image.is_file():
+            raise ValueError("Expected private original APEX image")
+        if provider not in pins:
+            with image.open("rb") as stream:
+                pins[provider]=hashlib.file_digest(stream,"sha256").hexdigest()
+        context,raw=read_original_xattr(tool,image,relative,mode,scratch)
+        if path in members:
+            data=ext4_member(tool,image,relative,MAX_MEMBER,scratch)
+            if data is None or len(data)!=members[path]["bytes"] or sha(data)!=members[path]["sha256"]:
+                raise ValueError("Original APEX payload identity mismatch: "+path)
+        labels[path]=context
+        raw_labels[path]=raw
+        evidence[path]={"provider":provider,"source_path":relative,"context":context,
+                        "source_xattr_sha256":sha(raw),"source_image_sha256":pins[provider]}
+    for provider,pin in pins.items():
+        with Path(sources[provider][1]).open("rb") as stream:
+            if hashlib.file_digest(stream,"sha256").hexdigest()!=pin:
+                raise ValueError("Original APEX source changed")
+    return labels,raw_labels,evidence
+
+def prepare(members,payload,contexts,context_pin,scratch,*,sources=None):
     result={"status":"REVIEW_REQUIRED","host_mounted":False,
             "guest_mounted":False,"service_manager_started":False,
             "full_split_context_resolution_verified":False,
@@ -111,9 +176,19 @@ def prepare(members,payload,contexts,context_pin,scratch):
             tree.mkdir()
             context_file=root/"file_contexts"
             context_file.write_bytes(contexts)
-            labels=resolve_labels(context_file,paths)
-            result["platform_labels"]=labels
-            result["platform_label_count"]=len(labels)
+            platform_paths={path:mode for path,mode in paths.items() if not path.startswith("/apex/")}
+            if any(path.startswith("/apex/") for path in paths) and sources is None:
+                raise ValueError("Original APEX sources required for xattrs")
+            apex_labels,apex_raw,apex_evidence=original_apex_labels(paths,members,sources or {})
+            result["original_apex_labels"]=apex_evidence
+            platform_labels=resolve_labels(context_file,platform_paths)
+            result["platform_labels"]=platform_labels
+            result["platform_label_count"]=len(platform_labels)
+            labels={**platform_labels,**apex_labels}
+            if set(labels)!=set(paths):
+                raise ValueError("Incomplete file and directory label set")
+            raw_labels={**{path:context.encode("ascii")+b"\0" for path,context in platform_labels.items()},**apex_raw}
+            result["apex_label_count"]=len(apex_labels)
             for path,mode in sorted(paths.items(),key=lambda row:(row[0].count("/"),row[0])):
                 target=tree/path.lstrip("/")
                 if stat.S_ISDIR(mode):
@@ -131,12 +206,12 @@ def prepare(members,payload,contexts,context_pin,scratch):
             script=root/"label.commands"
             label_files={}
             commands=[]
-            for path,context in sorted(labels.items()):
-                if context not in label_files:
+            for path,raw in sorted(raw_labels.items()):
+                if raw not in label_files:
                     file=root/("context-"+str(len(label_files)))
-                    file.write_bytes(context.encode("ascii")+b"\0")
-                    label_files[context]=file
-                commands.extend((f"ea_set -f {label_files[context]} {path} security.selinux",
+                    file.write_bytes(raw)
+                    label_files[raw]=file
+                commands.extend((f"ea_set -f {label_files[raw]} {path} security.selinux",
                                  f"set_inode_field {path} uid 0",
                                  f"set_inode_field {path} gid 0"))
             script.write_text("\n".join(commands)+"\n")
@@ -145,11 +220,11 @@ def prepare(members,payload,contexts,context_pin,scratch):
             subprocess.run([tools["e2fsck"],"-f","-n",str(image)],check=True,
                            capture_output=True,timeout=60)
             # Independent read-only readback. debugfs exit status alone is not evidence.
-            for path,context in sorted(labels.items()):
+            for path,raw in sorted(raw_labels.items()):
                 out=root/"xattr"
                 subprocess.run([tools["debugfs"],"-R",f"ea_get -f {out} {path} security.selinux",str(image)],
                                check=True,capture_output=True,timeout=10)
-                if not out.is_file() or out.read_bytes()!=context.encode("ascii")+b"\0":
+                if not out.is_file() or out.read_bytes()!=raw:
                     raise ValueError("EXT4 SELinux xattr readback mismatch: "+path)
                 out.unlink()
                 info=subprocess.run([tools["debugfs"],"-R",f"stat {path}",str(image)],
@@ -169,7 +244,9 @@ def prepare(members,payload,contexts,context_pin,scratch):
                 raise ValueError("Platform file contexts changed")
             with image.open("rb") as stream:
                 image_hash=hashlib.file_digest(stream,"sha256").hexdigest()
-            result.update(status="PRIVATE_SM_PLATFORM_LABELED_EXT4_READBACK_ONLY",
+            result.update(status="PRIVATE_SM_ORIGINAL_APEX_PLATFORM_LABELED_EXT4_READBACK_ONLY",
+                          original_apex_xattrs_readback_verified=bool(apex_evidence),
+                          apex_specific_contexts_verified=False,
                           image_sha256=image_hash,image_bytes=image.stat().st_size,
                           verified_payload_bytes=total,xattr_readback_verified=True,
                           payload_readback_verified=True,ownership_readback_verified=True,

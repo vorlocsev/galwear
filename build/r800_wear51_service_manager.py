@@ -264,7 +264,7 @@ def linker_probe(sources,closure,scratch,qemu_compare):
                 if os.environ.get("GALWEAR_WEAR51_SYSTEM_INPUT"):
                     from r800_wear51_sm_system import experiment
                     result["system_experiment"]=experiment(guest,private,result,closure,
-                        Path(os.environ["GALWEAR_WEAR51_SYSTEM_INPUT"]),sources["system"])
+                        Path(os.environ["GALWEAR_WEAR51_SYSTEM_INPUT"]),sources["system"],sources=sources)
     except ERRORS as exc:
         result.update(status="REVIEW_REQUIRED",reason=str(exc))
     return result
