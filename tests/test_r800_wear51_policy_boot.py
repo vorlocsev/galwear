@@ -157,5 +157,24 @@ class PolicyBoot(unittest.TestCase):
         with self.assertRaises(ValueError):
             p.verify_compat_policy_config(cfg,"different")
 
+    def test_sm_prerequisites_do_not_claim_manager(self):
+        end=p.TRANSITION_MARKERS[-1]+b"\n"
+        status=b"r800-sm-prereq: selinux-status=PASS version=1 enforcing=1\n"
+        binder=b"r800-sm-prereq: binder=PASS version=8\n"
+        done=b"r800-sm-prereq: observation-complete\n"
+        good=end+status+binder+done
+        r=p.inspect_sm_prerequisites(good)
+        self.assertTrue(r["selinux_status_page_verified"])
+        self.assertTrue(r["init_binder_version_verified"])
+        self.assertFalse(r["service_manager_started"])
+        self.assertFalse(r["context_manager_registered"])
+        r=p.inspect_sm_prerequisites(end+status+b"r800-sm-prereq: binder=FAIL open\n"+done)
+        self.assertFalse(r["init_binder_version_verified"])
+        for bad in (end+status+done,end+binder+status+done,
+                    good.replace(status,status+status),
+                    end+status+binder+p.HEARTBEAT_PREFIX+b"00000001\n"+done):
+            with self.assertRaises(ValueError):
+                p.inspect_sm_prerequisites(bad)
+
 if __name__=="__main__":
     unittest.main()

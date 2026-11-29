@@ -154,14 +154,36 @@ def verify_compat_policy_config(cfg,pin):
         raise ValueError("Matching isolated SELinux COMPAT configuration required")
     return cfg
 
-def experiment_init_transition(inventory,root,inputs,permissions,*,profile="property"):
+def inspect_sm_prerequisites(log):
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    markers=[line for line in lines if line.startswith(b"r800-sm-prereq:")]
+    statuses=(b"r800-sm-prereq: selinux-status=PASS version=1 enforcing=1",
+              b"r800-sm-prereq: selinux-status=FAIL")
+    binders=(b"r800-sm-prereq: binder=PASS version=8",
+             b"r800-sm-prereq: binder=FAIL label",b"r800-sm-prereq: binder=FAIL open",
+             b"r800-sm-prereq: binder=FAIL ioctl")
+    if (len(markers)!=3 or markers[0] not in statuses or markers[1] not in binders
+            or markers[2]!=b"r800-sm-prereq: observation-complete"
+            or lines.index(TRANSITION_MARKERS[-1])>=lines.index(markers[0])
+            or any(line.startswith(HEARTBEAT_PREFIX) for line in lines[:lines.index(markers[-1])])):
+        raise ValueError("Invalid ServiceManager prerequisite observations")
+    return {"selinux_status_page_verified":markers[0]==statuses[0],
+            "init_binder_version_verified":markers[1]==binders[0],
+            "binder_observation":markers[1].decode("ascii"),
+            "service_manager_started":False,"context_manager_registered":False,
+            "original_libselinux_executed":False}
+
+def experiment_init_transition(inventory,root,inputs,permissions,*,profile="property",sm_prerequisites=False):
     result={"status":"REVIEW_REQUIRED","source_sha":inventory["source_sha"],
             "factory_sha256":inventory["factory_sha256"],"init_domain_entered":False,
             "policy_loaded":False,"enforcing_verified":False,"android_init_started":False,
             "service_manager_started":False,"device_contacted":False,
             "exynos9110_emulated":False,"safe_to_flash":False}
     result["kernel_profile"]=profile
+    result["sm_prerequisites_requested"]=sm_prerequisites
     try:
+        if sm_prerequisites and profile!="compat-policy":
+            raise ValueError("ServiceManager prerequisites require compat-policy")
         if profile not in ("property","compat-policy"):
             raise ValueError("Unsupported transition kernel profile")
         raw=verified_blob(inventory,root)
@@ -177,6 +199,12 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                            for x in permissions["transitions"])):
             raise ValueError("Matching original kernel-to-init rule evidence required")
         contexts=verified_transition_contexts(inventory,root)
+        if sm_prerequisites:
+            data=(root/"original-plat-file-contexts").read_bytes()
+            if sha(data)!=contexts["platform_file_contexts_sha256"]:
+                raise ValueError("Platform file contexts changed")
+            contexts["binder_context"]=exact_platform_rule(data,b"/dev/binder",
+                b"u:object_r:binder_device:s0",b"-c")
         result.update(contexts)
         directory="compat-policy-kernel" if profile=="compat-policy" else "policy-kernel"
         baseline="compat-policy-baseline.json" if profile=="compat-policy" else "policy-baseline.json"
@@ -186,7 +214,7 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
         cfg=(verify_compat_policy_config(read_bounded_json(cfg_path),pin)
              if profile=="compat-policy" else verify_config(cfg_path,pin))
         result["arm32_compat_configured"]=cfg.get("arm32_compat_configured") is True
-        pid1=inputs/"policy-pid1-transition"
+        pid1=inputs/("policy-pid1-sm-prereq" if sm_prerequisites else "policy-pid1-transition")
         archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",raw,{})
         with tempfile.TemporaryDirectory(prefix="wear51-init-transition-",dir=root) as tmp:
             work=Path(tmp)
@@ -207,14 +235,27 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                     if b"CPU features: detected: 32-bit EL0 Support" not in data:
                         raise ValueError("Missing guest ARM32 EL0 capability evidence")
                     markers["arm32_el0_log_observed"]=True
+                if sm_prerequisites:
+                    markers.update(inspect_sm_prerequisites(data))
             finally:
                 if log.is_file() and log.stat().st_size<=MAX_LOG:
                     result["console_tail"]=log.read_bytes()[-8192:].decode("utf-8","replace")
             verify_archive(cpio,archive)
-            if sha(kernel_bytes(image))!=pin or verified_blob(inventory,root)!=raw or verified_transition_contexts(inventory,root)!=contexts:
+            checked_contexts=verified_transition_contexts(inventory,root)
+            if sm_prerequisites:
+                data=(root/"original-plat-file-contexts").read_bytes()
+                if sha(data)!=checked_contexts["platform_file_contexts_sha256"]:
+                    raise ValueError("Platform file contexts changed")
+                checked_contexts["binder_context"]=exact_platform_rule(data,b"/dev/binder",
+                    b"u:object_r:binder_device:s0",b"-c")
+            if sha(kernel_bytes(image))!=pin or verified_blob(inventory,root)!=raw or checked_contexts!=contexts:
                 raise ValueError("Guest inputs changed")
-            result.update(live,**markers,status="VIRT_WEAR51_DIAGNOSTIC_INIT_DOMAIN_ONLY",
-                          policy_loaded=True,enforcing_verified=True)
+            status="VIRT_WEAR51_DIAGNOSTIC_INIT_DOMAIN_ONLY"
+            if sm_prerequisites:
+                status=("VIRT_WEAR51_SM_KERNEL_PREREQUISITES_ONLY" if
+                        markers["selinux_status_page_verified"] and markers["init_binder_version_verified"]
+                        else "REVIEW_REQUIRED")
+            result.update(live,**markers,status=status,policy_loaded=True,enforcing_verified=True)
     except (OSError,ValueError,TypeError,KeyError,IndexError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
     return result

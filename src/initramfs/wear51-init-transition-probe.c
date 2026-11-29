@@ -8,6 +8,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mount.h>
+#include <sys/mman.h>
+#include <sys/ioctl.h>
+#include <stdint.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/vfs.h>
@@ -68,6 +71,65 @@ static int emit(int fd, const char *message)
     return n <= 0 || n >= (int)sizeof(line) || write(fd, line, (size_t)n) != n;
 }
 
+#ifdef GALWEAR_WEAR51_SM_PREREQUISITES
+/* SELinux status ABI v1, read-only snapshot with sequence validation.
+ * This is a kernel interface check, not libselinux or ServiceManager. */
+static int status_page(void)
+{
+    int fd = open("/sys/fs/selinux/status", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return 1;
+    long page = sysconf(_SC_PAGESIZE);
+    if (page < 20 || page > 65536) { close(fd); return 1; }
+    volatile uint32_t *s = mmap(NULL, (size_t)page, PROT_READ, MAP_SHARED, fd, 0);
+    if (s == MAP_FAILED) { close(fd); return 1; }
+    int ok = 0;
+    for (unsigned i=0; i<100; ++i) {
+        uint32_t seq = s[1];
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        uint32_t version=s[0], enforce=s[2], unknown=s[4];
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (!(seq&1) && seq==s[1] && version==1 && enforce==1 && unknown<=1) {
+            ok=1;
+            break;
+        }
+    }
+    int rc=munmap((void *)s,(size_t)page);
+    return close(fd) || rc || !ok;
+}
+
+static int prepare_binder(void)
+{
+    FILE *f=fopen("/proc/misc","re");
+    if (!f) return 1;
+    char line[128],name[64],extra[2];
+    unsigned minor_number=0,count=0;
+    while (fgets(line,sizeof(line),f)) {
+        unsigned n;
+        if (sscanf(line,"%u %63s %1s",&n,name,extra)==2 && !strcmp(name,"binder")) {
+            minor_number=n;
+            ++count;
+        }
+    }
+    int bad=ferror(f);
+    if (fclose(f) || bad || count!=1 || minor_number>255) return 1;
+    return mknod("/dev/binder",S_IFCHR|0666,makedev(10,minor_number)) ||
+           chmod("/dev/binder",0666);
+}
+
+static int binder_version(void)
+{
+    struct stat st;
+    if (label("/dev/binder","u:object_r:binder_device:s0") ||
+        lstat("/dev/binder",&st) || !S_ISCHR(st.st_mode) || major(st.st_rdev)!=10)
+        return 1;
+    int fd=open("/dev/binder",O_RDWR|O_NOFOLLOW|O_CLOEXEC);
+    if (fd<0) return 2;
+    int32_t version=-1;
+    int rc=ioctl(fd,_IOWR('b',9,int32_t),&version);
+    return close(fd) || rc || version!=8 ? 3 : 0;
+}
+#endif
+
 static int second_stage(void)
 {
     if (!read_equals("/proc/self/attr/current", "u:r:init:s0") ||
@@ -80,6 +142,16 @@ static int second_stage(void)
         major(st.st_rdev) != 1 || minor(st.st_rdev) != 11) return 23;
     if (emit(fd, "r800-wear51-transition: domain=u:r:init:s0 enforce=1") ||
         emit(fd, "r800-wear51-transition: PASS diagnostic-only stock-init=not-started")) return 24;
+#ifdef GALWEAR_WEAR51_SM_PREREQUISITES
+    /* Retain independent observations even if one interface is denied. */
+    if (emit(fd,status_page() ? "r800-sm-prereq: selinux-status=FAIL" :
+                               "r800-sm-prereq: selinux-status=PASS version=1 enforcing=1")) return 27;
+    int binder=binder_version();
+    const char *binder_result=binder==0 ? "r800-sm-prereq: binder=PASS version=8" :
+        binder==1 ? "r800-sm-prereq: binder=FAIL label" :
+        binder==2 ? "r800-sm-prereq: binder=FAIL open" : "r800-sm-prereq: binder=FAIL ioctl";
+    if (emit(fd,binder_result) || emit(fd,"r800-sm-prereq: observation-complete")) return 28;
+#endif
     const struct timespec delay = {5,0};
     unsigned int seq = 0;
     for (;;) {
@@ -106,6 +178,9 @@ int main(int argc, char **argv)
         statfs("/sys/fs/selinux",&fs) || (unsigned long)fs.f_type!=0xf97cff8cUL ||
         mount("tmpfs","/dev","tmpfs",MS_NOSUID|MS_NOEXEC,"mode=0755,size=4m") ||
         mknod("/dev/kmsg",S_IFCHR|0600,makedev(1,11))) return 3;
+#ifdef GALWEAR_WEAR51_SM_PREREQUISITES
+    if (prepare_binder()) return 7;
+#endif
     puts("r800-wear51-transition: tmpfs-dev=ready");
     if (!read_equals("/sys/fs/selinux/enforce","1") || load_policy() ||
         !read_equals("/sys/fs/selinux/enforce","1") ||
