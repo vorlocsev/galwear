@@ -5,7 +5,7 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <sys/xattr.h>
-#include <linux/fs.h>
+#include "virt-block-uapi.h"
 #include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -79,7 +79,7 @@ static int mount_disk(const char *name)
     if (fd < 0) return 4;
     struct stat st;
     int ro = 0;
-    if (fstat(fd, &st) || !S_ISBLK(st.st_mode) || ioctl(fd, BLKROGET, &ro) || ro != 1) {
+    if (fstat(fd, &st) || !S_ISBLK(st.st_mode) || ioctl(fd, GALWEAR_BLKROGET, &ro) || ro != 1) {
         close(fd);
         return 5;
     }

@@ -28,6 +28,7 @@ on:
       - build/r800_wear51_sm_disk_transport.py
       - tests/test_r800_wear51_sm_disk_transport.py
       - src/initramfs/virt-readonly-disks.c
+      - src/initramfs/virt-block-uapi.h
       - tests/test_r800_wear51_sm_labeled_image.py
       - src/initramfs/wear51-sm-pid1.c
       - src/initramfs/binder-userspace-uapi.h
@@ -123,6 +124,31 @@ jobs:
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_sm_disk_transport.py' -v
       - name: Verify full-system launch contract
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_system_boot.py' -v
+      - name: Compile disk transport before expensive kernel builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends qemu-system-arm gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          out="$RUNNER_TEMP/wear51-intake/system-guest"
+          mkdir -p "$out"
+          # Check the minimal ioctl declaration against the target Linux UAPI.
+          # The comparison deliberately does not include glibc sys/mount.h.
+          printf '%s\n' '#include <linux/fs.h>' '#include "virt-block-uapi.h"' '_Static_assert(GALWEAR_BLKROGET == BLKROGET, "BLKROGET ABI mismatch");' | \
+            aarch64-linux-gnu-gcc -std=c11 -Wall -Wextra -Werror -I src/initramfs -x c -fsyntax-only -
+          # Keep the shared source compatible with the earlier experiments.
+          for mode in plain label transition service; do
+            case "$mode" in
+              plain) flags=() ;;
+              label) flags=(-DGALWEAR_LABEL_PROBE) ;;
+              transition) flags=(-DGALWEAR_LABEL_PROBE -DGALWEAR_TRANSITION_PROBE) ;;
+              service) flags=(-DGALWEAR_LABEL_PROBE -DGALWEAR_SERVICE_PROBE) ;;
+            esac
+            aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror "${flags[@]}" -fsyntax-only src/initramfs/virt-readonly-disks.c
+          done
+          mkdir "$out/sm-disk-pid1"
+          aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_PAYLOAD_TRANSPORT src/initramfs/virt-readonly-disks.c -o "$out/sm-disk-pid1/init"
+          python3 build/r800_initramfs_spec.py --init "$out/sm-disk-pid1/init" --list "$out/sm-disk-pid1/initramfs.list" --report "$out/sm-disk-pid1/initramfs-evidence.json"
+          echo WEAR51_DISK_TRANSPORT_COMPILE_PASS
       - name: Prepare isolated COMPAT guest kernel and diagnostic PID1
         shell: bash
         run: |
@@ -149,14 +175,10 @@ jobs:
               sh /repo/build/r800_qemu_virt_compile.sh /scratch/compat-policy-source /repo /scratch/compat-policy-kernel /scratch/baseline-init/initramfs.list compat-policy
               sh /repo/build/r800_qemu_virt_compile.sh /scratch/compat-policy-block-source /repo /scratch/compat-policy-block-kernel /scratch/baseline-init/initramfs.list compat-policy-block
             '
-          sudo apt-get install -y --no-install-recommends qemu-system-arm gcc-aarch64-linux-gnu libc6-dev-arm64-cross
           python3 build/r800_qemu_system_init.py --init "$out/baseline-init/init" --compile-evidence "$out/baseline-init/initramfs-evidence.json" --generic-kernel "$out/kernel/arch/arm64/boot/Image" --embedded-archive "$out/kernel/usr/initramfs_data.cpio" --out-dir "$out/baseline" --report "$out/baseline.json"
           python3 build/r800_qemu_system_init.py --init "$out/baseline-init/init" --compile-evidence "$out/baseline-init/initramfs-evidence.json" --generic-kernel "$out/policy-kernel/arch/arm64/boot/Image" --embedded-archive "$out/policy-kernel/usr/initramfs_data.cpio" --out-dir "$out/policy-baseline" --report "$out/policy-baseline.json"
           python3 build/r800_qemu_system_init.py --init "$out/baseline-init/init" --compile-evidence "$out/baseline-init/initramfs-evidence.json" --generic-kernel "$out/compat-policy-kernel/arch/arm64/boot/Image" --embedded-archive "$out/compat-policy-kernel/usr/initramfs_data.cpio" --out-dir "$out/compat-policy-baseline" --report "$out/compat-policy-baseline.json"
           python3 build/r800_qemu_system_init.py --init "$out/baseline-init/init" --compile-evidence "$out/baseline-init/initramfs-evidence.json" --generic-kernel "$out/compat-policy-block-kernel/arch/arm64/boot/Image" --embedded-archive "$out/compat-policy-block-kernel/usr/initramfs_data.cpio" --out-dir "$out/compat-policy-block-baseline" --report "$out/compat-policy-block-baseline.json"
-          mkdir "$out/sm-disk-pid1"
-          aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_PAYLOAD_TRANSPORT src/initramfs/virt-readonly-disks.c -o "$out/sm-disk-pid1/init"
-          python3 build/r800_initramfs_spec.py --init "$out/sm-disk-pid1/init" --list "$out/sm-disk-pid1/initramfs.list" --report "$out/sm-disk-pid1/initramfs-evidence.json"
           mkdir "$out/policy-pid1"
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none src/initramfs/android-stock-policy-probe.c -o "$out/policy-pid1/init"
           python3 build/r800_initramfs_spec.py --init "$out/policy-pid1/init" --list "$out/policy-pid1/initramfs.list" --report "$out/policy-pid1/initramfs-evidence.json"
