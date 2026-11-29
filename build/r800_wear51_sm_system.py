@@ -209,6 +209,19 @@ def experiment(guest,scratch,link,closure,inputs,system):
             result["bootstrap_review"]=str(exc)
         result["pt_interp_staged"]=interp in members or interp=="/system/bin/linker"
         result["pt_interp_is_runtime_linker"]=interp==LINKER
+        from r800_wear51_sm_labeled_image import prepare as prepare_labeled_image
+        platform_path="/system/etc/selinux/plat_file_contexts"
+        try:
+            platform=closure["configs"][platform_path]
+            platform_raw=ext4_member(tool,image,platform_path,4*1024**2,work)
+            if (platform["status"]!="ORIGINAL_METADATA_ONLY" or platform_raw is None or
+                    len(platform_raw)!=platform["bytes"] or sha(platform_raw)!=platform["sha256"]):
+                raise ValueError("Original platform file contexts unavailable")
+            result["labeled_ext4_intake"]=prepare_labeled_image(
+                members,payload,platform_raw,platform["sha256"],scratch)
+        except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
+            result["labeled_ext4_intake"]={"status":"REVIEW_REQUIRED","reason":str(exc),
+                                           "safe_to_flash":False}
         rows=archive_entries(members,payload)
         archive=scratch/"sm-private-payload.cpio"
         write_newc(archive,rows)

@@ -24,6 +24,8 @@ on:
       - tests/test_r800_wear51_selinux_compile.py
       - tests/test_r800_wear51_selinux_intake.py
       - build/r800_wear51_sm_system.py
+      - build/r800_wear51_sm_labeled_image.py
+      - tests/test_r800_wear51_sm_labeled_image.py
       - src/initramfs/wear51-sm-pid1.c
       - src/initramfs/binder-userspace-uapi.h
       - tests/test_r800_wear51_sm_system.py
@@ -110,6 +112,8 @@ jobs:
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_service_manager.py' -v
       - name: Verify ServiceManager full-system diagnostic contract
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_sm_system.py' -v
+      - name: Test ServiceManager platform-labeled image intake
+        run: python3 -m unittest discover -s tests -p 'test_r800_wear51_sm_labeled_image.py' -v
       - name: Verify full-system launch contract
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_system_boot.py' -v
       - name: Prepare isolated COMPAT guest kernel and diagnostic PID1
