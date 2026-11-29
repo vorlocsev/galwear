@@ -16,6 +16,7 @@ from r800_wear51_java_fixture import MARKER
 from r800_qemu_user_init import EXPECTED, HEARTBEAT_PREFIX
 
 RAM_MIB=1536
+COMPARISON_RAM_MIB=768
 TIMEOUT=180
 MAX_LOG=2*1024**2
 SETUP=b"r800-wear51-system: guest binder=8 property=readonly setup=PASS"
@@ -92,6 +93,29 @@ def observe(cmd,log):
                 stream.truncate(MAX_LOG)
     return reason,log.read_bytes()
 
+def verify_runtime(result,ram_mib=RAM_MIB):
+    """Re-evaluate complete captured console, not merely a stored PASS flag."""
+    try:
+        if ram_mib not in (RAM_MIB,COMPARISON_RAM_MIB):
+            return False
+        raw=result["console_tail"].encode("utf-8")
+        if (len(raw)!=result["console_bytes"] or len(raw)>MAX_LOG or
+                hashlib.sha256(raw).hexdigest()!=result["console_sha256"]):
+            return False
+        checked=inspect_console(raw)
+        return (checked["java_code_executed"] is True
+                and all(result.get(k)==v for k,v in checked.items())
+                and result["platform"]==inspect_platform(raw,ram_mib=ram_mib)
+                and result["ram_mib"]==ram_mib and result["qemu_cpu"]=="cortex-a53"
+                and result["stop_reason"]=="two_heartbeats"
+                and result["full_system_launched"] is True
+                and result["host_binder_used"] is False
+                and all(re.fullmatch(r"[0-9a-f]{64}",result[k]) for k in
+                        ("kernel_sha256","init_sha256","initrd_sha256")))
+    except (ValueError,TypeError,KeyError,AttributeError):
+        return False
+
+
 def experiment(archive,report,scratch,inputs):
     result={"status":"REVIEW_REQUIRED","java_code_executed":False,
             "full_system_launched":False,"android_boot_tested":False,
@@ -129,21 +153,37 @@ def experiment(archive,report,scratch,inputs):
              "-initrd",str(combined.resolve()),"-append","console=ttyAMA0 rdinit=/init ro loglevel=5 panic=-1"]
         # Kernel evidence needs informational console lines, including memory summary.
         cmd[-1]="console=ttyAMA0 rdinit=/init ro loglevel=7 panic=-1"
-        result.update(full_system_launched=True,kernel_sha256=digest,init_sha256=elf["sha256"],
-                      initrd_sha256=initrd_sha,ram_mib=RAM_MIB,qemu_cpu="cortex-a53",
-                      qemu_version=subprocess.check_output(["qemu-system-aarch64","--version"],text=True,timeout=10).splitlines()[0])
-        reason,console=observe(cmd,scratch/"wear51-system-console.log")
-        result.update(inspect_console(console),stop_reason=reason,
-                      console_bytes=len(console),console_sha256=hashlib.sha256(console).hexdigest(),
-                      console_tail=console[-24000:].decode("utf-8","replace"))
-        try:
-            result["platform"]=inspect_platform(console,ram_mib=RAM_MIB)
-        except ValueError as exc:
-            result.update(status="REVIEW_REQUIRED",java_code_executed=False,platform_review=str(exc))
-        if (reason!="two_heartbeats" or hashlib.sha256(kernel_bytes(kernel)).hexdigest()!=digest
-                or hashlib.sha256(combined.read_bytes()).hexdigest()!=initrd_sha
-                or validate_init(init)!=elf):
-            result.update(status="REVIEW_REQUIRED",java_code_executed=False)
+        version=subprocess.check_output(["qemu-system-aarch64","--version"],text=True,timeout=10).splitlines()[0]
+        def boot_case(ram_mib):
+            command=list(cmd)
+            command[command.index("-m")+1]=str(ram_mib)+"M"
+            row={"full_system_launched":True,"kernel_sha256":digest,"init_sha256":elf["sha256"],
+                 "initrd_sha256":initrd_sha,"ram_mib":ram_mib,"qemu_cpu":"cortex-a53",
+                 "qemu_version":version,"host_binder_used":False}
+            reason,console=observe(command,scratch/f"wear51-system-{ram_mib}-console.log")
+            row.update(inspect_console(console),stop_reason=reason,
+                       console_bytes=len(console),console_sha256=hashlib.sha256(console).hexdigest(),
+                       console_tail=console[-24000:].decode("utf-8","replace"))
+            try:
+                row["platform"]=inspect_platform(console,ram_mib=ram_mib)
+            except ValueError as exc:
+                row["platform_review"]=str(exc)
+            row["binder_ioctl_errors"]=[l.decode("utf-8","replace") for l in console.splitlines()
+                                        if re.search(rb"binder: .*ioctl .*returned -[0-9]+",l)][:32]
+            if (not verify_runtime(row,ram_mib) or hashlib.sha256(kernel_bytes(kernel)).hexdigest()!=digest
+                    or hashlib.sha256(combined.read_bytes()).hexdigest()!=initrd_sha
+                    or validate_init(init)!=elf):
+                row.update(status="REVIEW_REQUIRED",java_code_executed=False)
+            return row
+        result.update(boot_case(RAM_MIB))
+        if result["java_code_executed"]:
+            # An independent boot; only the RAM allocation changes.
+            # Failure never converts this exploratory comparison into baseline failure.
+            try:
+                result["memory_comparison"]=boot_case(COMPARISON_RAM_MIB)
+            except (OSError,ValueError,RuntimeError,KeyError,subprocess.SubprocessError) as exc:
+                result["memory_comparison"]={"status":"REVIEW_REQUIRED","java_code_executed":False,
+                                            "ram_mib":COMPARISON_RAM_MIB,"reason":str(exc)}
     except (OSError,ValueError,RuntimeError,KeyError,subprocess.SubprocessError) as exc:
         result.update(status="REVIEW_REQUIRED",java_code_executed=False,reason=str(exc))
     return result

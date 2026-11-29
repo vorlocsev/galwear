@@ -619,9 +619,48 @@ jobs:
           assert link["zygote_executed"] is False and link["safe_to_flash"] is False
           print("WEAR51_APP_PROCESS32_LINKER_PASS")
           PY
+      - name: Require original full-system AndroidRuntime Java fixture
+        if: always()
+        run: |
+          PYTHONPATH=build python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          from r800_wear51_system_boot import verify_runtime, arguments, RAM_MIB, COMPARISON_RAM_MIB
+          from r800_wear51_apex_runtime import SYSTEM_PIN
+          e=Path(os.environ["RUNNER_TEMP"])/"wear51-evidence"
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake/system-guest"
+          runtime=json.loads((e/"apex-runtime.json").read_text())
+          payload=json.loads((e/"full-system-payload.json").read_text())
+          report=json.loads((e/"full-system-runtime.json").read_text())
+          config=json.loads((root/"kernel/virt-config-evidence.json").read_text())
+          baseline=json.loads((root/"baseline.json").read_text())
+          init=json.loads((root/"pid1/initramfs-evidence.json").read_text())
+          assert runtime["source_sha"]==os.environ["GITHUB_SHA"] and runtime["system_sha256"]==SYSTEM_PIN
+          assert runtime["zygote_linker"]["app_process_tool"]["full_system_payload"]==payload
+          assert payload["system_experiment"]==report and payload["arguments"]==arguments()
+          assert payload["status"]=="PRIVATE_FULL_SYSTEM_PAYLOAD_ONLY" and payload["safe_to_flash"] is False
+          assert config["profile"]=="compat" and config["arm32_compat_configured"] is True
+          assert report["kernel_sha256"]==config["compiled_kernel_sha256"]==baseline["generic_kernel_sha256"]
+          assert report["init_sha256"]==init["init"]["sha256"]
+          assert verify_runtime(report,RAM_MIB), "Original full-system Java fixture did not pass"
+          print("WEAR51_ORIGINAL_ANDROIDRUNTIME_SYSTEM_PASS")
+          comparison=report.get("memory_comparison",{})
+          if verify_runtime(comparison,COMPARISON_RAM_MIB):
+              assert all(comparison[k]==report[k] for k in ("kernel_sha256","init_sha256","initrd_sha256","qemu_version"))
+              print("WEAR51_768MIB_JAVA_FIXTURE_PASS")
+          else:
+              print("WEAR51_768MIB_REVIEW_REQUIRED")
+          PY
       - name: Remove original and extracted binary images
         if: always()
-        run: rm -rf -- "$RUNNER_TEMP/wear51-intake"
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$RUNNER_TEMP"
+          root="$RUNNER_TEMP/wear51-intake"
+          test ! -L "$root"
+          sudo rm -rf --one-file-system -- "$root"
+          test ! -e "$root"
       - name: Upload JSON evidence only
         if: always()
         uses: actions/upload-artifact@v4
