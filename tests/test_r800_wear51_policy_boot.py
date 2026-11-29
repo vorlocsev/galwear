@@ -51,5 +51,16 @@ class PolicyBoot(unittest.TestCase):
         with self.assertRaises(ValueError):
             p.inspect_kernel_policy_audit(startup+load+denial+b"Kernel panic\n")
 
+    def test_devtmpfs_marker_requires_preload_sequence(self):
+        startup=p.EXPECTED.rstrip(b"\n")+b"\n"
+        marker=p.CONSOLE_MARKER+b"\n"
+        self.assertTrue(p.inspect_devtmpfs_console(startup+marker)["devtmpfs_console_reopened_reported"])
+        for bad in (startup,marker+startup,startup+marker+marker,
+                    startup+marker.replace(b"ready",b"failed"),
+                    startup+b"r800-stock-policy: load=PASS enforce=1\n"+marker,
+                    startup+b"audit: type=1403 audit(1.0:1): lsm=selinux res=1\n"+marker):
+            with self.assertRaises(ValueError):
+                p.inspect_devtmpfs_console(bad)
+
 if __name__=="__main__":
     unittest.main()

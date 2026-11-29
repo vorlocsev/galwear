@@ -136,6 +136,9 @@ jobs:
           mkdir "$out/policy-pid1"
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none src/initramfs/android-stock-policy-probe.c -o "$out/policy-pid1/init"
           python3 build/r800_initramfs_spec.py --init "$out/policy-pid1/init" --list "$out/policy-pid1/initramfs.list" --report "$out/policy-pid1/initramfs-evidence.json"
+          mkdir "$out/policy-pid1-devtmpfs"
+          aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_DEVTMPFS_CONSOLE src/initramfs/android-stock-policy-probe.c -o "$out/policy-pid1-devtmpfs/init"
+          python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-devtmpfs/init" --list "$out/policy-pid1-devtmpfs/initramfs.list" --report "$out/policy-pid1-devtmpfs/initramfs-evidence.json"
           mkdir "$out/pid1"
           PYTHONPATH=build python3 build/r800_wear51_system_boot.py --header "$out/pid1/launch.h"
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -I"$out/pid1" src/initramfs/wear51-system-pid1.c -o "$out/pid1/init"
@@ -439,6 +442,8 @@ jobs:
               (evidence/"selinux-compile.json").write_text(json.dumps(compiled,indent=2,sort_keys=True)+"\n")
               print("WEAR51_SELINUX_COMPILE",json.dumps(compiled,sort_keys=True))
               booted=boot_policy(policy,cil_root,root/"system-guest")
+              booted["devtmpfs_console_comparison"]=boot_policy(
+                  policy,cil_root,root/"system-guest",console_mode="devtmpfs")
               booted["stage_errors"]=policy_stage_errors
               (evidence/"selinux-boot.json").write_text(json.dumps(booted,indent=2,sort_keys=True)+"\n")
               print("WEAR51_SELINUX_BOOT",json.dumps(booted,sort_keys=True))

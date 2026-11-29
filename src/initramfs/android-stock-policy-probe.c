@@ -10,6 +10,7 @@
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/vfs.h>
+#include <sys/sysmacros.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -61,6 +62,32 @@ static int report_domain(void)
     return 0;
 }
 
+#ifdef GALWEAR_WEAR51_DEVTMPFS_CONSOLE
+/* Test the actual devtmpfs console, not the inherited rootfs inode.
+ * No relabel, policy change, or alternate permissive logging path. */
+static int reopen_console(void)
+{
+    struct stat old, current;
+    struct statfs fs;
+    if (fstat(STDOUT_FILENO, &old) ||
+        mount("devtmpfs", "/dev", "devtmpfs", MS_NOSUID | MS_NOEXEC, NULL))
+        return 1;
+    int fd = open("/dev/console", O_WRONLY | O_NOFOLLOW | O_NOCTTY | O_CLOEXEC);
+    if (fd < 0) return 1;
+    if (fstat(fd, &current) || fstatfs(fd, &fs) ||
+        !S_ISCHR(current.st_mode) || major(current.st_rdev) != 5 ||
+        minor(current.st_rdev) != 1 || current.st_dev == old.st_dev ||
+        ((unsigned long)fs.f_type != 0x01021994UL &&
+         (unsigned long)fs.f_type != 0x858458f6UL) ||
+        dup2(fd, STDOUT_FILENO) < 0 || dup2(fd, STDERR_FILENO) < 0) {
+        close(fd);
+        return 1;
+    }
+    if (close(fd)) return 1;
+    return puts("r800-wear51-console: devtmpfs=ready") < 0;
+}
+#endif
+
 int main(void)
 {
     if (getpid() != 1 || setvbuf(stdout, NULL, _IONBF, 0)) return 1;
@@ -72,6 +99,9 @@ int main(void)
         statfs("/sys/fs/selinux", &fs) || (unsigned long)fs.f_type != 0xf97cff8cUL ||
         !enforcing())
         return 2;
+#ifdef GALWEAR_WEAR51_DEVTMPFS_CONSOLE
+    if (reopen_console()) return 8;
+#endif
     void *blob = NULL;
     size_t size = 0;
     if (read_policy(&blob, &size)) return 3;

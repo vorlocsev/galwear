@@ -92,7 +92,22 @@ def inspect_kernel_policy_audit(log):
         not any(line.startswith(HEARTBEAT_PREFIX) for line in after))
     return result
 
-def experiment(inventory,root,inputs):
+CONSOLE_MARKER=b"r800-wear51-console: devtmpfs=ready"
+
+def inspect_devtmpfs_console(log):
+    """Require the exact pre-load marker from the separate diagnostic binary."""
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    startup=EXPECTED.rstrip(b"\n")
+    markers=[i for i,line in enumerate(lines) if line.startswith(b"r800-wear51-console:")]
+    if (lines.count(startup)!=1 or len(markers)!=1
+            or lines[markers[0]]!=CONSOLE_MARKER or lines.index(startup)>=markers[0]):
+        raise ValueError("Missing or invalid devtmpfs console marker")
+    if any(line.startswith((b"r800-stock-policy:",HEARTBEAT_PREFIX,b"audit: type=1403 "))
+           for line in lines[lines.index(startup)+1:markers[0]]):
+        raise ValueError("Devtmpfs console marker after policy activity")
+    return {"devtmpfs_console_reopened_reported":True}
+
+def experiment(inventory,root,inputs,*,console_mode="rootfs"):
     result={"status":"REVIEW_REQUIRED","source_sha":inventory["source_sha"],
             "factory_sha256":inventory["factory_sha256"],"policy_loaded":False,
             "enforcing_verified":False,"android_init_started":False,
@@ -101,13 +116,17 @@ def experiment(inventory,root,inputs):
             "postload_console_blocked":False,
             "service_manager_started":False,"device_contacted":False,
             "exynos9110_emulated":False,"safe_to_flash":False}
+    result["console_mode"]=console_mode
+    result["devtmpfs_console_reopened_reported"]=False
     try:
+        if console_mode not in ("rootfs","devtmpfs"):
+            raise ValueError("Unknown console mode")
         raw=verified_blob(inventory,root)
         kernel=inputs/"policy-kernel/arch/arm64/boot/Image"
         pin=verify_baseline(inputs/"policy-baseline.json",kernel)
         cfg=verify_config(inputs/"policy-kernel/virt-config-evidence.json",pin)
-        archive,init_sha=archive_for(inputs/"policy-pid1/init",
-                                    inputs/"policy-pid1/initramfs-evidence.json",raw)
+        pid1=inputs/("policy-pid1-devtmpfs" if console_mode=="devtmpfs" else "policy-pid1")
+        archive,init_sha=archive_for(pid1/"init",pid1/"initramfs-evidence.json",raw)
         with tempfile.TemporaryDirectory(prefix="wear51-policy-boot-",dir=root) as tmp:
             work=Path(tmp)
             image=work/"Image"
@@ -137,9 +156,18 @@ def experiment(inventory,root,inputs):
                 # A stalled output channel is not a successful live boot gate.
                 # Preserve narrower kernel evidence only for this known failure.
                 if str(observation_error)=="Live heartbeat stalled" and log.is_file() and log.stat().st_size<=MAX_LOG:
-                    result.update(inspect_kernel_policy_audit(log.read_bytes()))
+                    data=log.read_bytes()
+                    result.update(inspect_kernel_policy_audit(data))
+                    if console_mode=="devtmpfs":
+                        try:
+                            result.update(inspect_devtmpfs_console(data))
+                        except ValueError:
+                            pass
                 raise observation_error
-            result.update(inspect_kernel_policy_audit(log.read_bytes()))
+            data=log.read_bytes()
+            if console_mode=="devtmpfs":
+                result.update(inspect_devtmpfs_console(data))
+            result.update(inspect_kernel_policy_audit(data))
             result.update(observed,**markers,status="VIRT_WEAR51_ORIGINAL_POLICY_LOAD_ONLY",
                           policy_loaded=True,enforcing_verified=True)
     except (OSError,ValueError,TypeError,KeyError,IndexError,RuntimeError,subprocess.SubprocessError) as exc:
