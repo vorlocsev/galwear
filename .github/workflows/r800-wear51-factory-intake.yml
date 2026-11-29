@@ -14,6 +14,8 @@ on:
       - build/r800_android_linker_audit.py
       - build/r800_wear51_apex_runtime.py
       - build/r800_wear51_service_manager.py
+      - build/r800_wear51_selinux_intake.py
+      - tests/test_r800_wear51_selinux_intake.py
       - build/r800_wear51_sm_system.py
       - src/initramfs/wear51-sm-pid1.c
       - src/initramfs/binder-userspace-uapi.h
@@ -91,6 +93,8 @@ jobs:
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_art_boot_probe.py' -v
       - name: Verify original synthetic Java DEX fixture and VM controls
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_java_fixture.py' -v
+      - name: Verify original split SELinux inventory contract
+        run: python3 -m unittest discover -s tests -p 'test_r800_wear51_selinux_intake.py' -v
       - name: Verify original ServiceManager static intake contract
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_service_manager.py' -v
       - name: Verify ServiceManager full-system diagnostic contract
@@ -185,9 +189,12 @@ jobs:
                   "factory_sha256":FACTORY_SHA256,"partitions":{},
                   "status":"WEAR51_SELECTED_PARTITION_OBSERVATIONS_ONLY",
                   "hardware_tested":False,"safe_to_flash":False}
+          from r800_wear51_selinux_intake import inspect_partition as inspect_policy, summarize as summarize_policy
+          policy_parts={}
           def inspect_one(name,path,pin):
               identity=inspect_partition(path,pin,name,source)
               report["partitions"][name]=identity
+              policy_parts[name]=inspect_policy(path,pin,name,root,identity["filesystem"]["kind"])
               if name in ("system","system_a","system_b") and identity["filesystem"]["kind"]=="EXT4":
                   runtime=audit(path,pin,source)
                   (evidence/"runtime-layout.json").write_text(json.dumps(runtime,indent=2,sort_keys=True)+"\n")
@@ -384,6 +391,9 @@ jobs:
                   raw.unlink()
           checkout_sha(source)
           (evidence/"partitions.json").write_text(json.dumps(report,indent=2,sort_keys=True)+"\n")
+          policy=summarize_policy(policy_parts,source,FACTORY_SHA256)
+          (evidence/"selinux-intake.json").write_text(json.dumps(policy,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_SELINUX_INTAKE",json.dumps(policy,sort_keys=True))
           print("WEAR51_PARTITIONS",json.dumps({n:{"filesystem":v["filesystem"],"image_sha256":v["image_sha256"],"properties":v["properties"]["unique_values"]} for n,v in report["partitions"].items()},sort_keys=True))
           PY
       - name: Compile exact-head ARM32 HALs for Android 15 runtime probe
@@ -711,6 +721,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/service-manager-intake.json
             ${{ runner.temp }}/wear51-evidence/service-manager-linker.json
             ${{ runner.temp }}/wear51-evidence/service-manager-system.json
+            ${{ runner.temp }}/wear51-evidence/selinux-intake.json
             ${{ runner.temp }}/wear51-evidence/zygote-linker.json
             ${{ runner.temp }}/wear51-evidence/full-system-payload.json
             ${{ runner.temp }}/wear51-evidence/full-system-runtime.json
