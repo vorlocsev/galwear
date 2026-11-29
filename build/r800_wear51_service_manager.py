@@ -65,7 +65,8 @@ def bootstrap_inventory(source,original):
     """Read the actual early-init interpreter separately from Runtime APEX."""
     from r800_wear51_sm_system import elf_interpreter
     path=elf_interpreter(original)
-    row={"pt_interp":path,"status":"REVIEW_REQUIRED","bootstrap_linker_executed":False}
+    row={"pt_interp":path,"status":"REVIEW_REQUIRED","bootstrap_linker_executed":False,
+         "complete_original_bootstrap_set":False,"library_members":{}}
     if path!="/system/bin/bootstrap/linker":
         row["reason"]="Unexpected original interpreter path"
         return row
@@ -87,7 +88,6 @@ def bootstrap_inventory(source,original):
         libs=list_directory(tool,image,"/system/lib/bootstrap")
         row["bootstrap_lib_directory"]={"status":libs["status"],"entries":sorted(libs["entries"]),
                                         "types":{n:v.get("type") for n,v in libs["entries"].items()}}
-        row["library_members"]={}
         for member in BOOTSTRAP_LIBS:
             name=member.rsplit("/",1)[-1]
             entry=libs["entries"].get(name,{})
@@ -102,10 +102,11 @@ def bootstrap_inventory(source,original):
                 continue
             elf=classify(member,data)
             record["elf"]=elf
-            if elf["abi"]=="arm" and elf["elf_type"]=="ET_DYN" and elf["soname"]==name:
+            if elf.get("abi")=="arm" and elf.get("elf_type")=="ET_DYN" and elf.get("soname")==name:
                 record["status"]="ORIGINAL_BOOTSTRAP_LIBRARY_STATIC_ONLY"
         row["complete_original_bootstrap_set"]=(
             row["status"]=="ORIGINAL_BOOTSTRAP_LINKER_STATIC_ONLY" and
+            libs["status"]=="DIRECTORY_OBSERVED" and
             set(row["library_members"])==set(BOOTSTRAP_LIBS) and
             all(r["status"]=="ORIGINAL_BOOTSTRAP_LIBRARY_STATIC_ONLY" for r in row["library_members"].values()))
     except ERRORS as exc:

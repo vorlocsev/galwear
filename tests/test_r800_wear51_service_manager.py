@@ -73,12 +73,39 @@ class ServiceManagerIntake(unittest.TestCase):
         from unittest.mock import patch
         with patch("r800_wear51_sm_system.elf_interpreter",return_value="/system/bin/bootstrap/linker"), patch.object(m,"list_directory",side_effect=[
                 {"status":"DIRECTORY_OBSERVED","entries":{"linker":{"type":"regular"}}},
-                {"status":"DIRECTORY_OBSERVED","entries":{"libc.so":{"type":"regular"}}}]), patch.object(m,"ext4_member",return_value=b"original"),patch.object(m,"classify",return_value={"abi":"arm","elf_type":"ET_DYN","sha256":"a"*64}):
+                {"status":"DIRECTORY_OBSERVED","entries":{"libc.so":{"type":"regular"}}}]), patch.object(m,"ext4_member",return_value=b"original"),patch.object(m,"classify",side_effect=lambda path,raw:{"abi":"arm","elf_type":"ET_DYN","sha256":"a"*64,"soname":path.rsplit("/",1)[-1] if path.endswith(".so") else "ld-android.so"}):
             row=m.bootstrap_inventory(("tool","img","scratch"),b"service")
         self.assertEqual(row["status"],"ORIGINAL_BOOTSTRAP_LINKER_STATIC_ONLY")
         self.assertFalse(row["bootstrap_linker_executed"])
         self.assertEqual(row["bootstrap_lib_directory"]["entries"],["libc.so"])
         self.assertFalse(row["complete_original_bootstrap_set"])
+        self.assertEqual(row["library_members"]["/system/lib/bootstrap/libc.so"]["status"],"ORIGINAL_BOOTSTRAP_LIBRARY_STATIC_ONLY")
+        self.assertEqual(row["library_members"]["/system/lib/bootstrap/libm.so"]["status"],"REVIEW_REQUIRED")
+
+    def test_complete_bootstrap_requires_all_four_correct_sonames(self):
+        names=[path.rsplit("/",1)[-1] for path in m.BOOTSTRAP_LIBS]
+        def listing(tool,image,path):
+            return {"status":"DIRECTORY_OBSERVED","entries":{
+                name:{"type":"regular"} for name in (["linker"] if path.endswith("/bin/bootstrap") else names)}}
+        def classify(path,raw):
+            return {"abi":"arm","elf_type":"ET_DYN","bytes":len(raw),
+                    "sha256":"a"*64,"soname":path.rsplit("/",1)[-1] if path.endswith(".so") else "ld-android.so"}
+        with patch("r800_wear51_sm_system.elf_interpreter",return_value=m.BOOTSTRAP_LINKER), patch.object(m,"list_directory",side_effect=listing),patch.object(m,"ext4_member",return_value=b"original"),patch.object(m,"classify",side_effect=classify):
+            row=m.bootstrap_inventory(("tool","img","scratch"),b"service")
+            self.assertTrue(row["complete_original_bootstrap_set"])
+            self.assertEqual(set(row["library_members"]),set(m.BOOTSTRAP_LIBS))
+        def wrong(path,raw):
+            info=classify(path,raw)
+            if path.endswith("/libm.so"):
+                info["soname"]="wrong.so"
+            return info
+        with patch("r800_wear51_sm_system.elf_interpreter",return_value=m.BOOTSTRAP_LINKER), patch.object(m,"list_directory",side_effect=listing),patch.object(m,"ext4_member",return_value=b"original"),patch.object(m,"classify",side_effect=wrong):
+            row=m.bootstrap_inventory(("tool","img","scratch"),b"service")
+            self.assertFalse(row["complete_original_bootstrap_set"])
+        with patch("r800_wear51_sm_system.elf_interpreter",return_value=m.BOOTSTRAP_LINKER),patch.object(m,"list_directory",side_effect=ValueError("test read error")):
+            row=m.bootstrap_inventory(("tool","img","scratch"),b"service")
+            self.assertFalse(row["complete_original_bootstrap_set"])
+            self.assertEqual(row["status"],"REVIEW_REQUIRED")
 
 if __name__=="__main__":
     unittest.main()
