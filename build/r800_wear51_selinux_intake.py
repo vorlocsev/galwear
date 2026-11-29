@@ -117,6 +117,62 @@ def inspect_partition(image,pin,name,scratch,filesystem):
         result["reason"]=str(exc)
     return result
 
+def original_member(parts,part,relative):
+    """Select one original regular inode, not a same-name or same-hash guess."""
+    records=[v for k,v in parts.items() if re.sub(r"_[ab]$","",k)==part]
+    if len(records)!=1 or records[0].get("status")!="ORIGINAL_PARTITION_POLICY_METADATA_ONLY":
+        raise ValueError("Missing or ambiguous partition: "+part)
+    record=records[0]
+    found=[]
+    for base,row in record["roots"].items():
+        if base not in ("/etc/selinux","/"+part+"/etc/selinux"):
+            continue
+        path=base+"/"+relative
+        m=row["members"].get(path)
+        if m is None:
+            continue
+        entry=m.get("entry",{})
+        if (m.get("status")!="ORIGINAL_METADATA_ONLY" or entry.get("type")!="regular"
+                or type(entry.get("inode")) is not int or entry["inode"]<=0
+                or not re.fullmatch(r"[a-f0-9]{64}",m.get("sha256",""))):
+            raise ValueError("Unverified original member: "+path)
+        found.append((path,m))
+    if not found or len({(m["entry"]["inode"],m["sha256"]) for _,m in found})!=1:
+        raise ValueError("Missing or ambiguous original member: "+part+"/"+relative)
+    return found[0]
+
+
+def bind_precompiled(parts):
+    """Compare donor-declared IDs only; not a signature or kernel load."""
+    result={"status":"REVIEW_REQUIRED","partition_ids":{},
+            "partition_ids_matched":False,"policy_loaded":False,
+            "kernel_compatibility_verified":False,"safe_to_flash":False}
+    try:
+        # Android selects ODM ahead of vendor. This experiment handles the
+        # observed vendor-only layout and refuses any unexamined ODM choice.
+        if any(re.sub(r"_[ab]$","",k)=="odm" for k in parts):
+            raise ValueError("ODM policy selection requires independent review")
+        path,policy=original_member(parts,"vendor","precompiled_sepolicy")
+        if policy.get("binary_policy_version")!=30:
+            raise ValueError("Unexpected original policy version")
+        result["original_policy"]={"path":path,"sha256":policy["sha256"],
+                                   "policy_version":policy["binary_policy_version"]}
+        for part,stem in (("system","plat"),("system_ext","system_ext"),("product","product")):
+            name=stem+"_sepolicy_and_mapping.sha256"
+            ap,a=original_member(parts,part,name)
+            bp,b=original_member(parts,"vendor","precompiled_sepolicy."+name)
+            av,bv=a.get("declared_sha256"),b.get("declared_sha256")
+            matched=(isinstance(av,str) and bool(re.fullmatch(r"[a-f0-9]{64}",av)) and av==bv)
+            result["partition_ids"][part]={"partition_path":ap,"vendor_path":bp,
+                                           "partition_id":av,"vendor_id":bv,"matched":matched}
+        if all(x["matched"] for x in result["partition_ids"].values()):
+            result.update(status="ORIGINAL_PRECOMPILED_PARTITION_IDS_MATCH_ONLY",
+                          partition_ids_matched=True)
+    except (ValueError,KeyError,TypeError) as exc:
+        result["reason"]=str(exc)
+    return result
+
+
 def summarize(parts,source,factory):
     versions=set()
     mappings={}
@@ -158,5 +214,6 @@ def summarize(parts,source,factory):
             "factory_sha256":factory,"partitions":parts,"vendor_policy_versions":sorted(versions),
             "matching_platform_mapping":match,"platform_mapping_candidates":candidates,
             "incomplete_policy_partitions":incomplete,"precompiled_policy_candidates":binaries,
+            "precompiled_binding":bind_precompiled(parts),
             "mapping_selected_for_boot":False,"policy_compiled":False,"policy_loaded":False,
             "enforcing_verified":False,"service_manager_started":False,"safe_to_flash":False}

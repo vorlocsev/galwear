@@ -78,6 +78,30 @@ class PolicyIntake(unittest.TestCase):
             with self.assertRaises(ValueError):
                 p.verify_empty("tool","img","/etc/selinux/29.0.cil",{"inode":12})
 
+    def test_original_precompiled_partition_ids(self):
+        def row(inode,**extra):
+            return {"status":"ORIGINAL_METADATA_ONLY","sha256":"a"*64,
+                    "entry":{"type":"regular","inode":inode},**extra}
+        def part(members):
+            return {"status":"ORIGINAL_PARTITION_POLICY_METADATA_ONLY",
+                    "roots":{"/etc/selinux":{"members":{
+                        "/etc/selinux/"+k:v for k,v in members.items()}}}}
+        vendor={"precompiled_sepolicy":row(1,binary_policy_version=30)}
+        parts={}
+        for i,(name,stem) in enumerate((("system","plat"),("system_ext","system_ext"),("product","product")),2):
+            suffix=stem+"_sepolicy_and_mapping.sha256"
+            parts[name]=part({suffix:row(i,declared_sha256="b"*64)})
+            vendor["precompiled_sepolicy."+suffix]=row(i,declared_sha256="b"*64)
+        parts["vendor"]=part(vendor)
+        result=p.bind_precompiled(parts)
+        self.assertTrue(result["partition_ids_matched"])
+        self.assertFalse(result["policy_loaded"])
+        self.assertFalse(result["safe_to_flash"])
+        parts["vendor"]["roots"]["/etc/selinux"]["members"]["/etc/selinux/precompiled_sepolicy.product_sepolicy_and_mapping.sha256"]["declared_sha256"]="c"*64
+        self.assertFalse(p.bind_precompiled(parts)["partition_ids_matched"])
+        parts["odm"]=part({})
+        self.assertEqual(p.bind_precompiled(parts)["status"],"REVIEW_REQUIRED")
+
     def test_does_not_follow_symlink_or_guess_version(self):
         with patch.object(p,"list_directory",side_effect=[
             {"status":"DIRECTORY_OBSERVED","entries":{"plat_sepolicy_vers.txt":{"type":"symlink"}}},

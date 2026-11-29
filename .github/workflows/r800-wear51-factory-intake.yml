@@ -411,6 +411,13 @@ jobs:
           try:
               compiled=compile_selected(policy,cil_rows,cil_root,shutil.which("secilc"))
               compiled["stage_errors"]=cil_errors
+              binding=policy["precompiled_binding"]
+              compiled["precompiled_binding"]=binding
+              compiled["matches_original_binary_sha256"]=(
+                  compiled.get("policy_compiled") is True
+                  and binding["partition_ids_matched"] is True
+                  and compiled.get("policy_sha256")==binding["original_policy"]["sha256"])
+              compiled["binary_equivalence_verified"]=False
               (evidence/"selinux-compile.json").write_text(json.dumps(compiled,indent=2,sort_keys=True)+"\n")
               print("WEAR51_SELINUX_COMPILE",json.dumps(compiled,sort_keys=True))
           finally:
