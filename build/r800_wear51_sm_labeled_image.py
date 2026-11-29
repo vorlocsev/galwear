@@ -25,6 +25,13 @@ CONTEXT_PATTERN=re.compile(rb"u:object_r:[A-Za-z0-9_]+:s0")
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
+def stream_sha256(stream):
+    """Bounded-memory SHA-256, compatible with the Python 3.10 CI runner."""
+    digest=hashlib.sha256()
+    for block in iter(lambda:stream.read(1024*1024),b""):
+        digest.update(block)
+    return digest.hexdigest()
+
 def validate_path(path):
     if (not isinstance(path,str) or len(path)>512 or not PATH_PATTERN.fullmatch(path)
             or any(x in (".","..") for x in path.split("/"))
@@ -137,7 +144,7 @@ def original_apex_labels(paths,members,sources):
             raise ValueError("Expected private original APEX image")
         if provider not in pins:
             with image.open("rb") as stream:
-                pins[provider]=hashlib.file_digest(stream,"sha256").hexdigest()
+                pins[provider]=stream_sha256(stream)
         context,raw=read_original_xattr(tool,image,relative,mode,scratch)
         if path in members:
             data=ext4_member(tool,image,relative,MAX_MEMBER,scratch)
@@ -149,7 +156,7 @@ def original_apex_labels(paths,members,sources):
                         "source_xattr_sha256":sha(raw),"source_image_sha256":pins[provider]}
     for provider,pin in pins.items():
         with Path(sources[provider][1]).open("rb") as stream:
-            if hashlib.file_digest(stream,"sha256").hexdigest()!=pin:
+            if stream_sha256(stream)!=pin:
                 raise ValueError("Original APEX source changed")
     return labels,raw_labels,evidence
 
@@ -243,7 +250,7 @@ def prepare(members,payload,contexts,context_pin,scratch,*,sources=None):
             if sha(context_file.read_bytes())!=context_pin:
                 raise ValueError("Platform file contexts changed")
             with image.open("rb") as stream:
-                image_hash=hashlib.file_digest(stream,"sha256").hexdigest()
+                image_hash=stream_sha256(stream)
             result.update(status="PRIVATE_SM_ORIGINAL_APEX_PLATFORM_LABELED_EXT4_READBACK_ONLY",
                           original_apex_xattrs_readback_verified=bool(apex_evidence),
                           apex_specific_contexts_verified=False,

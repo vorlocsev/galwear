@@ -8,6 +8,14 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"build"))
 import r800_wear51_sm_labeled_image as m
 
 class LabeledImageTests(unittest.TestCase):
+    def test_stream_hash_python310_compatibility(self):
+        import io
+        from unittest.mock import patch
+        data=b"original APEX payload"*120000
+        with patch.object(m.hashlib,"file_digest",side_effect=AssertionError("Python 3.11 only"),create=True):
+            for raw in (b"",b"small",data):
+                self.assertEqual(m.stream_sha256(io.BytesIO(raw)),m.sha(raw))
+
     def test_platform_lookup_precedence(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/"file_contexts"
