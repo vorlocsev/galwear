@@ -191,7 +191,7 @@ def inspect_ext4_features(output):
         raise ValueError("EXT4 features outside kernel 4.19 subset: "+str(sorted(features)))
     return sorted(features)
 
-def prepare(members,payload,contexts,context_pin,scratch,*,sources=None):
+def prepare(members,payload,contexts,context_pin,scratch,*,sources=None,guest_inputs=None):
     result={"status":"REVIEW_REQUIRED","host_mounted":False,
             "guest_mounted":False,"service_manager_started":False,
             "full_split_context_resolution_verified":False,
@@ -296,6 +296,9 @@ def prepare(members,payload,contexts,context_pin,scratch,*,sources=None):
                           payload_readback_verified=True,ownership_readback_verified=True,
                           image_retained=False,linker_alias_included=False,
                           synthetic_linker_config_included="/linkerconfig/ld.config.txt" in members)
+            if guest_inputs is not None:
+                from r800_wear51_sm_disk_transport import experiment
+                result["guest_transport"]=experiment(image,result,guest_inputs,root)
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
         if isinstance(exc,subprocess.CalledProcessError):

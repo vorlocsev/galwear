@@ -25,6 +25,9 @@ on:
       - tests/test_r800_wear51_selinux_intake.py
       - build/r800_wear51_sm_system.py
       - build/r800_wear51_sm_labeled_image.py
+      - build/r800_wear51_sm_disk_transport.py
+      - tests/test_r800_wear51_sm_disk_transport.py
+      - src/initramfs/virt-readonly-disks.c
       - tests/test_r800_wear51_sm_labeled_image.py
       - src/initramfs/wear51-sm-pid1.c
       - src/initramfs/binder-userspace-uapi.h
@@ -116,6 +119,8 @@ jobs:
         env:
           GALWEAR_REQUIRE_EXT4_TEST: '1'
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_sm_labeled_image.py' -v
+      - name: Verify original ServiceManager disk transport contract
+        run: python3 -m unittest discover -s tests -p 'test_r800_wear51_sm_disk_transport.py' -v
       - name: Verify full-system launch contract
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_system_boot.py' -v
       - name: Prepare isolated COMPAT guest kernel and diagnostic PID1
@@ -137,14 +142,21 @@ jobs:
               git config --global --add safe.directory /scratch/policy-source
               git -C /scratch/source worktree add --detach /scratch/compat-policy-source HEAD
               git config --global --add safe.directory /scratch/compat-policy-source
+              git -C /scratch/source worktree add --detach /scratch/compat-policy-block-source HEAD
+              git config --global --add safe.directory /scratch/compat-policy-block-source
               sh /repo/build/r800_qemu_virt_compile.sh /scratch/source /repo /scratch/kernel /scratch/baseline-init/initramfs.list compat
               sh /repo/build/r800_qemu_virt_compile.sh /scratch/policy-source /repo /scratch/policy-kernel /scratch/baseline-init/initramfs.list property
               sh /repo/build/r800_qemu_virt_compile.sh /scratch/compat-policy-source /repo /scratch/compat-policy-kernel /scratch/baseline-init/initramfs.list compat-policy
+              sh /repo/build/r800_qemu_virt_compile.sh /scratch/compat-policy-block-source /repo /scratch/compat-policy-block-kernel /scratch/baseline-init/initramfs.list compat-policy-block
             '
           sudo apt-get install -y --no-install-recommends qemu-system-arm gcc-aarch64-linux-gnu libc6-dev-arm64-cross
           python3 build/r800_qemu_system_init.py --init "$out/baseline-init/init" --compile-evidence "$out/baseline-init/initramfs-evidence.json" --generic-kernel "$out/kernel/arch/arm64/boot/Image" --embedded-archive "$out/kernel/usr/initramfs_data.cpio" --out-dir "$out/baseline" --report "$out/baseline.json"
           python3 build/r800_qemu_system_init.py --init "$out/baseline-init/init" --compile-evidence "$out/baseline-init/initramfs-evidence.json" --generic-kernel "$out/policy-kernel/arch/arm64/boot/Image" --embedded-archive "$out/policy-kernel/usr/initramfs_data.cpio" --out-dir "$out/policy-baseline" --report "$out/policy-baseline.json"
           python3 build/r800_qemu_system_init.py --init "$out/baseline-init/init" --compile-evidence "$out/baseline-init/initramfs-evidence.json" --generic-kernel "$out/compat-policy-kernel/arch/arm64/boot/Image" --embedded-archive "$out/compat-policy-kernel/usr/initramfs_data.cpio" --out-dir "$out/compat-policy-baseline" --report "$out/compat-policy-baseline.json"
+          python3 build/r800_qemu_system_init.py --init "$out/baseline-init/init" --compile-evidence "$out/baseline-init/initramfs-evidence.json" --generic-kernel "$out/compat-policy-block-kernel/arch/arm64/boot/Image" --embedded-archive "$out/compat-policy-block-kernel/usr/initramfs_data.cpio" --out-dir "$out/compat-policy-block-baseline" --report "$out/compat-policy-block-baseline.json"
+          mkdir "$out/sm-disk-pid1"
+          aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_PAYLOAD_TRANSPORT src/initramfs/virt-readonly-disks.c -o "$out/sm-disk-pid1/init"
+          python3 build/r800_initramfs_spec.py --init "$out/sm-disk-pid1/init" --list "$out/sm-disk-pid1/initramfs.list" --report "$out/sm-disk-pid1/initramfs-evidence.json"
           mkdir "$out/policy-pid1"
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none src/initramfs/android-stock-policy-probe.c -o "$out/policy-pid1/init"
           python3 build/r800_initramfs_spec.py --init "$out/policy-pid1/init" --list "$out/policy-pid1/initramfs.list" --report "$out/policy-pid1/initramfs-evidence.json"

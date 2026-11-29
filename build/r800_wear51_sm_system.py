@@ -218,7 +218,7 @@ def experiment(guest,scratch,link,closure,inputs,system,*,sources=None):
                     len(platform_raw)!=platform["bytes"] or sha(platform_raw)!=platform["sha256"]):
                 raise ValueError("Original platform file contexts unavailable")
             result["labeled_ext4_intake"]=prepare_labeled_image(
-                members,payload,platform_raw,platform["sha256"],scratch,sources=sources)
+                members,payload,platform_raw,platform["sha256"],scratch,sources=sources,guest_inputs=inputs)
         except (OSError,ValueError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
             result["labeled_ext4_intake"]={"status":"REVIEW_REQUIRED","reason":str(exc),
                                            "safe_to_flash":False}

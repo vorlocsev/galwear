@@ -24,7 +24,14 @@
 #error "Transition requires label probe"
 #endif
 
+#ifdef GALWEAR_WEAR51_PAYLOAD_TRANSPORT
+#if defined(GALWEAR_LABEL_PROBE) || defined(GALWEAR_TRANSITION_PROBE) || defined(GALWEAR_SERVICE_PROBE)
+#error "Wear51 transport must never execute Android or load policy"
+#endif
+static const char *const names[] = {"sm_payload"};
+#else
 static const char *const names[] = {"system", "system_ext", "product", "vendor", "odm", "runtime"};
+#endif
 
 static int fail(const char *stage, int code)
 {
@@ -197,6 +204,22 @@ static int policy_and_labels(void)
 }
 #endif
 
+#ifdef GALWEAR_WEAR51_PAYLOAD_TRANSPORT
+static int check_arm32(const char *path)
+{
+    unsigned char h[20];
+    struct stat st;
+    int fd=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if (fd<0) return 1;
+    ssize_t n=read(fd,h,sizeof(h));
+    int bad=fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_size<52;
+    if (close(fd) || bad || n!=(ssize_t)sizeof(h) ||
+        memcmp(h,"\x7f""ELF\x01\x01\x01",7) || h[18]!=40 || h[19]!=0)
+        return 1;
+    return 0;
+}
+#endif
+
 int main(void)
 {
     if (getpid() != 1 || setvbuf(stdout, NULL, _IONBF, 0)) return 1;
@@ -235,6 +258,9 @@ int main(void)
         ++count;
     }
     if (ferror(list) || fclose(list) || !count) return fail("disk-manifest-end", 5);
+#ifdef GALWEAR_WEAR51_PAYLOAD_TRANSPORT
+    if (count!=1) return fail("wear51-disk-count",10);
+#endif
     /* No unlisted device is mounted; images stay mounted read-only. */
     printf("r800-virt-disk: PASS count=%u policy=not-loaded android=not-started\n", count);
 #ifdef GALWEAR_SERVICE_PROBE
@@ -266,6 +292,14 @@ int main(void)
     puts("r800-ext4-transition: exec=/system/bin/init diagnostic-only");
     execve(path, args, env);
     return fail("diagnostic-exec", 7);
+#endif
+#ifdef GALWEAR_WEAR51_PAYLOAD_TRANSPORT
+    if (check_arm32("/mnt/sm_payload/system/bin/servicemanager") ||
+        check_arm32("/mnt/sm_payload/system/bin/bootstrap/linker") ||
+        check_arm32("/mnt/sm_payload/apex/com.android.runtime/lib/bionic/libc.so"))
+        return fail("wear51-arm32-header",11);
+    puts("r800-sm-disk: arm32=PASS servicemanager bootstrap-linker bionic-libc");
+    puts("r800-sm-disk: PASS transport-only noexec policy=not-loaded");
 #endif
     const struct timespec delay = {5, 0};
     unsigned sequence = 0;
