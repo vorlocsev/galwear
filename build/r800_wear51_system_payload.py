@@ -5,6 +5,7 @@ Only exact files from the verified app_process32 sandbox are transferred.
 No PID1, device nodes, host mounts, boot, release or firmware image.
 """
 import hashlib
+import os
 from pathlib import Path
 import re
 import stat
@@ -156,10 +157,15 @@ def prepare(guest,scratch,result):
     archive=scratch/"wear51-full-system-payload.cpio"
     write_newc(archive,rows)
     digest=verify_newc(archive,rows)
-    return {"status":"PRIVATE_FULL_SYSTEM_PAYLOAD_ONLY","members":members,
+    report={"status":"PRIVATE_FULL_SYSTEM_PAYLOAD_ONLY","members":members,
             "archive_sha256":digest,"archive_bytes":archive.stat().st_size,
             "member_count":len(members),"archive_entry_count":len(rows)-1,
             "linker_alias":ALIAS_TARGET,"arguments":result["connectivity_arguments"],
             "property_fixture_guest_path":PROPERTIES,"property_fixture_mount_required":True,
             "synthetic_linker_config":True,"pid1_included":False,"device_nodes_included":False,
             "full_system_executed":False,"android_boot_tested":False,"safe_to_flash":False}
+    if os.environ.get("GALWEAR_WEAR51_SYSTEM_INPUT"):
+        from r800_wear51_system_boot import experiment
+        report["system_experiment"]=experiment(archive,report,scratch,
+            Path(os.environ["GALWEAR_WEAR51_SYSTEM_INPUT"]))
+    return report

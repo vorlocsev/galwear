@@ -18,6 +18,9 @@ on:
       - build/r800_wear51_art_dependencies.py
       - build/r800_wear51_art_probe.py
       - build/r800_wear51_system_payload.py
+      - build/r800_wear51_system_boot.py
+      - src/initramfs/wear51-system-pid1.c
+      - tests/test_r800_wear51_system_boot.py
       - tests/test_r800_wear51_system_payload.py
       - build/r800_wear51_vm_probe.py
       - build/r800_wear51_java_fixture.py
@@ -44,7 +47,7 @@ jobs:
   factory-intake:
     if: github.repository == 'vorlocsev/galwear' && github.ref_name == 'development/r800-integration-20261127'
     runs-on: ubuntu-22.04
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
         with:
@@ -82,6 +85,31 @@ jobs:
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_art_boot_probe.py' -v
       - name: Verify original synthetic Java DEX fixture and VM controls
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_java_fixture.py' -v
+      - name: Verify full-system launch contract
+        run: python3 -m unittest discover -s tests -p 'test_r800_wear51_system_boot.py' -v
+      - name: Prepare isolated COMPAT guest kernel and diagnostic PID1
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/wear51-intake/system-guest"
+          mkdir -p "$out"
+          sh build/r800_aosp_source_probe.sh "$GITHUB_WORKSPACE" "$out/source" "$out/source-evidence.json"
+          git -C "$out/source" sparse-checkout disable
+          docker run --rm --pull=always \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            -v "$out:/scratch" \
+            alpine:3.21 sh -eu -c '
+              apk add --no-cache clang19=19.1.4-r0 lld=19.1.4-r0 llvm19=19.1.4-r1 git make bash bc bison flex perl python3 openssl-dev elfutils-dev build-base linux-headers coreutils findutils
+              git config --global --add safe.directory /scratch/source
+              sh /repo/build/r800_initramfs_compile_smoke.sh /repo /scratch/baseline-init
+              sh /repo/build/r800_qemu_virt_compile.sh /scratch/source /repo /scratch/kernel /scratch/baseline-init/initramfs.list compat
+            '
+          sudo apt-get install -y --no-install-recommends qemu-system-arm gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          python3 build/r800_qemu_system_init.py --init "$out/baseline-init/init" --compile-evidence "$out/baseline-init/initramfs-evidence.json" --generic-kernel "$out/kernel/arch/arm64/boot/Image" --embedded-archive "$out/kernel/usr/initramfs_data.cpio" --out-dir "$out/baseline" --report "$out/baseline.json"
+          mkdir "$out/pid1"
+          PYTHONPATH=build python3 build/r800_wear51_system_boot.py --header "$out/pid1/launch.h"
+          aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -I"$out/pid1" src/initramfs/wear51-system-pid1.c -o "$out/pid1/init"
+          python3 build/r800_initramfs_spec.py --init "$out/pid1/init" --list "$out/pid1/initramfs.list" --report "$out/pid1/initramfs-evidence.json"
       - name: Obtain exact October 2025 factory image
         shell: bash
         run: |
@@ -130,6 +158,7 @@ jobs:
           root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
           evidence=root.parent/"wear51-evidence"
           source=os.environ["GITHUB_SHA"]
+          os.environ["GALWEAR_WEAR51_SYSTEM_INPUT"]=str(root/"system-guest")
           checkout_sha(source)
           factory=json.loads((evidence/"factory-evidence.json").read_text())
           assert factory["factory_sha256"]==FACTORY_SHA256
@@ -270,7 +299,11 @@ jobs:
                       if "full_system_payload" in app:
                           payload=app["full_system_payload"]
                           (evidence/"full-system-payload.json").write_text(json.dumps(payload,indent=2,sort_keys=True)+"\n")
-                          print("WEAR51_FULL_SYSTEM_PAYLOAD",json.dumps({k:v for k,v in payload.items() if k!="members"},sort_keys=True))
+                          print("WEAR51_FULL_SYSTEM_PAYLOAD",json.dumps({k:v for k,v in payload.items() if k not in ("members","system_experiment")},sort_keys=True))
+                          if "system_experiment" in payload:
+                              experiment=payload["system_experiment"]
+                              (evidence/"full-system-runtime.json").write_text(json.dumps(experiment,indent=2,sort_keys=True)+"\n")
+                              print("WEAR51_FULL_SYSTEM_RUNTIME",json.dumps(experiment,sort_keys=True))
                       for field,prefix in (("property_case","WEAR51_APP_PROCESS_PROPERTY"),("property_fsize_case","WEAR51_APP_PROCESS_PROPERTY_FSIZE"),("framework_case","WEAR51_APP_PROCESS_FRAMEWORK"),("framework_version_case","WEAR51_APP_PROCESS_FRAMEWORK_VERSION"),("connectivity_case","WEAR51_APP_PROCESS_CONNECTIVITY"),("connectivity_jni_case","WEAR51_APP_PROCESS_CONNECTIVITY_JNI")):
                           if field in app:
                               print(prefix+"_CASE",json.dumps({k:v for k,v in app[field].items() if k!="logdw_records"},sort_keys=True))
@@ -608,6 +641,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/classpath-fragments.json
             ${{ runner.temp }}/wear51-evidence/zygote-linker.json
             ${{ runner.temp }}/wear51-evidence/full-system-payload.json
+            ${{ runner.temp }}/wear51-evidence/full-system-runtime.json
             ${{ runner.temp }}/wear51-evidence/java-vm-probe.json
             ${{ runner.temp }}/wear51-evidence/qemu-comparator.json
             ${{ runner.temp }}/wear51-evidence/hal-compile.json
