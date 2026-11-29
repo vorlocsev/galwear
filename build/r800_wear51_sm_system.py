@@ -7,6 +7,7 @@ Results describe only this intentionally incomplete generic COMPAT VM.
 import hashlib
 from pathlib import Path
 import re
+import struct
 import subprocess
 from r800_wear51_system_payload import write_newc, verify_newc, archive_entries
 from r800_wear51_system_boot import observe
@@ -29,11 +30,49 @@ MAX_BYTES=128*1024**2
 SERVICE="/system/bin/servicemanager"
 CONFIG="/linkerconfig/ld.config.txt"
 CONTEXTS="/system/etc/selinux/plat_service_contexts"
+LINKER="/apex/com.android.runtime/bin/linker"
+MODE=b"r800-sm: launch mode=explicit-apex-linker"
+ENOENT=b"r800-sm: exec: No such file or directory"
 
 def sha(raw):
     return hashlib.sha256(raw).hexdigest()
 
-def inspect_console(raw):
+def elf_interpreter(raw):
+    """Read exactly one bounded PT_INTERP from the original ARM32 PIE."""
+    if len(raw)<52 or raw[:7]!=b"\x7fELF\x01\x01\x01" or struct.unpack_from("<HH",raw,16)!=(3,40):
+        raise ValueError("Expected ARM32 PIE")
+    off=struct.unpack_from("<I",raw,28)[0]
+    size,count=struct.unpack_from("<HH",raw,42)
+    if size!=32 or not 1<=count<=128 or off<52 or off+size*count>len(raw):
+        raise ValueError("Invalid program header table")
+    paths=[]
+    for i in range(count):
+        kind,start,_,_,length,*_=struct.unpack_from("<8I",raw,off+i*size)
+        if kind!=3:
+            continue
+        if not 2<=length<=256 or start+length>len(raw):
+            raise ValueError("Invalid PT_INTERP bounds")
+        value=raw[start:start+length]
+        if value[-1:]!=b"\0" or b"\0" in value[:-1]:
+            raise ValueError("Invalid PT_INTERP termination")
+        path=value[:-1].decode("ascii")
+        if not re.fullmatch(r"/(?:[A-Za-z0-9_+-][A-Za-z0-9_.+-]*/)*[A-Za-z0-9_+-][A-Za-z0-9_.+-]*",path):
+            raise ValueError("Invalid absolute PT_INTERP path")
+        paths.append(path)
+    if len(paths)!=1:
+        raise ValueError("Expected one PT_INTERP")
+    return paths[0]
+
+
+def needs_explicit_linker(result,raw):
+    return (result.get("status")=="REVIEW_REQUIRED" and result.get("negative_control_passed") is True
+            and result.get("original_process_attempted") is True
+            and result.get("child_outcome")==[("exit",127)]
+            and result.get("stop_reason")=="two_heartbeats"
+            and raw.replace(b"\r\n",b"\n").splitlines().count(ENOENT)==1)
+
+
+def inspect_console(raw,*,explicit=False):
     lines=raw.replace(b"\r\n",b"\n").splitlines()
     result={"status":"REVIEW_REQUIRED","negative_control_passed":False,
             "original_process_attempted":False,"context_manager_registered":False,
@@ -46,7 +85,11 @@ def inspect_console(raw):
         return result
     if not lines.index(start)<lines.index(SETUP)<lines.index(CONTROL)<lines.index(BEGIN):
         return result
-    result.update(negative_control_passed=True,original_process_attempted=True)
+    if (lines.count(MODE)!=(1 if explicit else 0) or
+            (explicit and not lines.index(CONTROL)<lines.index(MODE)<lines.index(BEGIN))):
+        return result
+    result.update(negative_control_passed=True,original_process_attempted=True,
+                  launch_mode="explicit-apex-linker" if explicit else "kernel-pt-interp")
     if lines.count(DONE)!=1 or lines.index(DONE)<=lines.index(BEGIN):
         return result
     a,b=lines.index(BEGIN),lines.index(DONE)
@@ -111,6 +154,10 @@ def experiment(guest,scratch,link,closure,inputs,system):
         add(CONTEXTS,raw,ctx["sha256"],0o444)
         if SERVICE not in members or members[SERVICE]["sha256"]!=closure["root_elf"]["sha256"]:
             raise ValueError("Original executable identity mismatch")
+        interp=elf_interpreter(payload[SERVICE])
+        result["original_pt_interp"]=interp
+        result["pt_interp_staged"]=interp in members or interp=="/system/bin/linker"
+        result["pt_interp_is_runtime_linker"]=interp==LINKER
         rows=archive_entries(members,payload)
         archive=scratch/"sm-private-payload.cpio"
         write_newc(archive,rows)
@@ -145,6 +192,29 @@ def experiment(guest,scratch,link,closure,inputs,system):
                 validate_init(init)!=elf):
             result.update(status="REVIEW_REQUIRED",service_manager_started=False,
                           context_manager_registered=False,binder_ping_verified=False)
+        elif needs_explicit_linker(result,console):
+            # Preserve the direct-exec outcome. A fresh VM changes only the
+            # entrypoint, selecting the exact APEX linker that passed --list.
+            compare={k:result[k] for k in ("kernel_sha256","init_sha256","initrd_sha256",
+                    "servicemanager_sha256","payload_sha256","ram_mib","host_binder_used",
+                    "no_android_policy","no_property_service","original_pt_interp")}
+            command=list(cmd)
+            command[-1]+=" galwear.sm_explicit_linker=1"
+            reason2,raw2=observe(command,scratch/"sm-explicit-linker-console.log")
+            compare.update(inspect_console(raw2,explicit=True),stop_reason=reason2,
+                           console_sha256=sha(raw2),console_bytes=len(raw2),
+                           console_tail=raw2[-24000:].decode("utf-8","replace"),
+                           explicit_linker_sha256=members[LINKER]["sha256"])
+            try:
+                compare["platform"]=inspect_platform(raw2,ram_mib=RAM)
+            except ValueError as exc:
+                compare["platform_review"]=str(exc)
+            if (reason2!="two_heartbeats" or "platform" not in compare or
+                    sha(kernel_bytes(kernel))!=digest or sha(combined.read_bytes())!=initrd_sha or
+                    validate_init(init)!=elf):
+                compare.update(status="REVIEW_REQUIRED",service_manager_started=False,
+                               context_manager_registered=False,binder_ping_verified=False)
+            result["explicit_linker_comparison"]=compare
     except (OSError,ValueError,TypeError,RuntimeError,KeyError,subprocess.SubprocessError) as exc:
         result.update(status="REVIEW_REQUIRED",reason=str(exc),service_manager_started=False,
                       context_manager_registered=False,binder_ping_verified=False)

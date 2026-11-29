@@ -100,6 +100,23 @@ static int bounded_ping(void)
     return 2;
 }
 
+static int explicit_linker_mode(void)
+{
+    char cmdline[1024]={0};
+    int fd=open("/proc/cmdline",O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+    if(fd<0)
+        return -1;
+    ssize_t n=read(fd,cmdline,sizeof(cmdline)-1);
+    if(close(fd)||n<=0||n>=(ssize_t)(sizeof(cmdline)-1))
+        return -1;
+    const char *token=" galwear.sm_explicit_linker=1";
+    char *p=strstr(cmdline,token);
+    if(!p)
+        return 0;
+    p+=strlen(token);
+    return (*p=='\n'||*p=='\0'||*p==' ')?1:-1;
+}
+
 int main(void)
 {
     if(getpid()!=1 || setvbuf(stdout,NULL,_IONBF,0))
@@ -118,6 +135,11 @@ int main(void)
     printf("r800-sm: prelaunch ping=%d\n",before);
     if(before!=1)
         return 4;
+    int explicit=explicit_linker_mode();
+    if(explicit<0)
+        return 10;
+    if(explicit)
+        puts("r800-sm: launch mode=explicit-apex-linker");
     puts("r800-sm: original servicemanager begin uid=1000 gid=1000");
     pid_t pid=fork();
     if(pid==0){
@@ -126,7 +148,12 @@ int main(void)
         char *const argv[]={"/system/bin/servicemanager",NULL};
         char *const env[]={"ANDROID_ROOT=/system","ANDROID_DATA=/data",
             "ANDROID_RUNTIME_ROOT=/apex/com.android.runtime","ANDROID_LOG_TAGS=*:v",NULL};
-        execve(argv[0],argv,env);
+        char *const via_linker[]={"/apex/com.android.runtime/bin/linker",
+            "/system/bin/servicemanager",NULL};
+        if(explicit)
+            execve(via_linker[0],via_linker,env);
+        else
+            execve(argv[0],argv,env);
         perror("r800-sm: exec");
         _exit(127);
     }

@@ -25,5 +25,34 @@ class SmSystem(unittest.TestCase):
         self.assertTrue(failed["original_process_attempted"])
         self.assertEqual(failed["child_outcome"],[("signal",6)])
 
+    def test_interpreter_reads_exact_original_path(self):
+        import struct
+        path=b"/system/bin/bootstrap/linker\0"
+        raw=bytearray(84+len(path))
+        raw[:7]=b"\x7fELF\x01\x01\x01"
+        struct.pack_into("<HH",raw,16,3,40)
+        struct.pack_into("<I",raw,28,52)
+        struct.pack_into("<HH",raw,42,32,1)
+        struct.pack_into("<8I",raw,52,3,84,0,0,len(path),len(path),0,1)
+        raw[84:]=path
+        self.assertEqual(p.elf_interpreter(raw),path[:-1].decode())
+        for bad in (raw[:-1],bytes(raw[:84])+b"/../"+bytes(raw[88:]),
+                    bytes(raw[:84])+path[:-1]+b"x"):
+            with self.assertRaises(ValueError):
+                p.elf_interpreter(bad)
+
+    def test_explicit_mode_cannot_pass_as_direct_exec(self):
+        rows=[p.EXPECTED.rstrip(b"\n"),p.SETUP,p.CONTROL,p.MODE,p.BEGIN,
+              b"r800-sm: postlaunch ping=0",p.ALIVE,p.STOP,p.DONE,
+              p.HEARTBEAT_PREFIX+b"00000001",p.HEARTBEAT_PREFIX+b"00000002"]
+        raw=b"\n".join(rows)
+        self.assertFalse(p.inspect_console(raw)["binder_ping_verified"])
+        self.assertTrue(p.inspect_console(raw,explicit=True)["binder_ping_verified"])
+        failure=b"\n".join(rows[:3]+[p.BEGIN,p.ENOENT,b"r800-sm: child exit=127",p.DONE]+rows[-2:])
+        result=p.inspect_console(failure)
+        result["stop_reason"]="two_heartbeats"
+        self.assertTrue(p.needs_explicit_linker(result,failure))
+        self.assertFalse(p.needs_explicit_linker(result,failure.replace(p.ENOENT,b"other error")))
+
 if __name__=="__main__":
     unittest.main()
