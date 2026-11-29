@@ -2,13 +2,13 @@
 # Disposable generic virt build from the patched pinned R800 source.
 # NOT a SM-R800 kernel or firmware image.
 set -eu
-[ "$#" -eq 4 ] || [ "$#" -eq 5 ] || { echo "usage: $0 <source> <repo> <new-out> <initramfs.list> [minimal|property|block|compat|compat-policy]" >&2; exit 2; }
+[ "$#" -eq 4 ] || [ "$#" -eq 5 ] || { echo "usage: $0 <source> <repo> <new-out> <initramfs.list> [minimal|property|block|compat|compat-policy|compat-policy-block]" >&2; exit 2; }
 SOURCE=$1
 REPO=$2
 OUT=$3
 LIST=$4
 PROFILE=${5:-minimal}
-case "$PROFILE" in minimal|property|block|compat|compat-policy) ;; *) exit 2;; esac
+case "$PROFILE" in minimal|property|block|compat|compat-policy|compat-policy-block) ;; *) exit 2;; esac
 BASE=50db73fc799f20a7120a8b5f653b16cc123d856f
 [ ! -e "$OUT" ]
 [ "$(git -C "$SOURCE" rev-parse HEAD)" = "$BASE" ]
@@ -26,10 +26,10 @@ export KBUILD_BUILD_TIMESTAMP="Thu Jan  1 00:00:00 UTC 1970" SOURCE_DATE_EPOCH=0
 git -C "$SOURCE" apply --check "$REPO/src/kernel/r800-wearos.patch"
 git -C "$SOURCE" apply "$REPO/src/kernel/r800-wearos.patch"
 mkdir -p "$OUT"
-if [ "$PROFILE" = property ] || [ "$PROFILE" = block ] || [ "$PROFILE" = compat-policy ]; then
+if [ "$PROFILE" = property ] || [ "$PROFILE" = block ] || [ "$PROFILE" = compat-policy ] || [ "$PROFILE" = compat-policy-block ]; then
     sed '/^# CONFIG_NET is not set$/d; /^CONFIG_PROC_FS=y$/d; /^CONFIG_SYSFS=y$/d' "$REPO/src/kernel/qemu-virt-minimal.config" > "$OUT/virt.config"
     cat "$REPO/src/kernel/qemu-virt-property.config" >> "$OUT/virt.config"
-    if [ "$PROFILE" = block ]; then
+    if [ "$PROFILE" = block ] || [ "$PROFILE" = compat-policy-block ]; then
         cat "$REPO/src/kernel/qemu-virt-block.config" >> "$OUT/virt.config"
     fi
 else
@@ -38,7 +38,7 @@ fi
 if [ "$PROFILE" = compat ]; then
     # Original Perfetto aborted in CI 46243088828 with eventfd ENOSYS.
     printf 'CONFIG_COMPAT=y\nCONFIG_EVENTFD=y\nCONFIG_EPOLL=y\n' >> "$OUT/virt.config"
-elif [ "$PROFILE" = compat-policy ]; then
+elif [ "$PROFILE" = compat-policy ] || [ "$PROFILE" = compat-policy-block ]; then
     # The property overlay already requires EVENTFD and EPOLL.
     printf 'CONFIG_COMPAT=y\n' >> "$OUT/virt.config"
 fi

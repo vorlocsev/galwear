@@ -134,10 +134,20 @@ def run_disks(a, policy, disks, *, extra_entries=(), label_parser=None,
         verify_image(d["path"],d["name"],d["sha256"],d["bytes"])
     kernel_sha = verify_baseline(a.baseline,a.kernel)
     cfg = read_bounded_json(a.config_evidence)
-    if (cfg.get("status") != "VIRT_CONFIG_STATIC_ONLY" or cfg.get("profile") != "block"
+    # Only the synthetic control may use the new combined profile at this
+    # stage. Existing Android disk and transition acceptance is unchanged.
+    profiles=("block","compat-policy-block") if synthetic else ("block",)
+    if (cfg.get("status") != "VIRT_CONFIG_STATIC_ONLY" or cfg.get("profile") not in profiles
             or cfg.get("compiled_kernel_sha256") != kernel_sha
             or cfg.get("virtio_block_profile") is not True or cfg.get("safe_to_flash") is not False):
         raise ValueError("Matching separate block profile required")
+    if cfg["profile"]=="compat-policy-block":
+        from r800_qemu_virt_contract import BLOCK_REQUIRED, BLOCK_FORBIDDEN, PROPERTY_REQUIRED, PROPERTY_FORBIDDEN
+        if (cfg.get("arm32_compat_configured") is not True
+                or cfg.get("property_event_loop_configured") is not True
+                or not set(BLOCK_REQUIRED+PROPERTY_REQUIRED+("COMPAT",))<=set(cfg.get("required",[]))
+                or not set(BLOCK_FORBIDDEN+PROPERTY_FORBIDDEN)<=set(cfg.get("disabled",[]))):
+            raise ValueError("Combined COMPAT-policy block config evidence incomplete")
     if (transition or service) and label_parser is None:
         raise ValueError("Transition requires dedicated acceptance parser")
     init = validate_init(a.init)
@@ -193,7 +203,7 @@ def run_disks(a, policy, disks, *, extra_entries=(), label_parser=None,
     return {**observed,**evidence,
             "status":status,
             "generic_kernel_sha256":kernel_sha,"config_sha256":cfg["config_sha256"],
-            "synthetic_disk_fixture":synthetic,"policy_sha256":policy,"archive_sha256":sha(archive),"init_sha256":init["sha256"],
+            "synthetic_disk_fixture":synthetic,"kernel_profile":cfg["profile"],"policy_sha256":policy,"archive_sha256":sha(archive),"init_sha256":init["sha256"],
             "disks":[{**d,"path":str(d["path"])} for d in disks],
             "disk_hashes_unchanged":True,"exynos9110_emulated":False,
             "device_contacted":False,"safe_to_flash":False}

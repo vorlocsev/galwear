@@ -33,19 +33,20 @@ NO_BLOCK_TRANSPORT = ("VIRTIO_BLK", "VIRTIO_MMIO", "EXT4_FS")
 
 
 def inspect(text: str, source: str, profile: str = "minimal") -> dict:
-    if profile not in ("minimal", "property", "block", "compat", "compat-policy"):
+    if profile not in ("minimal", "property", "block", "compat", "compat-policy", "compat-policy-block"):
         raise ValueError("Unknown virt profile")
-    property_profile = profile in ("property", "block", "compat-policy")
+    property_profile = profile in ("property", "block", "compat-policy", "compat-policy-block")
+    block_profile = profile in ("block", "compat-policy-block")
     required = REQUIRED + (PROPERTY_REQUIRED if property_profile else ())
     if profile == "compat":
         required += ("COMPAT", "EVENTFD", "EPOLL")
-    if profile == "compat-policy":
+    if profile in ("compat-policy", "compat-policy-block"):
         required += ("COMPAT",)
-    if profile == "block":
+    if block_profile:
         required += BLOCK_REQUIRED
     forbidden = (tuple(key for key in FORBIDDEN if key != "NET") + PROPERTY_FORBIDDEN
                  if property_profile else FORBIDDEN + ("SECURITY_SELINUX",))
-    forbidden += BLOCK_FORBIDDEN if profile == "block" else NO_BLOCK_TRANSPORT
+    forbidden += BLOCK_FORBIDDEN if block_profile else NO_BLOCK_TRANSPORT
     config = parse(text)
     for key in required:
         if config.get("CONFIG_" + key) != "y":
@@ -66,7 +67,7 @@ def inspect(text: str, source: str, profile: str = "minimal") -> dict:
     return {"status": "VIRT_CONFIG_STATIC_ONLY", "profile": profile, "required": list(required),
             "disabled": list(forbidden), "selinux_policy_loaded": False, "property_service_started": False, "nr_cpus": 2,
             "config_sha256": hashlib.sha256(text.encode()).hexdigest(),
-            "virtio_block_profile": profile == "block", "property_event_loop_configured": property_profile,
+            "virtio_block_profile": block_profile, "property_event_loop_configured": property_profile,
             "arm32_compat_configured": config.get("CONFIG_COMPAT") == "y",
             "eventfd_configured": config.get("CONFIG_EVENTFD") == "y",
             "epoll_configured": config.get("CONFIG_EPOLL") == "y",
@@ -78,7 +79,7 @@ def main() -> int:
     p.add_argument("--config", type=Path, required=True)
     p.add_argument("--list", type=Path, required=True)
     p.add_argument("--report", type=Path, required=True)
-    p.add_argument("--profile", choices=("minimal", "property", "block", "compat", "compat-policy"), default="minimal")
+    p.add_argument("--profile", choices=("minimal", "property", "block", "compat", "compat-policy", "compat-policy-block"), default="minimal")
     a = p.parse_args()
     try:
         if not a.list.is_absolute() or a.list.name != "initramfs.list":

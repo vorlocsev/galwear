@@ -95,6 +95,25 @@ class VirtTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "Unexpected enabled"):
                     a.inspect(combined+"CONFIG_"+key+"=y\n", LIST, "compat-policy")
 
+    def test_compat_policy_block_is_separate_and_strict(self):
+        combined=PROPERTY_CONFIG+"CONFIG_COMPAT=y\n"+"\n".join(
+            "CONFIG_"+key+"=y" for key in a.BLOCK_REQUIRED)+"\n"
+        report=a.inspect(combined,LIST,"compat-policy-block")
+        self.assertTrue(report["arm32_compat_configured"])
+        self.assertTrue(report["virtio_block_profile"])
+        self.assertTrue(report["property_event_loop_configured"])
+        self.assertFalse(report["safe_to_flash"])
+        for key in ("COMPAT",*a.BLOCK_REQUIRED,*a.PROPERTY_REQUIRED):
+            with self.subTest(key=key):
+                with self.assertRaises(ValueError):
+                    a.inspect(combined.replace("CONFIG_"+key+"=y\n",""),LIST,"compat-policy-block")
+        for key in ("MMC","SCSI","USB",*a.BLOCK_FORBIDDEN,*a.PROPERTY_FORBIDDEN):
+            with self.subTest(key=key):
+                with self.assertRaises(ValueError):
+                    a.inspect(combined+"CONFIG_"+key+"=y\n",LIST,"compat-policy-block")
+        with self.assertRaises(ValueError):
+            a.inspect(combined,LIST,"compat-policy")
+
     def test_invalid_profile(self):
         with self.assertRaisesRegex(ValueError, "Unknown virt profile"):
             a.inspect(CONFIG, LIST, "hardware")
