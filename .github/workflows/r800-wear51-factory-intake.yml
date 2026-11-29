@@ -19,6 +19,8 @@ on:
       - build/r800_wear51_policy_boot.py
       - tests/test_r800_wear51_policy_boot.py
       - src/initramfs/android-stock-policy-probe.c
+      - src/initramfs/wear51-init-transition-probe.c
+      - build/r800_qemu_selinux_transition.py
       - tests/test_r800_wear51_selinux_compile.py
       - tests/test_r800_wear51_selinux_intake.py
       - build/r800_wear51_sm_system.py
@@ -142,6 +144,9 @@ jobs:
           mkdir "$out/policy-pid1-labeled"
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_DEVTMPFS_CONSOLE -DGALWEAR_WEAR51_LABELED_CONSOLE src/initramfs/android-stock-policy-probe.c -o "$out/policy-pid1-labeled/init"
           python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-labeled/init" --list "$out/policy-pid1-labeled/initramfs.list" --report "$out/policy-pid1-labeled/initramfs-evidence.json"
+          mkdir "$out/policy-pid1-transition"
+          aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-transition/init"
+          python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-transition/init" --list "$out/policy-pid1-transition/initramfs.list" --report "$out/policy-pid1-transition/initramfs-evidence.json"
           mkdir "$out/pid1"
           PYTHONPATH=build python3 build/r800_wear51_system_boot.py --header "$out/pid1/launch.h"
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -I"$out/pid1" src/initramfs/wear51-system-pid1.c -o "$out/pid1/init"
@@ -213,7 +218,7 @@ jobs:
                   "hardware_tested":False,"safe_to_flash":False}
           from r800_wear51_selinux_intake import inspect_partition as inspect_policy, summarize as summarize_policy
           from r800_wear51_selinux_compile import stage as stage_cil, compile_selected
-          from r800_wear51_policy_boot import stage_original, experiment as boot_policy, audit_init_permissions
+          from r800_wear51_policy_boot import stage_original, experiment as boot_policy, audit_init_permissions, experiment_init_transition
           import shutil
           cil_root=root/"private-cil"
           cil_root.mkdir(mode=0o700)
@@ -452,6 +457,8 @@ jobs:
                   policy,cil_root,root/"system-guest",console_mode="devtmpfs")
               booted["labeled_console_comparison"]=boot_policy(
                   policy,cil_root,root/"system-guest",console_mode="labeled-devtmpfs")
+              booted["init_domain_comparison"]=experiment_init_transition(
+                  policy,cil_root,root/"system-guest",permissions)
               booted["stage_errors"]=policy_stage_errors
               (evidence/"selinux-boot.json").write_text(json.dumps(booted,indent=2,sort_keys=True)+"\n")
               print("WEAR51_SELINUX_BOOT",json.dumps(booted,sort_keys=True))

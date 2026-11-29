@@ -116,5 +116,26 @@ class PolicyBoot(unittest.TestCase):
                     startup+load+denial+p.LABEL_MARKER+b"\n"+panic):
             self.assertEqual(p.inspect_relabel_panic(bad),{})
 
+    def test_init_transition_markers(self):
+        startup=b"Run /init as init process\n"+p.EXPECTED.rstrip(b"\n")+b"\n"
+        a,b,c=p.TRANSITION_MARKERS
+        load=b"audit: type=1403 audit(1.0:1): lsm=selinux res=1\n"
+        good=startup+a+b"\n"+load+b+b"\n"+c+b"\n"
+        self.assertTrue(p.inspect_init_transition(good)["init_domain_entered"])
+        for bad in (good.replace(load,b""),good.replace(b"u:r:init:s0",b"u:r:kernel:s0"),
+                    good.replace(load,load+load),good+b"\nKernel panic\n",
+                    good.replace(b+b"\n",p.HEARTBEAT_PREFIX+b"00000001\n"+b+b"\n")):
+            with self.assertRaises(ValueError):
+                p.inspect_init_transition(bad)
+
+    def test_exact_init_and_kmsg_context_rules(self):
+        path=b"/system/bin/init"
+        context=b"u:object_r:init_exec:s0"
+        self.assertEqual(p.exact_platform_rule(path+b" "+context+b"\n",path,context),context.decode())
+        with self.assertRaises(ValueError):
+            p.exact_platform_rule(path+b".* "+context+b"\n",path,context)
+        with self.assertRaises(ValueError):
+            p.exact_platform_rule(path+b" "+context+b"\n"+path+b" "+context+b"\n",path,context)
+
 if __name__=="__main__":
     unittest.main()

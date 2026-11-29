@@ -12,6 +12,7 @@ from r800_donor_preflight import digest
 from r800_android_sepolicy_audit import header, MAX_POLICY
 from r800_wear51_selinux_intake import original_member
 from r800_qemu_android_stock_policy import archive_for, inspect_console
+from r800_qemu_selinux_transition import make_archive
 from r800_qemu_guest_abi import verify_baseline
 from r800_qemu_property_kernel import verify_config
 from r800_qemu_rootfs_preflight import command, verify_archive
@@ -69,6 +70,18 @@ def stage_console_contexts(image,pin,record,root):
         with (root/"original-plat-file-contexts").open("xb") as out:
             out.write(raw)
 
+def exact_platform_rule(raw,path,context,qualifier=None):
+    if not 0<len(raw)<=MAX_CONTEXTS or b"\0" in raw:
+        raise ValueError("Invalid platform file contexts")
+    rules=[fields for line in raw.splitlines()
+           if (fields:=line.split(b"#",1)[0].split()) and fields[0]==path]
+    accepted=[[path,context]]
+    if qualifier:
+        accepted.append([path,qualifier,context])
+    if len(rules)!=1 or rules[0] not in accepted:
+        raise ValueError("Expected exact original platform rule: "+path.decode("ascii"))
+    return context.decode("ascii")
+
 def exact_console_rule(raw):
     """Only accept a single literal platform rule for the character device."""
     if not 0<len(raw)<=MAX_CONTEXTS or b"\0" in raw:
@@ -95,6 +108,91 @@ def verified_console_context(inventory,root):
     return {"platform_file_contexts_sha256":sha(raw),
             "platform_console_context":exact_console_rule(raw),
             "full_split_context_resolution_verified":False}
+
+def verified_transition_contexts(inventory,root):
+    report=verified_console_context(inventory,root)
+    raw=(root/"original-plat-file-contexts").read_bytes()
+    if sha(raw)!=report["platform_file_contexts_sha256"]:
+        raise ValueError("Platform file contexts changed")
+    report.update(init_exec_context=exact_platform_rule(raw,b"/system/bin/init",
+                  b"u:object_r:init_exec:s0",b"--"),
+                  kmsg_context=exact_platform_rule(raw,b"/dev/kmsg",
+                  b"u:object_r:kmsg_device:s0",b"-c"))
+    return report
+
+TRANSITION_MARKERS=[
+    b"r800-wear51-transition: tmpfs-dev=ready",
+    b"r800-wear51-transition: domain=u:r:init:s0 enforce=1",
+    b"r800-wear51-transition: PASS diagnostic-only stock-init=not-started",
+]
+
+def inspect_init_transition(log):
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    if [line for line in lines if line.startswith(b"r800-wear51-transition:")]!=TRANSITION_MARKERS:
+        raise ValueError("Unexpected init transition diagnostic sequence")
+    startup=EXPECTED.rstrip(b"\n")
+    loads=[i for i,line in enumerate(lines) if line.startswith(b"audit: type=1403 ")]
+    if (lines.count(startup)!=1 or len(loads)!=1 or
+            not lines[loads[0]].endswith(b"lsm=selinux res=1") or
+            not lines.index(startup)<lines.index(TRANSITION_MARKERS[0])<loads[0]<lines.index(TRANSITION_MARKERS[1])):
+        raise ValueError("Missing ordered original policy load evidence")
+    if any(line.startswith(HEARTBEAT_PREFIX) for line in lines[:lines.index(TRANSITION_MARKERS[-1])]):
+        raise ValueError("Heartbeat before transition completion")
+    classify_console(lines)
+    return {"init_domain_entered":True,"diagnostic_executable_only":True,
+            "kmsg_diagnostics_verified":True,"android_init_started":False}
+
+def experiment_init_transition(inventory,root,inputs,permissions):
+    result={"status":"REVIEW_REQUIRED","source_sha":inventory["source_sha"],
+            "factory_sha256":inventory["factory_sha256"],"init_domain_entered":False,
+            "policy_loaded":False,"enforcing_verified":False,"android_init_started":False,
+            "service_manager_started":False,"device_contacted":False,
+            "exynos9110_emulated":False,"safe_to_flash":False}
+    try:
+        raw=verified_blob(inventory,root)
+        required=set(TRANSITION_ALLOW_CHECKS[:5])
+        observed={(x["source"],x["target"],x["class"],x["permission"])
+                  for x in permissions["checks"] if x.get("unconditional_rule_observed") is True}
+        if (permissions.get("status")!="ORIGINAL_INIT_POLICY_RULES_OBSERVED_ONLY"
+                or permissions.get("source_sha")!=inventory["source_sha"]
+                or permissions.get("factory_sha256")!=inventory["factory_sha256"]
+                or permissions.get("policy_sha256")!=sha(raw) or not required<=observed
+                or not any(x.get("source")=="kernel" and x.get("executable")=="init_exec"
+                           and x.get("target")=="init" and x.get("direct_transition_observed") is True
+                           for x in permissions["transitions"])):
+            raise ValueError("Matching original kernel-to-init rule evidence required")
+        contexts=verified_transition_contexts(inventory,root)
+        result.update(contexts)
+        kernel=inputs/"policy-kernel/arch/arm64/boot/Image"
+        pin=verify_baseline(inputs/"policy-baseline.json",kernel)
+        cfg=verify_config(inputs/"policy-kernel/virt-config-evidence.json",pin)
+        pid1=inputs/"policy-pid1-transition"
+        archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",raw,{})
+        with tempfile.TemporaryDirectory(prefix="wear51-init-transition-",dir=root) as tmp:
+            work=Path(tmp)
+            image,cpio,log=work/"Image",work/"transition.cpio",work/"console.log"
+            image.write_bytes(kernel_bytes(kernel))
+            cpio.write_bytes(archive)
+            verify_archive(cpio,archive)
+            if sha(kernel_bytes(image))!=pin:
+                raise ValueError("Guest kernel changed")
+            result.update(policy_sha256=sha(raw),generic_kernel_sha256=pin,
+                          config_sha256=cfg["config_sha256"],init_sha256=init_sha,
+                          archive_sha256=sha(archive),guest_launch_attempted=True)
+            try:
+                live=observe_boot(command(image,cpio),log)
+                markers=inspect_init_transition(log.read_bytes())
+            finally:
+                if log.is_file() and log.stat().st_size<=MAX_LOG:
+                    result["console_tail"]=log.read_bytes()[-8192:].decode("utf-8","replace")
+            verify_archive(cpio,archive)
+            if sha(kernel_bytes(image))!=pin or verified_blob(inventory,root)!=raw or verified_transition_contexts(inventory,root)!=contexts:
+                raise ValueError("Guest inputs changed")
+            result.update(live,**markers,status="VIRT_WEAR51_DIAGNOSTIC_INIT_DOMAIN_ONLY",
+                          policy_loaded=True,enforcing_verified=True)
+    except (OSError,ValueError,TypeError,KeyError,IndexError,RuntimeError,subprocess.SubprocessError) as exc:
+        result["reason"]=str(exc)
+    return result
 
 def inspect_label_marker(log):
     lines=log.replace(b"\r\n",b"\n").splitlines()
