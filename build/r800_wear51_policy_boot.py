@@ -23,6 +23,9 @@ def sha(raw):
 
 def stage_original(image,pin,record,root):
     part=re.sub(r"_[ab]$","",record["partition"])
+    if part=="system":
+        stage_console_contexts(image,pin,record,root)
+        return
     if part!="vendor":
         return
     if pin!=record["image_sha256"]:
@@ -42,6 +45,65 @@ def stage_original(image,pin,record,root):
             raise ValueError("Vendor changed")
         with (root/"original-policy").open("xb") as out:
             out.write(raw)
+
+MAX_CONTEXTS=4*1024*1024
+CONSOLE_CONTEXT=b"u:object_r:console_device:s0"
+LABEL_MARKER=b"r800-wear51-label: console="+CONSOLE_CONTEXT
+
+def stage_console_contexts(image,pin,record,root):
+    if pin!=record["image_sha256"]:
+        raise ValueError("Original system pin mismatch")
+    path,m=original_member({record["partition"]:record},"system","plat_file_contexts")
+    tool=shutil.which("debugfs")
+    if not tool:
+        raise ValueError("debugfs unavailable")
+    with tempfile.TemporaryDirectory(prefix="wear51-context-read-",dir=root) as tmp:
+        work=Path(tmp)
+        private=work/"partition.img"
+        snapshot_image(image,private,pin)
+        raw=ext4_member(tool,private,path,MAX_CONTEXTS,work)
+        if raw is None or len(raw)!=m["bytes"] or sha(raw)!=m["sha256"]:
+            raise ValueError("Original platform file contexts mismatch")
+        if digest(private,4*1024**3)["sha256"]!=pin or digest(image,4*1024**3)["sha256"]!=pin:
+            raise ValueError("System changed")
+        with (root/"original-plat-file-contexts").open("xb") as out:
+            out.write(raw)
+
+def exact_console_rule(raw):
+    """Only accept a single literal platform rule for the character device."""
+    if not 0<len(raw)<=MAX_CONTEXTS or b"\0" in raw:
+        raise ValueError("Invalid platform file contexts")
+    rules=[]
+    for line in raw.splitlines():
+        fields=line.split(b"#",1)[0].split()
+        if fields and fields[0]==b"/dev/console":
+            rules.append(fields)
+    if len(rules)!=1 or rules[0] not in (
+            [b"/dev/console",CONSOLE_CONTEXT],
+            [b"/dev/console",b"-c",CONSOLE_CONTEXT]):
+        raise ValueError("Expected exact original platform /dev/console rule")
+    return CONSOLE_CONTEXT.decode("ascii")
+
+def verified_console_context(inventory,root):
+    _,m=original_member(inventory["partitions"],"system","plat_file_contexts")
+    path=root/"original-plat-file-contexts"
+    if path.is_symlink() or not path.is_file() or not 0<path.stat().st_size<=MAX_CONTEXTS:
+        raise ValueError("Missing original platform file contexts")
+    raw=path.read_bytes()
+    if len(raw)!=m["bytes"] or sha(raw)!=m["sha256"]:
+        raise ValueError("Staged platform file contexts changed")
+    return {"platform_file_contexts_sha256":sha(raw),
+            "platform_console_context":exact_console_rule(raw),
+            "full_split_context_resolution_verified":False}
+
+def inspect_label_marker(log):
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    markers=[line for line in lines if line.startswith(b"r800-wear51-label:")]
+    load=b"r800-stock-policy: load=PASS enforce=1"
+    if (markers!=[LABEL_MARKER] or lines.count(CONSOLE_MARKER)!=1 or
+            lines.count(load)!=1 or not lines.index(CONSOLE_MARKER)<lines.index(LABEL_MARKER)<lines.index(load)):
+        raise ValueError("Missing or invalid console relabel evidence")
+    return {"console_relabel_verified":True}
 
 def verified_blob(inventory,root):
     binding=inventory["precompiled_binding"]
@@ -83,10 +145,14 @@ def inspect_kernel_policy_audit(log):
     after=late[loads[0]+1:]
     denial=re.compile(rb'^audit: type=1400 audit\([0-9]+\.[0-9]+:[0-9]+\): '
                       rb'avc:\s+denied\s+"?\s*\{\s*"?\s*write\s*"?\s*\}\s*"?\s+for\s+"?\s*'
-                      rb'pid=1 comm="init" path="/dev/console" .*'
-                      rb'\bscontext=u:r:kernel:s0 tcontext=u:object_r:rootfs:s0 '
+                      rb'pid=1 comm="init" path="/dev/console" dev="(rootfs|devtmpfs)" .*'
+                      rb'\bscontext=u:r:kernel:s0 tcontext=u:object_r:(rootfs|device|console_device):s0 '
                       rb'tclass=chr_file permissive=0$')
-    denied=any(denial.fullmatch(line) for line in after)
+    matches=[m for line in after if (m:=denial.fullmatch(line))
+             and (m[1],m[2]) in ((b"rootfs",b"rootfs"),(b"devtmpfs",b"device"),
+                                  (b"devtmpfs",b"console_device"))]
+    denied=bool(matches)
+    result["kernel_console_denial_contexts"]=sorted({m[2].decode("ascii") for m in matches})
     result["kernel_enforcing_console_denial_observed"]=denied
     result["postload_console_blocked"]=(denied and
         not any(line.startswith(HEARTBEAT_PREFIX) for line in after))
@@ -118,14 +184,18 @@ def experiment(inventory,root,inputs,*,console_mode="rootfs"):
             "exynos9110_emulated":False,"safe_to_flash":False}
     result["console_mode"]=console_mode
     result["devtmpfs_console_reopened_reported"]=False
+    result["console_relabel_verified"]=False
     try:
-        if console_mode not in ("rootfs","devtmpfs"):
+        if console_mode not in ("rootfs","devtmpfs","labeled-devtmpfs"):
             raise ValueError("Unknown console mode")
         raw=verified_blob(inventory,root)
+        if console_mode=="labeled-devtmpfs":
+            result.update(verified_console_context(inventory,root))
         kernel=inputs/"policy-kernel/arch/arm64/boot/Image"
         pin=verify_baseline(inputs/"policy-baseline.json",kernel)
         cfg=verify_config(inputs/"policy-kernel/virt-config-evidence.json",pin)
-        pid1=inputs/("policy-pid1-devtmpfs" if console_mode=="devtmpfs" else "policy-pid1")
+        pid1=inputs/{"rootfs":"policy-pid1","devtmpfs":"policy-pid1-devtmpfs",
+                     "labeled-devtmpfs":"policy-pid1-labeled"}[console_mode]
         archive,init_sha=archive_for(pid1/"init",pid1/"initramfs-evidence.json",raw)
         with tempfile.TemporaryDirectory(prefix="wear51-policy-boot-",dir=root) as tmp:
             work=Path(tmp)
@@ -152,22 +222,26 @@ def experiment(inventory,root,inputs,*,console_mode="rootfs"):
             verify_archive(cpio,archive)
             if sha(kernel_bytes(image))!=pin or verified_blob(inventory,root)!=raw:
                 raise ValueError("Guest inputs changed")
+            if console_mode=="labeled-devtmpfs":
+                result.update(verified_console_context(inventory,root))
             if observation_error is not None:
                 # A stalled output channel is not a successful live boot gate.
                 # Preserve narrower kernel evidence only for this known failure.
                 if str(observation_error)=="Live heartbeat stalled" and log.is_file() and log.stat().st_size<=MAX_LOG:
                     data=log.read_bytes()
                     result.update(inspect_kernel_policy_audit(data))
-                    if console_mode=="devtmpfs":
+                    if console_mode!="rootfs":
                         try:
                             result.update(inspect_devtmpfs_console(data))
                         except ValueError:
                             pass
                 raise observation_error
             data=log.read_bytes()
-            if console_mode=="devtmpfs":
+            if console_mode!="rootfs":
                 result.update(inspect_devtmpfs_console(data))
             result.update(inspect_kernel_policy_audit(data))
+            if console_mode=="labeled-devtmpfs":
+                result.update(inspect_label_marker(data))
             result.update(observed,**markers,status="VIRT_WEAR51_ORIGINAL_POLICY_LOAD_ONLY",
                           policy_loaded=True,enforcing_verified=True)
     except (OSError,ValueError,TypeError,KeyError,IndexError,RuntimeError,subprocess.SubprocessError) as exc:

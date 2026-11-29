@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 #include <sys/vfs.h>
 #include <sys/sysmacros.h>
+#include <sys/xattr.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -88,6 +89,27 @@ static int reopen_console(void)
 }
 #endif
 
+#ifdef GALWEAR_WEAR51_LABELED_CONSOLE
+/* Apply only the donor platform's exact /dev/console context. The host
+ * verifies that literal rule against hash-bound original file_contexts.
+ * An ordinary SELinux permission denial remains a failed experiment. */
+static int label_console(void)
+{
+    static const char expected[] = "u:object_r:console_device:s0";
+    char actual[128];
+    struct stat st;
+    if (fstat(STDOUT_FILENO, &st) || !S_ISCHR(st.st_mode) ||
+        major(st.st_rdev) != 5 || minor(st.st_rdev) != 1)
+        return 1;
+    if (fsetxattr(STDOUT_FILENO, "security.selinux", expected, sizeof(expected), 0))
+        return 1;
+    ssize_t n = fgetxattr(STDOUT_FILENO, "security.selinux", actual, sizeof(actual));
+    if (n != (ssize_t)sizeof(expected) || memcmp(actual, expected, sizeof(expected)))
+        return 1;
+    return puts("r800-wear51-label: console=u:object_r:console_device:s0") < 0;
+}
+#endif
+
 int main(void)
 {
     if (getpid() != 1 || setvbuf(stdout, NULL, _IONBF, 0)) return 1;
@@ -111,6 +133,9 @@ int main(void)
     if (close(fd) || n != (ssize_t)size) return 5;
     free(blob);
     if (!enforcing()) return 6;
+#ifdef GALWEAR_WEAR51_LABELED_CONSOLE
+    if (label_console()) return 9;
+#endif
     puts("r800-stock-policy: load=PASS enforce=1");
     if (report_domain()) return 7;
     puts("r800-stock-policy: PASS android-init=not-started relabel=not-tested");

@@ -62,5 +62,31 @@ class PolicyBoot(unittest.TestCase):
             with self.assertRaises(ValueError):
                 p.inspect_devtmpfs_console(bad)
 
+    def test_exact_console_context(self):
+        good=b"/dev/console u:object_r:console_device:s0\n"
+        self.assertEqual(p.exact_console_rule(good),"u:object_r:console_device:s0")
+        self.assertEqual(p.exact_console_rule(good.replace(b" u:",b" -c u:")),"u:object_r:console_device:s0")
+        for bad in (b"/dev/console.* u:object_r:console_device:s0\n",good+good,
+                    good.replace(b"console_device",b"device"),good.replace(b" u:",b" -d u:")):
+            with self.assertRaises(ValueError):
+                p.exact_console_rule(bad)
+
+    def test_labeled_console_marker_and_devtmpfs_denial(self):
+        marker=p.CONSOLE_MARKER+b"\n"
+        load=b"r800-stock-policy: load=PASS enforce=1\n"
+        self.assertTrue(p.inspect_label_marker(marker+p.LABEL_MARKER+b"\n"+load)["console_relabel_verified"])
+        for bad in (marker+load,marker+load+p.LABEL_MARKER+b"\n",
+                    marker+p.LABEL_MARKER+b"\n"+p.LABEL_MARKER+b"\n"+load):
+            with self.assertRaises(ValueError):
+                p.inspect_label_marker(bad)
+        audit=(b"Run /init as init process\n"+p.EXPECTED.rstrip(b"\n")+b"\n"
+               b"audit: type=1403 audit(1.0:1): lsm=selinux res=1\n"
+               b'audit: type=1400 audit(1.1:2): avc:  denied " {" write" } for " '
+               b'pid=1 comm="init" path="/dev/console" dev="devtmpfs" ino=1033 '
+               b'scontext=u:r:kernel:s0 tcontext=u:object_r:device:s0 tclass=chr_file permissive=0\n')
+        result=p.inspect_kernel_policy_audit(audit)
+        self.assertTrue(result["postload_console_blocked"])
+        self.assertEqual(result["kernel_console_denial_contexts"],["device"])
+
 if __name__=="__main__":
     unittest.main()
