@@ -6,7 +6,7 @@ import re
 import shutil
 import subprocess
 import tempfile
-from r800_extract_ext4 import snapshot_image
+from r800_extract_ext4 import snapshot_image, command
 from r800_framework_inventory import ext4_member
 from r800_pixel_runtime_layout import list_directory
 from r800_donor_preflight import digest
@@ -26,6 +26,17 @@ def allowed(name):
         name.endswith((".cil","_contexts",".sha256",".txt")) or
         name in ("precompiled_sepolicy","plat_sepolicy_vers.txt")))
 
+def verify_empty(tool,image,path,entry):
+    """Independently verify empty optional policy text; never relax generic donor reads."""
+    stat=command(tool,image,"stat "+path)
+    match=re.search(r"Inode:\s+(\d+)\s+Type:\s+(\w+)",stat.stdout)
+    size=re.search(r"\bSize:\s+(\d+)",stat.stdout)
+    if ("File not found" in stat.stderr or not match or not size
+            or match[2]!="regular" or int(match[1])!=entry.get("inode")
+            or int(size[1])!=0):
+        raise ValueError("Empty policy member identity mismatch: "+path)
+
+
 def observe(source,base):
     tool,image,scratch=source
     result={"status":"REVIEW_REQUIRED","root":base,"members":{},"directories":{},"bytes":0}
@@ -42,6 +53,10 @@ def observe(source,base):
             result["members"][member]=row
             if entry.get("type")!="regular":
                 row["reason"]="Nonregular policy member not followed"
+                continue
+            if entry.get("bytes")==0 and name.endswith((".cil","_contexts")):
+                verify_empty(tool,image,member,entry)
+                row.update(status="ORIGINAL_EMPTY_TEXT_ONLY",bytes=0,sha256=sha(b""))
                 continue
             raw=ext4_member(tool,image,member,MAX_MEMBER,scratch)
             if raw is None or not raw or len(raw)>MAX_TOTAL-result["bytes"]:
@@ -66,7 +81,11 @@ def observe(source,base):
                     if magic==0xf97cff8c and 1<=length<=64 and len(raw)>=12+length:
                         row["binary_policy_version"]=struct.unpack_from("<I",raw,8+length)[0]
             elif name.endswith(".cil"):
-                row["cil_text_observed"]=b"\0" not in raw
+                try:
+                    raw.decode("utf-8")
+                    row["cil_text_observed"]=b"\0" not in raw
+                except UnicodeError:
+                    row["cil_text_observed"]=False
     result["status"]="ORIGINAL_SPLIT_POLICY_METADATA_ONLY" if result["members"] else "NOT_FOUND"
     return result
 
@@ -117,10 +136,18 @@ def summarize(parts,source,factory):
                     versions.add(member["policy_version"])
                 if (re.sub(r"_[ab]$","",part)=="system" and "/mapping/" in path
                         and member.get("cil_text_observed") is True):
-                    candidate={"partition":part,"path":path,"sha256":member["sha256"]}
+                    inode=member.get("entry",{}).get("inode")
+                    candidate={"partition":part,"path":path,"sha256":member["sha256"],
+                               "inode":inode,"aliases":[path]}
                     bucket=mappings.setdefault(path.rsplit("/",1)[-1],[])
-                    if candidate not in bucket:
+                    same=next((x for x in bucket if x["partition"]==part
+                               and x["sha256"]==member["sha256"]
+                               and (x["path"]==path or
+                                    (type(inode) is int and inode>0 and x["inode"]==inode))),None)
+                    if same is None:
                         bucket.append(candidate)
+                    elif path not in same["aliases"]:
+                        same["aliases"].append(path)
                 if path.endswith("/precompiled_sepolicy"):
                     binaries.append({"partition":part,"path":path,"sha256":member["sha256"],
                                      "binary_policy_version":member.get("binary_policy_version")})
