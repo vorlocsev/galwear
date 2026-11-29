@@ -227,6 +227,11 @@ jobs:
                   sm=result["zygote_intake"]["service_manager_intake"]
                   (evidence/"service-manager-intake.json").write_text(json.dumps(sm,indent=2,sort_keys=True)+"\n")
                   print("WEAR51_SERVICE_MANAGER_INTAKE",json.dumps({k:v for k,v in sm.items() if k!="graph"},sort_keys=True))
+                  sm_link=result["zygote_intake"].get("service_manager_linker",{"status":"NOT_TESTED"})
+                  (evidence/"service-manager-linker.json").write_text(json.dumps(sm_link,indent=2,sort_keys=True)+"\n")
+                  print("WEAR51_SERVICE_MANAGER_LINKER",json.dumps({k:v for k,v in sm_link.items() if k not in ("staged_sha256","synthetic_config","case")},sort_keys=True))
+                  if "case" in sm_link:
+                      print("WEAR51_SERVICE_MANAGER_LINKER_CASE",json.dumps({k:v for k,v in sm_link["case"].items() if k!="logdw_records"},sort_keys=True))
                   graph=result["art_dependencies"]
                   startup=result["art_startup"]
                   (evidence/"art-startup.json").write_text(json.dumps(startup,indent=2,sort_keys=True)+"\n")
@@ -686,6 +691,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/zygote-dependencies.json
             ${{ runner.temp }}/wear51-evidence/classpath-fragments.json
             ${{ runner.temp }}/wear51-evidence/service-manager-intake.json
+            ${{ runner.temp }}/wear51-evidence/service-manager-linker.json
             ${{ runner.temp }}/wear51-evidence/zygote-linker.json
             ${{ runner.temp }}/wear51-evidence/full-system-payload.json
             ${{ runner.temp }}/wear51-evidence/full-system-runtime.json

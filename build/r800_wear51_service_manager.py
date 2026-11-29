@@ -107,3 +107,101 @@ def audit(sources):
     except ERRORS as exc:
         result["reason"]=str(exc)
     return result
+
+
+
+def evaluate_linker(rc,out,err,records,timeout,capped,staged):
+    """Require original resolved paths and all direct dependencies separately."""
+    combined=out+"\n"+err+"\n"+"\n".join(r["message"] for r in records)
+    resolved=re.findall(r"(?m)^\s*(\S+)\s+=>\s+(/\S+)\s+\(",out)
+    paths={p for _,p in resolved}
+    required={"/system/lib/libbinder.so","/system/lib/libselinux.so",
+              "/apex/com.android.runtime/lib/bionic/libc.so"}
+    marker=(rc==0 and required<=paths<=set(staged) and all(
+        p.rsplit("/",1)[-1]==n for n,p in resolved))
+    clean=not timeout and not capped and not re.search(
+        r"CANNOT LINK EXECUTABLE|cannot locate symbol|uncaught target signal|fatal signal|=>\s*not found",
+        combined,re.I)
+    return ("MARKER_PASS" if clean and marker else "REVIEW_REQUIRED"),marker,sorted(paths)
+
+
+def linker_probe(sources,closure,scratch,qemu_compare):
+    """Original linker --list only; never execute servicemanager main."""
+    import os
+    import json
+    from pathlib import Path
+    import shutil
+    import tempfile
+    from r800_wear51_art_probe import guest_path, zygote_config, run_case, LINKER, STUB
+    from r800_wear51_art_dependencies import MAX_OBJECTS, MAX_BYTES
+    result={"status":"REVIEW_REQUIRED","service_manager_started":False,
+            "context_manager_registered":False,"service_lookup_verified":False,
+            "selinux_policy_loaded":False,"safe_to_flash":False}
+    try:
+        if os.geteuid()==0 or closure["status"]!="ORIGINAL_SERVICE_MANAGER_STATIC_CANDIDATES_ONLY":
+            raise ValueError("Original static graph and non-root runner required")
+        graph=closure["graph"]
+        objects=graph["objects"]
+        if (graph["roots"]!=[ROOT] or graph["review"] or closure["unresolved"]
+                or any(not e["eligible_candidates"] for e in graph["edges"])
+                or not {ROOT,LINKER}<=objects.keys() or len(objects)>MAX_OBJECTS):
+            raise ValueError("Incomplete independent ServiceManager graph")
+        work=Path(qemu_compare)
+        qemu=work/"extracted/usr/bin/qemu-arm-static"
+        meta=json.loads((work/"comparator.json").read_text())
+        def sha(raw):
+            return hashlib.sha256(raw).hexdigest()
+        if (qemu.is_symlink() or not qemu.is_file() or sha(qemu.read_bytes())!=meta["qemu_sha256"]
+                or meta["host_install_performed"] is not False):
+            raise ValueError("QEMU comparator provenance mismatch")
+        if (subprocess.check_output([str(qemu),"--version"],text=True,timeout=10).splitlines()[0]!=meta["qemu_version"]
+                or not meta["qemu_version"].startswith("qemu-arm version 8.2.2")):
+            raise ValueError("Unexpected QEMU comparator version")
+        bwrap=shutil.which("bwrap")
+        if not bwrap:
+            raise ValueError("Sandbox unavailable")
+        with tempfile.TemporaryDirectory(prefix="wear51-sm-link-",dir=scratch) as tmp:
+            private=Path(tmp)
+            guest=private/"guest"
+            for path in ("system/bin","system/lib","dev","proc","tmp","data","linkerconfig"):
+                (guest/path).mkdir(parents=True,exist_ok=True)
+            (guest/"qemu").touch()
+            staged={}
+            total=0
+            for key,row in sorted(objects.items()):
+                if key==STUB:
+                    continue
+                label,path=key.split(":",1)
+                tool,image,workspace=sources[label]
+                raw=ext4_member(tool,image,path,MAX_MEMBER,workspace)
+                if raw is None or len(raw)!=row["bytes"] or sha(raw)!=row["sha256"]:
+                    raise ValueError("ServiceManager object digest mismatch: "+key)
+                total+=len(raw)
+                if total>MAX_BYTES:
+                    raise ValueError("ServiceManager staging budget exceeded")
+                rel=guest_path(key)
+                target=guest/rel.lstrip("/")
+                target.parent.mkdir(parents=True,exist_ok=True)
+                with target.open("xb") as stream:
+                    stream.write(raw)
+                target.chmod(0o555 if key in (ROOT,LINKER) else 0o444)
+                staged[rel]=row["sha256"]
+            (guest/"system/bin/linker").symlink_to("../../apex/com.android.runtime/bin/linker")
+            cfg=zygote_config(objects,service_manager=True)
+            (guest/"linkerconfig/ld.config.txt").write_text(cfg)
+            args=[guest_path(LINKER),"--list",guest_path(ROOT)]
+            case=run_case(str(qemu),bwrap,guest,private,"service-manager-linker-list",args,staged)
+            result.update(case=case,arguments=args,config_sha256=sha(cfg.encode()),
+                          synthetic_config=cfg,staged_sha256=staged,qemu_sha256=meta["qemu_sha256"])
+            if sha(qemu.read_bytes())!=meta["qemu_sha256"] or sha((guest/"linkerconfig/ld.config.txt").read_bytes())!=result["config_sha256"]:
+                raise ValueError("ServiceManager comparator or config changed")
+            for path,digest in staged.items():
+                if sha((guest/path.lstrip("/")).read_bytes())!=digest:
+                    raise ValueError("ServiceManager staged file changed")
+            result["missing_direct_sonames"]=sorted(set(objects[ROOT]["needed"])-
+                {p.rsplit("/",1)[-1] for p in case["resolved_paths"]})
+            if case["status"]=="MARKER_PASS" and not result["missing_direct_sonames"]:
+                result["status"]="ORIGINAL_SERVICE_MANAGER_LINKER_LIST_ONLY"
+    except ERRORS as exc:
+        result.update(status="REVIEW_REQUIRED",reason=str(exc))
+    return result

@@ -43,5 +43,31 @@ class ServiceManagerIntake(unittest.TestCase):
         self.assertFalse(r["mapping_selected"])
         self.assertFalse(r["vendor_policy_version_verified"])
 
+    def test_linker_list_checks_real_paths_without_service_start(self):
+        from r800_wear51_art_probe import guest_path, zygote_config, SERVICE_MANAGER
+        self.assertEqual(guest_path(SERVICE_MANAGER),m.PATH)
+        paths={"/system/lib/libbinder.so","/system/lib/libselinux.so",
+               "/apex/com.android.runtime/lib/bionic/libc.so"}
+        stdout="\n".join(p.rsplit("/",1)[-1]+" => "+p+" (0x1234)" for p in sorted(paths))
+        staged={p:"a"*64 for p in paths}
+        self.assertEqual(m.evaluate_linker(0,stdout,"",[],False,False,staged)[0],"MARKER_PASS")
+        for rc,out,err,timeout,capped in ((1,stdout,"",False,False),
+                (0,stdout,"cannot locate symbol",False,False),
+                (0,stdout+"\nlibbad.so => not found","",False,False),
+                (0,stdout,"",True,False),(0,stdout,"",False,True)):
+            self.assertEqual(m.evaluate_linker(rc,out,err,[],timeout,capped,staged)[0],"REVIEW_REQUIRED")
+        self.assertEqual(m.evaluate_linker(0,stdout,"",[],False,False,{})[0],"REVIEW_REQUIRED")
+        objs={SERVICE_MANAGER:{"soname":None,"needed":["libbinder.so","libc.so"]},
+              "system:/system/lib/libbinder.so":{"soname":"libbinder.so","needed":["libc.so"]},
+              "runtime:/bin/linker":{"soname":"ld-android.so"}}
+        objs.update({"runtime:/lib/bionic/"+n:{"soname":n} for n in ("libc.so","libm.so","libdl.so")})
+        with self.assertRaises(ValueError):
+            zygote_config(objs)
+        config=zygote_config(objs,service_manager=True)
+        self.assertIn("namespace.default.link.runtime.shared_libs = libc.so",config)
+        self.assertNotIn("allow_all_shared_libs",config)
+        with self.assertRaises(ValueError):
+            zygote_config(objs,service_manager=True,app_tool=True)
+
 if __name__=="__main__":
     unittest.main()

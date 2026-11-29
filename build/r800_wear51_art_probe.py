@@ -22,6 +22,7 @@ PREFIX={"art":"/apex/com.android.art","runtime":"/apex/com.android.runtime",
         "statsd":"/apex/com.android.os.statsd","i18n":"/apex/com.android.i18n",
         "neuralnetworks":"/apex/com.android.neuralnetworks","tethering":"/apex/com.android.tethering","system":""}
 LINKER="runtime:/bin/linker"
+SERVICE_MANAGER="system:/system/bin/servicemanager"
 DEX="art:/bin/dex2oat32"
 VM="art:/bin/dalvikvm32"
 STUB="system:/system/lib/ld-android.so"
@@ -46,7 +47,7 @@ def guest_path(key):
     label,path=key.split(":",1)
     if label not in PREFIX:
         raise ValueError("Unexpected provider label")
-    if key in (LINKER,DEX,VM,ZYGOTE_ROOT):
+    if key in (LINKER,DEX,VM,ZYGOTE_ROOT,SERVICE_MANAGER):
         return PREFIX[label]+path
     directory,name=path.rsplit("/",1)
     allowed={"art":{"/lib"},"statsd":{"/lib"},"i18n":{"/lib"},"neuralnetworks":{"/lib"},"tethering":{"/lib"},
@@ -194,12 +195,17 @@ def config(objects, *, vm_oat=False, public_preloads=()):
     return "\n".join(lines)+"\n"
 
 
-def zygote_config(objects,*,app_tool=False,public_preloads=(),boot_jni=False,connectivity_jni=False):
+def zygote_config(objects,*,app_tool=False,public_preloads=(),boot_jni=False,connectivity_jni=False,service_manager=False):
     """Separate synthetic System-default linker section; no process launch."""
+    if service_manager:
+        if SERVICE_MANAGER not in objects or ZYGOTE_ROOT in objects or app_tool or public_preloads or boot_jni or connectivity_jni:
+            raise ValueError("ServiceManager requires separate static root")
+    elif SERVICE_MANAGER in objects:
+        raise ValueError("ServiceManager excluded from baseline app_process graph")
     names={label:set() for label in PREFIX}
     for key,row in objects.items():
         guest_path(key)
-        if key in (ZYGOTE_ROOT,STUB):
+        if key in (ZYGOTE_ROOT,STUB) or (service_manager and key==SERVICE_MANAGER):
             continue
         name=row["soname"]
         if not isinstance(name,str) or not NAME.fullmatch(name):
@@ -889,6 +895,9 @@ def evaluate_case(name,rc,out,err,records,timeout,capped,staged):
                 all(path.rsplit("/",1)[-1]==soname for soname,path in resolved)
                 and not re.search(r"=>\s*not found",combined,re.I))
         return ("MARKER_PASS" if clean and marker else "REVIEW_REQUIRED"),marker,sorted(paths)
+    if name=="service-manager-linker-list":
+        from r800_wear51_service_manager import evaluate_linker
+        return evaluate_linker(rc,out,err,records,timeout,capped,staged)
     if name=="vm-linker-list":
         resolved=re.findall(r"(?m)^\s*(\S+)\s+=>\s+(/\S+)\s+\(",out)
         paths={path for _,path in resolved}
@@ -992,6 +1001,8 @@ def case_file_limit(name,boot_output=None):
 def run_case(qemu,bwrap,guest,scratch,name,args,staged,*,boot_output=None):
     if (name=="boot-image") != (boot_output is not None):
         raise ValueError("Explicit private output required only for boot image probe")
+    if name=="service-manager-linker-list" and args!=[guest_path(LINKER),"--list",guest_path(SERVICE_MANAGER)]:
+        raise ValueError("Only fixed ServiceManager linker-list command permitted")
     stdout=scratch/(name+".stdout")
     stderr=scratch/(name+".stderr")
     rc=None
@@ -1050,10 +1061,10 @@ def run_case(qemu,bwrap,guest,scratch,name,args,staged,*,boot_output=None):
     capped=log_capped or stream_capped or any(p.stat().st_size>=LIMIT for p in (stdout,stderr))
     def tail(path):
         with path.open("rb") as stream:
-            limit=128*1024 if name=="zygote-linker-list" else TAIL
+            limit=128*1024 if name in ("zygote-linker-list","service-manager-linker-list") else TAIL
             stream.seek(max(0,path.stat().st_size-limit))
             return stream.read(limit).decode("utf-8","replace")
-    if name=="zygote-linker-list" and any(p.stat().st_size>128*1024 for p in (stdout,stderr)):
+    if name in ("zygote-linker-list","service-manager-linker-list") and any(p.stat().st_size>128*1024 for p in (stdout,stderr)):
         capped=True
     out,err=tail(stdout),tail(stderr)
     if boot_output is not None:

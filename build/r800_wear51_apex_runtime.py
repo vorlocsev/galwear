@@ -144,6 +144,10 @@ def audit(image,pin,source,output,*,probe_art=False,qemu_compare=None):
         # Run after the fixed source inventory, before unrelated Tethering intake.
         from r800_wear51_service_manager import audit as service_manager_audit
         zygote["service_manager_intake"]=service_manager_audit(sources)
+        if probe_art and qemu_compare is not None:
+            from r800_wear51_service_manager import linker_probe as service_manager_linker
+            zygote["service_manager_linker"]=service_manager_linker(
+                sources,zygote["service_manager_intake"],scratch,qemu_compare)
         for reader in readers:
             reader.verify_unchanged()
         # Separate read-only classpath intake; never widen the existing ELF
