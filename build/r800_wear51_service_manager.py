@@ -19,6 +19,8 @@ CONFIGS=("/system/etc/init/servicemanager.rc",
 MAX_CONFIG=16*1024**2
 REQUIRED_SOURCES=frozenset({"system","runtime","art"})
 MAPPING="/system/etc/selinux/mapping"
+BOOTSTRAP_LINKER="/system/bin/bootstrap/linker"
+BOOTSTRAP_LIBS=tuple("/system/lib/bootstrap/"+n for n in ("libc.so","libdl.so","libdl_android.so","libm.so"))
 ERRORS=(OSError,ValueError,RuntimeError,KeyError,OverflowError,subprocess.SubprocessError)
 
 def config_evidence(source,path):
@@ -83,7 +85,29 @@ def bootstrap_inventory(source,original):
         row["elf"]=info
         row["status"]="ORIGINAL_BOOTSTRAP_LINKER_STATIC_ONLY" if info["abi"]=="arm" and info["elf_type"]=="ET_DYN" else "REVIEW_REQUIRED"
         libs=list_directory(tool,image,"/system/lib/bootstrap")
-        row["bootstrap_lib_directory"]={"status":libs["status"],"entries":sorted(libs["entries"])}
+        row["bootstrap_lib_directory"]={"status":libs["status"],"entries":sorted(libs["entries"]),
+                                        "types":{n:v.get("type") for n,v in libs["entries"].items()}}
+        row["library_members"]={}
+        for member in BOOTSTRAP_LIBS:
+            name=member.rsplit("/",1)[-1]
+            entry=libs["entries"].get(name,{})
+            record={"status":"REVIEW_REQUIRED","entry":entry}
+            row["library_members"][member]=record
+            if entry.get("type")!="regular":
+                record["reason"]="Expected original regular bootstrap library"
+                continue
+            data=ext4_member(tool,image,member,MAX_MEMBER,scratch)
+            if data is None:
+                record["reason"]="Original bootstrap library missing"
+                continue
+            elf=classify(member,data)
+            record["elf"]=elf
+            if elf["abi"]=="arm" and elf["elf_type"]=="ET_DYN" and elf["soname"]==name:
+                record["status"]="ORIGINAL_BOOTSTRAP_LIBRARY_STATIC_ONLY"
+        row["complete_original_bootstrap_set"]=(
+            row["status"]=="ORIGINAL_BOOTSTRAP_LINKER_STATIC_ONLY" and
+            set(row["library_members"])==set(BOOTSTRAP_LIBS) and
+            all(r["status"]=="ORIGINAL_BOOTSTRAP_LIBRARY_STATIC_ONLY" for r in row["library_members"].values()))
     except ERRORS as exc:
         row["reason"]=str(exc)
     return row

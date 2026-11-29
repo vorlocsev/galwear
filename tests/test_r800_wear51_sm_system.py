@@ -57,5 +57,26 @@ class SmSystem(unittest.TestCase):
         self.assertTrue(p.needs_explicit_linker(result,failure))
         self.assertFalse(p.needs_explicit_linker(result,failure.replace(p.ENOENT,b"other error")))
 
+    def test_bootstrap_payload_exact_original_set(self):
+        from unittest.mock import patch
+        from r800_wear51_service_manager import BOOTSTRAP_LINKER, BOOTSTRAP_LIBS
+        originals={path:path.encode() for path in (BOOTSTRAP_LINKER,*BOOTSTRAP_LIBS)}
+        def info(path):
+            return {"bytes":len(originals[path]),"sha256":p.sha(originals[path])}
+        inventory={"pt_interp":BOOTSTRAP_LINKER,"complete_original_bootstrap_set":True,
+                   "elf":info(BOOTSTRAP_LINKER),"library_members":{
+                       path:{"status":"ORIGINAL_BOOTSTRAP_LIBRARY_STATIC_ONLY","elf":info(path)}
+                       for path in BOOTSTRAP_LIBS}}
+        with patch.object(p,"ext4_member",side_effect=lambda t,i,path,limit,w:originals[path]):
+            rows=p.bootstrap_payload(("tool","img","scratch"),inventory,BOOTSTRAP_LINKER)
+            self.assertEqual(set(rows),set(originals))
+            self.assertEqual(rows[BOOTSTRAP_LINKER][2],0o555)
+            self.assertTrue(all(rows[path][2]==0o444 for path in BOOTSTRAP_LIBS))
+            with self.assertRaises(ValueError):
+                p.bootstrap_payload(("tool","img","scratch"),dict(inventory,complete_original_bootstrap_set=False),BOOTSTRAP_LINKER)
+            inventory["elf"]["sha256"]="0"*64
+            with self.assertRaises(ValueError):
+                p.bootstrap_payload(("tool","img","scratch"),inventory,BOOTSTRAP_LINKER)
+
 if __name__=="__main__":
     unittest.main()

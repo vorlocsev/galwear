@@ -78,6 +78,7 @@ class ServiceManagerIntake(unittest.TestCase):
         self.assertEqual(row["status"],"ORIGINAL_BOOTSTRAP_LINKER_STATIC_ONLY")
         self.assertFalse(row["bootstrap_linker_executed"])
         self.assertEqual(row["bootstrap_lib_directory"]["entries"],["libc.so"])
+        self.assertFalse(row["complete_original_bootstrap_set"])
 
 if __name__=="__main__":
     unittest.main()

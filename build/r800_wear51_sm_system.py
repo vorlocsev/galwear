@@ -65,6 +65,35 @@ def elf_interpreter(raw):
     return paths[0]
 
 
+def bootstrap_payload(system,inventory,interp):
+    """Only add a complete verified set. Never alias missing original bytes."""
+    from r800_wear51_service_manager import BOOTSTRAP_LINKER, BOOTSTRAP_LIBS
+    if interp!=BOOTSTRAP_LINKER or inventory.get("pt_interp")!=interp:
+        raise ValueError("Unexpected original bootstrap interpreter")
+    if inventory.get("complete_original_bootstrap_set") is not True:
+        raise ValueError("Original bootstrap set incomplete")
+    if set(inventory["library_members"])!=set(BOOTSTRAP_LIBS):
+        raise ValueError("Unexpected bootstrap library set")
+    tool,image,work=system
+    evidence={interp:inventory["elf"]}
+    for path in BOOTSTRAP_LIBS:
+        record=inventory["library_members"][path]
+        if record["status"]!="ORIGINAL_BOOTSTRAP_LIBRARY_STATIC_ONLY":
+            raise ValueError("Unverified original bootstrap library")
+        evidence[path]=record["elf"]
+    rows={}
+    total=0
+    for path,elf in evidence.items():
+        raw=ext4_member(tool,image,path,32*1024**2,work)
+        if raw is None or len(raw)!=elf["bytes"] or sha(raw)!=elf["sha256"]:
+            raise ValueError("Original bootstrap bytes changed: "+path)
+        total+=len(raw)
+        if total>32*1024**2:
+            raise ValueError("Bootstrap payload exceeds budget")
+        rows[path]=(raw,elf["sha256"],0o555 if path==interp else 0o444)
+    return rows
+
+
 def needs_explicit_linker(result,raw):
     return (result.get("status")=="REVIEW_REQUIRED" and result.get("negative_control_passed") is True
             and result.get("original_process_attempted") is True
@@ -158,6 +187,19 @@ def experiment(guest,scratch,link,closure,inputs,system):
             raise ValueError("Original executable identity mismatch")
         interp=elf_interpreter(payload[SERVICE])
         result["original_pt_interp"]=interp
+        # Direct kernel exec now uses the exact original interpreter when its
+        # complete early-init Bionic set is available. If not, retain the
+        # previous negative direct-exec and independent APEX comparison.
+        result["bootstrap_members"]={}
+        try:
+            rows=bootstrap_payload(system,closure.get("bootstrap_inventory",{}),interp)
+            if set(rows)&set(members) or sum(len(v[0]) for v in rows.values())>MAX_BYTES-total:
+                raise ValueError("Bootstrap payload overlaps or exceeds budget")
+            for path,(raw,pin,mode) in sorted(rows.items()):
+                add(path,raw,pin,mode)
+            result["bootstrap_members"]={p:members[p] for p in sorted(rows)}
+        except (OSError,ValueError,TypeError,RuntimeError,KeyError,subprocess.SubprocessError) as exc:
+            result["bootstrap_review"]=str(exc)
         result["pt_interp_staged"]=interp in members or interp=="/system/bin/linker"
         result["pt_interp_is_runtime_linker"]=interp==LINKER
         rows=archive_entries(members,payload)
@@ -194,12 +236,12 @@ def experiment(guest,scratch,link,closure,inputs,system):
                 validate_init(init)!=elf):
             result.update(status="REVIEW_REQUIRED",service_manager_started=False,
                           context_manager_registered=False,binder_ping_verified=False)
-        elif needs_explicit_linker(result,console):
+        elif result["pt_interp_staged"] or needs_explicit_linker(result,console):
             # Preserve the direct-exec outcome. A fresh VM changes only the
             # entrypoint, selecting the exact APEX linker that passed --list.
             compare={k:result[k] for k in ("kernel_sha256","init_sha256","initrd_sha256",
                     "servicemanager_sha256","payload_sha256","ram_mib","host_binder_used",
-                    "no_android_policy","no_property_service","original_pt_interp")}
+                    "no_android_policy","no_property_service","original_pt_interp","pt_interp_staged","bootstrap_members")}
             command=list(cmd)
             command[-1]+=" galwear.sm_explicit_linker=1"
             reason2,raw2=observe(command,scratch/"sm-explicit-linker-console.log")
