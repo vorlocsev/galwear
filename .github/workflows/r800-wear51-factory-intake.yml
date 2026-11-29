@@ -13,6 +13,8 @@ on:
       - build/r800_pixel_runtime_layout.py
       - build/r800_android_linker_audit.py
       - build/r800_wear51_apex_runtime.py
+      - build/r800_wear51_service_manager.py
+      - tests/test_r800_wear51_service_manager.py
       - build/r800_wear51_classpath.py
       - build/r800_wear51_apex_container.py
       - build/r800_wear51_art_dependencies.py
@@ -85,6 +87,8 @@ jobs:
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_art_boot_probe.py' -v
       - name: Verify original synthetic Java DEX fixture and VM controls
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_java_fixture.py' -v
+      - name: Verify original ServiceManager static intake contract
+        run: python3 -m unittest discover -s tests -p 'test_r800_wear51_service_manager.py' -v
       - name: Verify full-system launch contract
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_system_boot.py' -v
       - name: Prepare isolated COMPAT guest kernel and diagnostic PID1
@@ -220,6 +224,9 @@ jobs:
                   from r800_wear51_apex_runtime import audit as apex_audit
                   result=apex_audit(path,pin,source,root/"wear51-bionic",probe_art=True,qemu_compare=root/"qemu-noble")
                   (evidence/"apex-runtime.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+                  sm=result["zygote_intake"]["service_manager_intake"]
+                  (evidence/"service-manager-intake.json").write_text(json.dumps(sm,indent=2,sort_keys=True)+"\n")
+                  print("WEAR51_SERVICE_MANAGER_INTAKE",json.dumps({k:v for k,v in sm.items() if k!="graph"},sort_keys=True))
                   graph=result["art_dependencies"]
                   startup=result["art_startup"]
                   (evidence/"art-startup.json").write_text(json.dumps(startup,indent=2,sort_keys=True)+"\n")
@@ -678,6 +685,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/dalvikvm-static.json
             ${{ runner.temp }}/wear51-evidence/zygote-dependencies.json
             ${{ runner.temp }}/wear51-evidence/classpath-fragments.json
+            ${{ runner.temp }}/wear51-evidence/service-manager-intake.json
             ${{ runner.temp }}/wear51-evidence/zygote-linker.json
             ${{ runner.temp }}/wear51-evidence/full-system-payload.json
             ${{ runner.temp }}/wear51-evidence/full-system-runtime.json

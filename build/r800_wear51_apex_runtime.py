@@ -93,6 +93,8 @@ def audit(image,pin,source,output,*,probe_art=False,qemu_compare=None):
         snapshot_image(image,private,pin)
         sources={"system":(tool,private,scratch)}
         zygote=zygote_intake(sources["system"])
+        from r800_wear51_service_manager import audit as service_manager_audit
+        zygote["service_manager_intake"]=service_manager_audit(sources)
         readers=[]
         for module,(path,paths) in MODULES.items():
             row={"status":"REVIEW_REQUIRED","members":{}}
