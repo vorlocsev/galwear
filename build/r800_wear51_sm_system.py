@@ -20,6 +20,7 @@ from r800_framework_inventory import ext4_member
 SETUP=b"r800-sm: guest binder=ready selinux-policy=not-loaded"
 CONTROL=b"r800-sm: prelaunch ping=1"
 EVENT_LOOP=b"r800-sm: eventfd epoll roundtrip=PASS"
+KMSG=b"galwear-sm-kmsg: uid=1000 write=PASS"
 BEGIN=b"r800-sm: original servicemanager begin uid=1000 gid=1000"
 ALIVE=b"r800-sm: child alive at observation"
 STOP=b"r800-sm: child stopped by diagnostic"
@@ -106,12 +107,15 @@ def inspect_console(raw,*,explicit=False):
     lines=raw.replace(b"\r\n",b"\n").splitlines()
     result={"status":"REVIEW_REQUIRED","negative_control_passed":False,
             "original_process_attempted":False,"context_manager_registered":False,
+            "guest_kmsg_write_verified":False,
             "binder_ping_verified":False,"service_manager_started":False,
             "service_lookup_verified":False,"selinux_policy_loaded":False,
             "production_policy_verified":False,"android_boot_tested":False,
             "safe_to_flash":False}
     start=EXPECTED.rstrip(b"\n")
-    if any(lines.count(x)!=1 for x in (start,SETUP,EVENT_LOOP,CONTROL,BEGIN)):
+    if lines.count(KMSG)==1 and lines.count(SETUP)==1 and lines.count(EVENT_LOOP)==1:
+        result["guest_kmsg_write_verified"]=lines.index(SETUP)<lines.index(KMSG)<lines.index(EVENT_LOOP)
+    if not result["guest_kmsg_write_verified"] or any(lines.count(x)!=1 for x in (start,SETUP,EVENT_LOOP,CONTROL,BEGIN)):
         return result
     if not lines.index(start)<lines.index(SETUP)<lines.index(EVENT_LOOP)<lines.index(CONTROL)<lines.index(BEGIN):
         return result
@@ -128,6 +132,9 @@ def inspect_console(raw,*,explicit=False):
     exits=[(m[1].decode(),int(m[2])) for x in middle if (m:=EXIT.fullmatch(x))]
     result["ping_outcomes"]=pings
     result["child_outcome"]=exits
+    # Retain exact original Android log text only from the observed guest.
+    result["service_log_lines"]=[l.decode("utf-8","replace") for l in middle
+        if b"servicemanager" in l.lower() and not l.startswith(b"r800-sm:")][:64]
     result["alive_at_observation"]=middle.count(ALIVE)==1
     healthy=([l for l in lines if l.startswith(HEARTBEAT_PREFIX)]==
              [HEARTBEAT_PREFIX+b"00000001",HEARTBEAT_PREFIX+b"00000002"]

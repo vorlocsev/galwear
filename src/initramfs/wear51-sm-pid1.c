@@ -19,6 +19,7 @@
 #include <sys/mount.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -102,6 +103,33 @@ static int bounded_ping(void)
     return 2;
 }
 
+/* Android ServiceManager uses android::base::KernelLogger. Give only the
+ * isolated guest's system group write access to the actual kernel log
+ * device, and prove that the same unprivileged identity can emit a record.
+ * No host device, no synthetic logd and no changes to the service ELF. */
+static int guest_kmsg_probe(void)
+{
+    struct stat st;
+    if(lstat("/dev/kmsg",&st)||!S_ISCHR(st.st_mode)||
+       major(st.st_rdev)!=1||minor(st.st_rdev)!=11||
+       chown("/dev/kmsg",0,1000)||chmod("/dev/kmsg",0620))
+        return -1;
+    pid_t pid=fork();
+    if(pid==0){
+        if(setgroups(0,NULL)||setgid(1000)||setuid(1000))
+            _exit(1);
+        int fd=open("/dev/kmsg",O_WRONLY|O_CLOEXEC|O_NOFOLLOW);
+        const char message[]="<5>galwear-sm-kmsg: uid=1000 write=PASS\n";
+        if(fd<0||write(fd,message,sizeof(message)-1)!=(ssize_t)(sizeof(message)-1)||close(fd))
+            _exit(2);
+        _exit(0);
+    }
+    int status;
+    if(pid<0||waitpid(pid,&status,0)!=pid||!WIFEXITED(status)||WEXITSTATUS(status))
+        return -1;
+    return 0;
+}
+
 static int event_loop_probe(void)
 {
     int fd=eventfd(0,EFD_CLOEXEC|EFD_NONBLOCK);
@@ -150,6 +178,10 @@ int main(void)
     if(setrlimit(RLIMIT_CORE,&core))
         return 3;
     puts("r800-sm: guest binder=ready selinux-policy=not-loaded");
+    if(guest_kmsg_probe()){
+        perror("r800-sm: guest kmsg probe");
+        return 12;
+    }
     if(event_loop_probe()){
         perror("r800-sm: event loop");
         return 11;

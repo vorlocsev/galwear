@@ -12,7 +12,7 @@ class SmSystem(unittest.TestCase):
         def report(r):
             r=list(r)
             if p.SETUP in r:
-                r.insert(r.index(p.SETUP)+1,p.EVENT_LOOP)
+                r[r.index(p.SETUP)+1:r.index(p.SETUP)+1]=[p.KMSG,p.EVENT_LOOP]
             return p.inspect_console(b"\n".join(r))
         good=report(rows)
         self.assertTrue(good["context_manager_registered"])
@@ -48,10 +48,12 @@ class SmSystem(unittest.TestCase):
         rows=[p.EXPECTED.rstrip(b"\n"),p.SETUP,p.CONTROL,p.MODE,p.BEGIN,
               b"r800-sm: postlaunch ping=0",p.ALIVE,p.STOP,p.DONE,
               p.HEARTBEAT_PREFIX+b"00000001",p.HEARTBEAT_PREFIX+b"00000002"]
-        raw=b"\n".join(rows[:2]+[p.EVENT_LOOP]+rows[2:])
+        raw=b"\n".join(rows[:2]+[p.KMSG,p.EVENT_LOOP]+rows[2:])
+        self.assertFalse(p.inspect_console(raw.replace(p.KMSG,b"missing log"),explicit=True)["binder_ping_verified"])
+        self.assertTrue(p.inspect_console(raw,explicit=True)["guest_kmsg_write_verified"])
         self.assertFalse(p.inspect_console(raw)["binder_ping_verified"])
         self.assertTrue(p.inspect_console(raw,explicit=True)["binder_ping_verified"])
-        failure=b"\n".join(rows[:2]+[p.EVENT_LOOP]+rows[2:3]+[p.BEGIN,p.ENOENT,b"r800-sm: child exit=127",p.DONE]+rows[-2:])
+        failure=b"\n".join(rows[:2]+[p.KMSG,p.EVENT_LOOP]+rows[2:3]+[p.BEGIN,p.ENOENT,b"r800-sm: child exit=127",p.DONE]+rows[-2:])
         result=p.inspect_console(failure)
         result["stop_reason"]="two_heartbeats"
         self.assertTrue(p.needs_explicit_linker(result,failure))
