@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Independent original ServiceManager attempt without an Android policy.
+
+No fake manager, no host Binder, no policy bypass on physical hardware.
+Results describe only this intentionally incomplete generic COMPAT VM.
+"""
+import hashlib
+from pathlib import Path
+import re
+import subprocess
+from r800_wear51_system_payload import write_newc, verify_newc, archive_entries
+from r800_wear51_system_boot import observe
+from r800_qemu_system_init import create_archive, kernel_bytes, inspect_platform, FATAL
+from r800_initramfs_spec import validate_init
+from r800_qemu_guest_abi import verify_baseline, read_bounded_json
+from r800_qemu_user_init import EXPECTED, HEARTBEAT_PREFIX
+from r800_framework_inventory import ext4_member
+
+SETUP=b"r800-sm: guest binder=ready selinux-policy=not-loaded"
+CONTROL=b"r800-sm: prelaunch ping=1"
+BEGIN=b"r800-sm: original servicemanager begin uid=1000 gid=1000"
+ALIVE=b"r800-sm: child alive at observation"
+STOP=b"r800-sm: child stopped by diagnostic"
+DONE=b"r800-sm: observation complete"
+PING=re.compile(rb"r800-sm: postlaunch ping=([0-3])")
+EXIT=re.compile(rb"r800-sm: child (exit|signal)=([0-9]+)")
+RAM=768
+MAX_BYTES=128*1024**2
+SERVICE="/system/bin/servicemanager"
+CONFIG="/linkerconfig/ld.config.txt"
+CONTEXTS="/system/etc/selinux/plat_service_contexts"
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+def inspect_console(raw):
+    lines=raw.replace(b"\r\n",b"\n").splitlines()
+    result={"status":"REVIEW_REQUIRED","negative_control_passed":False,
+            "original_process_attempted":False,"context_manager_registered":False,
+            "binder_ping_verified":False,"service_manager_started":False,
+            "service_lookup_verified":False,"selinux_policy_loaded":False,
+            "production_policy_verified":False,"android_boot_tested":False,
+            "safe_to_flash":False}
+    start=EXPECTED.rstrip(b"\n")
+    if any(lines.count(x)!=1 for x in (start,SETUP,CONTROL,BEGIN)):
+        return result
+    if not lines.index(start)<lines.index(SETUP)<lines.index(CONTROL)<lines.index(BEGIN):
+        return result
+    result.update(negative_control_passed=True,original_process_attempted=True)
+    if lines.count(DONE)!=1 or lines.index(DONE)<=lines.index(BEGIN):
+        return result
+    a,b=lines.index(BEGIN),lines.index(DONE)
+    middle=lines[a+1:b]
+    pings=[int(m[1]) for x in middle if (m:=PING.fullmatch(x))]
+    exits=[(m[1].decode(),int(m[2])) for x in middle if (m:=EXIT.fullmatch(x))]
+    result["ping_outcomes"]=pings
+    result["child_outcome"]=exits
+    result["alive_at_observation"]=middle.count(ALIVE)==1
+    healthy=([l for l in lines if l.startswith(HEARTBEAT_PREFIX)]==
+             [HEARTBEAT_PREFIX+b"00000001",HEARTBEAT_PREFIX+b"00000002"]
+             and not any(l.startswith(HEARTBEAT_PREFIX) for l in lines[:b])
+             and not any(FATAL.search(l) for l in lines))
+    if healthy and 1<=len(pings)<=5 and pings[-1]==0 and 0 not in pings[:-1] and not exits and middle[-2:]==[ALIVE,STOP]:
+        result.update(status="VIRT_ORIGINAL_SM_BINDER_PING_WITHOUT_POLICY_ONLY",
+                      context_manager_registered=True,binder_ping_verified=True,
+                      service_manager_started=True)
+    return result
+
+def experiment(guest,scratch,link,closure,inputs,system):
+    result={"status":"REVIEW_REQUIRED","full_system_launched":False,
+            "service_manager_started":False,"context_manager_registered":False,
+            "service_lookup_verified":False,"selinux_policy_loaded":False,
+            "android_boot_tested":False,"host_binder_used":False,"safe_to_flash":False}
+    try:
+        if link["status"]!="ORIGINAL_SERVICE_MANAGER_LINKER_LIST_ONLY":
+            raise ValueError("Verified ServiceManager linker list required")
+        kernel=inputs/"kernel/arch/arm64/boot/Image"
+        digest=verify_baseline(inputs/"baseline.json",kernel)
+        cfg=read_bounded_json(inputs/"kernel/virt-config-evidence.json")
+        if (cfg.get("profile")!="compat" or cfg.get("arm32_compat_configured") is not True
+                or cfg.get("compiled_kernel_sha256")!=digest or cfg.get("safe_to_flash") is not False):
+            raise ValueError("Matching isolated COMPAT kernel required")
+        init=inputs/"sm-pid1/init"
+        elf=validate_init(init)
+        spec=read_bounded_json(inputs/"sm-pid1/initramfs-evidence.json")
+        if spec.get("status")!="NON_RELEASE_INITRAMFS_SPEC_ONLY" or spec.get("init")!=elf:
+            raise ValueError("ServiceManager PID1 provenance mismatch")
+        members,payload={},{}
+        total=0
+        def add(path,raw,digest,mode):
+            nonlocal total
+            if path in members or not raw or len(raw)>MAX_BYTES-total or sha(raw)!=digest:
+                raise ValueError("ServiceManager archive member mismatch: "+path)
+            members[path]={"mode":mode,"bytes":len(raw),"sha256":digest}
+            payload[path]=raw
+            total+=len(raw)
+        for path,digest0 in sorted(link["staged_sha256"].items()):
+            file=guest/path.lstrip("/")
+            if file.is_symlink() or not file.is_file() or file.resolve()!=guest.resolve()/path.lstrip("/"):
+                raise ValueError("Unexpected ServiceManager staged path")
+            if file.stat().st_size>MAX_BYTES-total:
+                raise ValueError("ServiceManager archive budget exceeded")
+            add(path,file.read_bytes(),digest0,0o555 if path in
+                (SERVICE,"/apex/com.android.runtime/bin/linker") else 0o444)
+        add(CONFIG,(guest/CONFIG.lstrip("/")).read_bytes(),link["config_sha256"],0o444)
+        tool,image,work=system
+        ctx=closure["configs"][CONTEXTS]
+        if ctx["status"]!="ORIGINAL_METADATA_ONLY":
+            raise ValueError("Original service contexts unavailable")
+        raw=ext4_member(tool,image,CONTEXTS,16*1024**2,work)
+        add(CONTEXTS,raw,ctx["sha256"],0o444)
+        if SERVICE not in members or members[SERVICE]["sha256"]!=closure["root_elf"]["sha256"]:
+            raise ValueError("Original executable identity mismatch")
+        rows=archive_entries(members,payload)
+        archive=scratch/"sm-private-payload.cpio"
+        write_newc(archive,rows)
+        payload_sha=verify_newc(archive,rows)
+        combined=scratch/"sm-private-initramfs.cpio"
+        with combined.open("xb") as out:
+            out.write(create_archive(init))
+            out.write(bytes((-out.tell())%4))
+            out.write(archive.read_bytes())
+        combined.chmod(0o400)
+        initrd_sha=sha(combined.read_bytes())
+        cmd=["qemu-system-aarch64","-machine","virt,gic-version=3,accel=tcg",
+             "-cpu","cortex-a53","-smp","2","-m",str(RAM)+"M",
+             "-nodefaults","-no-reboot","-display","none","-monitor","none",
+             "-serial","stdio","-nic","none","-kernel",str(kernel.resolve()),
+             "-initrd",str(combined.resolve()),"-append",
+             "console=ttyAMA0 rdinit=/init ro loglevel=7 panic=-1"]
+        result.update(full_system_launched=True,kernel_sha256=digest,init_sha256=elf["sha256"],
+                      payload_sha256=payload_sha,initrd_sha256=initrd_sha,member_count=len(members),
+                      servicemanager_sha256=members[SERVICE]["sha256"],ram_mib=RAM,
+                      original_service_contexts_sha256=ctx["sha256"],
+                      no_property_service=True,no_android_policy=True)
+        reason,console=observe(cmd,scratch/"sm-system-console.log")
+        result.update(inspect_console(console),stop_reason=reason,console_sha256=sha(console),
+                      console_bytes=len(console),console_tail=console[-24000:].decode("utf-8","replace"))
+        try:
+            result["platform"]=inspect_platform(console,ram_mib=RAM)
+        except ValueError as exc:
+            result["platform_review"]=str(exc)
+        if (reason!="two_heartbeats" or "platform" not in result or
+                sha(kernel_bytes(kernel))!=digest or sha(combined.read_bytes())!=initrd_sha or
+                validate_init(init)!=elf):
+            result.update(status="REVIEW_REQUIRED",service_manager_started=False,
+                          context_manager_registered=False,binder_ping_verified=False)
+    except (OSError,ValueError,TypeError,RuntimeError,KeyError,subprocess.SubprocessError) as exc:
+        result.update(status="REVIEW_REQUIRED",reason=str(exc),service_manager_started=False,
+                      context_manager_registered=False,binder_ping_verified=False)
+    return result
