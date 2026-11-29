@@ -16,6 +16,9 @@ on:
       - build/r800_wear51_service_manager.py
       - build/r800_wear51_selinux_intake.py
       - build/r800_wear51_selinux_compile.py
+      - build/r800_wear51_policy_boot.py
+      - tests/test_r800_wear51_policy_boot.py
+      - src/initramfs/android-stock-policy-probe.c
       - tests/test_r800_wear51_selinux_compile.py
       - tests/test_r800_wear51_selinux_intake.py
       - build/r800_wear51_sm_system.py
@@ -57,7 +60,7 @@ jobs:
   factory-intake:
     if: github.repository == 'vorlocsev/galwear' && github.ref_name == 'development/r800-integration-20261127'
     runs-on: ubuntu-22.04
-    timeout-minutes: 50
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v4
         with:
@@ -99,6 +102,8 @@ jobs:
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_selinux_intake.py' -v
       - name: Verify original selected CIL compile contract
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_selinux_compile.py' -v
+      - name: Verify original policy boot contract
+        run: python3 -m unittest discover -s tests -p 'test_r800_wear51_policy_boot.py' -v
       - name: Verify original ServiceManager static intake contract
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_service_manager.py' -v
       - name: Verify ServiceManager full-system diagnostic contract
@@ -120,10 +125,17 @@ jobs:
               apk add --no-cache clang19=19.1.4-r0 lld=19.1.4-r0 llvm19=19.1.4-r1 git make bash bc bison flex perl python3 openssl-dev elfutils-dev build-base linux-headers coreutils findutils
               git config --global --add safe.directory /scratch/source
               sh /repo/build/r800_initramfs_compile_smoke.sh /repo /scratch/baseline-init
+              git -C /scratch/source worktree add --detach /scratch/policy-source HEAD
+              git config --global --add safe.directory /scratch/policy-source
               sh /repo/build/r800_qemu_virt_compile.sh /scratch/source /repo /scratch/kernel /scratch/baseline-init/initramfs.list compat
+              sh /repo/build/r800_qemu_virt_compile.sh /scratch/policy-source /repo /scratch/policy-kernel /scratch/baseline-init/initramfs.list property
             '
           sudo apt-get install -y --no-install-recommends qemu-system-arm gcc-aarch64-linux-gnu libc6-dev-arm64-cross
           python3 build/r800_qemu_system_init.py --init "$out/baseline-init/init" --compile-evidence "$out/baseline-init/initramfs-evidence.json" --generic-kernel "$out/kernel/arch/arm64/boot/Image" --embedded-archive "$out/kernel/usr/initramfs_data.cpio" --out-dir "$out/baseline" --report "$out/baseline.json"
+          python3 build/r800_qemu_system_init.py --init "$out/baseline-init/init" --compile-evidence "$out/baseline-init/initramfs-evidence.json" --generic-kernel "$out/policy-kernel/arch/arm64/boot/Image" --embedded-archive "$out/policy-kernel/usr/initramfs_data.cpio" --out-dir "$out/policy-baseline" --report "$out/policy-baseline.json"
+          mkdir "$out/policy-pid1"
+          aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none src/initramfs/android-stock-policy-probe.c -o "$out/policy-pid1/init"
+          python3 build/r800_initramfs_spec.py --init "$out/policy-pid1/init" --list "$out/policy-pid1/initramfs.list" --report "$out/policy-pid1/initramfs-evidence.json"
           mkdir "$out/pid1"
           PYTHONPATH=build python3 build/r800_wear51_system_boot.py --header "$out/pid1/launch.h"
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -I"$out/pid1" src/initramfs/wear51-system-pid1.c -o "$out/pid1/init"
@@ -195,12 +207,14 @@ jobs:
                   "hardware_tested":False,"safe_to_flash":False}
           from r800_wear51_selinux_intake import inspect_partition as inspect_policy, summarize as summarize_policy
           from r800_wear51_selinux_compile import stage as stage_cil, compile_selected
+          from r800_wear51_policy_boot import stage_original, experiment as boot_policy
           import shutil
           cil_root=root/"private-cil"
           cil_root.mkdir(mode=0o700)
           policy_parts={}
           cil_rows=[]
           cil_errors=[]
+          policy_stage_errors=[]
           def inspect_one(name,path,pin):
               identity=inspect_partition(path,pin,name,source)
               report["partitions"][name]=identity
@@ -209,6 +223,10 @@ jobs:
                   cil_rows.extend(stage_cil(path,pin,policy_parts[name],cil_root))
               except (OSError,ValueError,RuntimeError,KeyError) as exc:
                   cil_errors.append({"partition":name,"reason":str(exc)})
+              try:
+                  stage_original(path,pin,policy_parts[name],cil_root)
+              except (OSError,ValueError,RuntimeError,KeyError) as exc:
+                  policy_stage_errors.append({"partition":name,"reason":str(exc)})
               if name in ("system","system_a","system_b") and identity["filesystem"]["kind"]=="EXT4":
                   runtime=audit(path,pin,source)
                   (evidence/"runtime-layout.json").write_text(json.dumps(runtime,indent=2,sort_keys=True)+"\n")
@@ -420,6 +438,10 @@ jobs:
               compiled["binary_equivalence_verified"]=False
               (evidence/"selinux-compile.json").write_text(json.dumps(compiled,indent=2,sort_keys=True)+"\n")
               print("WEAR51_SELINUX_COMPILE",json.dumps(compiled,sort_keys=True))
+              booted=boot_policy(policy,cil_root,root/"system-guest")
+              booted["stage_errors"]=policy_stage_errors
+              (evidence/"selinux-boot.json").write_text(json.dumps(booted,indent=2,sort_keys=True)+"\n")
+              print("WEAR51_SELINUX_BOOT",json.dumps(booted,sort_keys=True))
           finally:
               shutil.rmtree(cil_root)
           print("WEAR51_PARTITIONS",json.dumps({n:{"filesystem":v["filesystem"],"image_sha256":v["image_sha256"],"properties":v["properties"]["unique_values"]} for n,v in report["partitions"].items()},sort_keys=True))
@@ -751,6 +773,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/service-manager-system.json
             ${{ runner.temp }}/wear51-evidence/selinux-intake.json
             ${{ runner.temp }}/wear51-evidence/selinux-compile.json
+            ${{ runner.temp }}/wear51-evidence/selinux-boot.json
             ${{ runner.temp }}/wear51-evidence/zygote-linker.json
             ${{ runner.temp }}/wear51-evidence/full-system-payload.json
             ${{ runner.temp }}/wear51-evidence/full-system-runtime.json
