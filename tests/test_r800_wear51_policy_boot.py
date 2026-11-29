@@ -30,5 +30,26 @@ class PolicyBoot(unittest.TestCase):
             with self.assertRaises(ValueError):
                 p.verified_blob(inv,root)
 
+    def test_kernel_audit_separate_from_live_gate(self):
+        startup=b"Run /init as init process\n"+p.EXPECTED.rstrip(b"\n")+b"\n"
+        load=b"audit: type=1403 audit(0.280:2): auid=4294967295 ses=4294967295 lsm=selinux res=1\n"
+        denial=(b'audit: type=1400 audit(0.288:3): avc:  denied " {" write" } for " '
+                b'pid=1 comm="init" path="/dev/console" dev="rootfs" ino=1035 '
+                b'scontext=u:r:kernel:s0 tcontext=u:object_r:rootfs:s0 tclass=chr_file permissive=0\n')
+        positive=p.inspect_kernel_policy_audit(startup+load+denial)
+        self.assertTrue(positive["kernel_policy_load_audit_observed"])
+        self.assertTrue(positive["kernel_enforcing_console_denial_observed"])
+        self.assertTrue(positive["postload_console_blocked"])
+        for bad in (load+startup+denial,startup+load+load+denial,
+                    startup+load.replace(b"res=1",b"res=0")+denial):
+            self.assertFalse(p.inspect_kernel_policy_audit(bad)["kernel_policy_load_audit_observed"])
+        for bad in (startup+load+denial.replace(b"permissive=0",b"permissive=1"),
+                    startup+load+denial.replace(b"pid=1 ",b"pid=2 "),
+                    startup+denial+load,startup+load+denial.replace(b"/dev/console",b"/dev/null")):
+            self.assertFalse(p.inspect_kernel_policy_audit(bad)["kernel_enforcing_console_denial_observed"])
+        self.assertFalse(p.inspect_kernel_policy_audit(startup+load+denial+p.HEARTBEAT_PREFIX+b"00000001\n")["postload_console_blocked"])
+        with self.assertRaises(ValueError):
+            p.inspect_kernel_policy_audit(startup+load+denial+b"Kernel panic\n")
+
 if __name__=="__main__":
     unittest.main()

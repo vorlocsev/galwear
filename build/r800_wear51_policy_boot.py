@@ -15,7 +15,8 @@ from r800_qemu_android_stock_policy import archive_for, inspect_console
 from r800_qemu_guest_abi import verify_baseline
 from r800_qemu_property_kernel import verify_config
 from r800_qemu_rootfs_preflight import command, verify_archive
-from r800_qemu_system_init import observe_boot, kernel_bytes
+from r800_qemu_system_init import observe_boot, kernel_bytes, classify_console, MAX_LOG
+from r800_qemu_user_init import EXPECTED, HEARTBEAT_PREFIX
 
 def sha(raw):
     return hashlib.sha256(raw).hexdigest()
@@ -59,10 +60,45 @@ def verified_blob(inventory,root):
         raise ValueError("Staged original policy changed")
     return raw
 
+def inspect_kernel_policy_audit(log):
+    """Narrow kernel-console observations, not a replacement for live PID1 proof."""
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    result={"kernel_policy_load_audit_observed":False,
+            "kernel_enforcing_console_denial_observed":False,
+            "postload_console_blocked":False}
+    startup=EXPECTED.rstrip(b"\n")
+    if lines.count(startup)!=1:
+        return result
+    idx=lines.index(startup)
+    if not any(b"Run /init as init process" in line for line in lines[:idx]):
+        return result
+    classify_console(lines)
+    late=[re.sub(rb"^\[\s*[0-9]+\.[0-9]+\]\s*",b"",line) for line in lines[idx+1:]]
+    loads=[i for i,line in enumerate(late)
+           if re.fullmatch(rb"audit: type=1403 audit\([0-9]+\.[0-9]+:[0-9]+\): .*?\blsm=selinux res=1",line)]
+    all_loads=[line for line in late if line.startswith(b"audit: type=1403 ")]
+    if len(loads)!=1 or len(all_loads)!=1:
+        return result
+    result["kernel_policy_load_audit_observed"]=True
+    after=late[loads[0]+1:]
+    denial=re.compile(rb'^audit: type=1400 audit\([0-9]+\.[0-9]+:[0-9]+\): '
+                      rb'avc:\s+denied\s+"?\s*\{\s*"?\s*write\s*"?\s*\}\s*"?\s+for\s+"?\s*'
+                      rb'pid=1 comm="init" path="/dev/console" .*'
+                      rb'\bscontext=u:r:kernel:s0 tcontext=u:object_r:rootfs:s0 '
+                      rb'tclass=chr_file permissive=0$')
+    denied=any(denial.fullmatch(line) for line in after)
+    result["kernel_enforcing_console_denial_observed"]=denied
+    result["postload_console_blocked"]=(denied and
+        not any(line.startswith(HEARTBEAT_PREFIX) for line in after))
+    return result
+
 def experiment(inventory,root,inputs):
     result={"status":"REVIEW_REQUIRED","source_sha":inventory["source_sha"],
             "factory_sha256":inventory["factory_sha256"],"policy_loaded":False,
             "enforcing_verified":False,"android_init_started":False,
+            "kernel_policy_load_audit_observed":False,
+            "kernel_enforcing_console_denial_observed":False,
+            "postload_console_blocked":False,
             "service_manager_started":False,"device_contacted":False,
             "exynos9110_emulated":False,"safe_to_flash":False}
     try:
@@ -85,15 +121,25 @@ def experiment(inventory,root,inputs):
             result.update(policy_sha256=sha(raw),generic_kernel_sha256=pin,
                           config_sha256=cfg["config_sha256"],init_sha256=init_sha,
                           archive_sha256=sha(archive),guest_launch_attempted=True)
+            observation_error=None
             try:
                 observed=observe_boot(command(image,cpio),log)
                 markers=inspect_console(log.read_bytes())
+            except ValueError as exc:
+                observation_error=exc
             finally:
-                if log.is_file():
+                if log.is_file() and log.stat().st_size<=MAX_LOG:
                     result["console_tail"]=log.read_bytes()[-8192:].decode("utf-8","replace")
             verify_archive(cpio,archive)
             if sha(kernel_bytes(image))!=pin or verified_blob(inventory,root)!=raw:
                 raise ValueError("Guest inputs changed")
+            if observation_error is not None:
+                # A stalled output channel is not a successful live boot gate.
+                # Preserve narrower kernel evidence only for this known failure.
+                if str(observation_error)=="Live heartbeat stalled" and log.is_file() and log.stat().st_size<=MAX_LOG:
+                    result.update(inspect_kernel_policy_audit(log.read_bytes()))
+                raise observation_error
+            result.update(inspect_kernel_policy_audit(log.read_bytes()))
             result.update(observed,**markers,status="VIRT_WEAR51_ORIGINAL_POLICY_LOAD_ONLY",
                           policy_loaded=True,enforcing_verified=True)
     except (OSError,ValueError,TypeError,KeyError,IndexError,RuntimeError,subprocess.SubprocessError) as exc:
