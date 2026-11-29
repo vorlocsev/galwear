@@ -113,6 +113,8 @@ jobs:
       - name: Verify ServiceManager full-system diagnostic contract
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_sm_system.py' -v
       - name: Test ServiceManager platform-labeled image intake
+        env:
+          GALWEAR_REQUIRE_EXT4_TEST: '1'
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_sm_labeled_image.py' -v
       - name: Verify full-system launch contract
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_system_boot.py' -v

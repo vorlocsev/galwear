@@ -16,6 +16,44 @@ class LabeledImageTests(unittest.TestCase):
             for raw in (b"",b"small",data):
                 self.assertEqual(m.stream_sha256(io.BytesIO(raw)),m.sha(raw))
 
+    def test_mke2fs_version_and_features(self):
+        old,options=m.mkfs_options("mke2fs 1.46.5 (30-Dec-2021)\n")
+        self.assertEqual(old,"1.46.5")
+        self.assertNotIn("orphan_file",options)
+        self.assertIn("^orphan_file",m.mkfs_options("mke2fs 1.47.0\n")[1])
+        for bad in ("unknown","mke2fs 1.45.0"):
+            with self.assertRaises(ValueError):
+                m.mkfs_options(bad)
+        good="Filesystem features: ext_attr filetype extent\nBlock size: 4096\n"
+        self.assertEqual(m.inspect_ext4_features(good),["ext_attr","extent","filetype"])
+        for bad in (good.replace("extent","extent orphan_file"),
+                    good.replace("extent","extent metadata_csum"),
+                    good.replace("extent",""),good.replace("4096","1024")):
+            with self.assertRaises(ValueError):
+                m.inspect_ext4_features(bad)
+
+    def test_real_ext4_roundtrip(self):
+        import os
+        import shutil
+        tools=("mke2fs","debugfs","e2fsck","dumpe2fs")
+        if not all(shutil.which(x) for x in tools):
+            if os.environ.get("GALWEAR_REQUIRE_EXT4_TEST")=="1":
+                self.fail("Required ext4 tools unavailable")
+            self.skipTest("Ext4 tools unavailable outside donor CI")
+        data=b"synthetic executable fixture"
+        contexts=(b"/system(/.*)? u:object_r:system_file:s0\n"
+                  b"/system/bin/servicemanager u:object_r:servicemanager_exec:s0\n")
+        members={m.SERVICE:{"bytes":len(data),"sha256":m.sha(data),"mode":0o555}}
+        with tempfile.TemporaryDirectory() as tmp:
+            result=m.prepare(members,{m.SERVICE:data},contexts,m.sha(contexts),Path(tmp))
+            self.assertEqual(result["status"],"PRIVATE_SM_ORIGINAL_APEX_PLATFORM_LABELED_EXT4_READBACK_ONLY",result)
+            self.assertTrue(result["xattr_readback_verified"])
+            self.assertTrue(result["payload_readback_verified"])
+            self.assertTrue(result["ownership_readback_verified"])
+            self.assertFalse(result["guest_mounted"])
+            self.assertFalse(result["safe_to_flash"])
+            self.assertEqual(list(Path(tmp).iterdir()),[])
+
     def test_platform_lookup_precedence(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)/"file_contexts"

@@ -160,6 +160,37 @@ def original_apex_labels(paths,members,sources):
                 raise ValueError("Original APEX source changed")
     return labels,raw_labels,evidence
 
+# Kernel 4.19-compatible feature subset, checked against the actual superblock.
+EXT4_ALLOWED_FEATURES=frozenset("""
+has_journal ext_attr resize_inode dir_index filetype extent flex_bg
+sparse_super large_file huge_file dir_nlink extra_isize uninit_bg
+""".split())
+EXT4_REQUIRED_FEATURES=frozenset(("ext_attr","filetype","extent"))
+
+def mkfs_options(version_output):
+    match=re.search(r"(?m)^mke2fs (\d+)\.(\d+)(?:\.(\d+))?\b",version_output)
+    if not match:
+        raise ValueError("Unrecognized mke2fs version")
+    version=tuple(int(x or 0) for x in match.groups())
+    if version<(1,46,0):
+        raise ValueError("Unsupported old mke2fs version")
+    # orphan_file was added in e2fsprogs 1.47. Older tools reject even
+    # a request to disable an unknown feature.
+    disabled=["^64bit","^metadata_csum","^metadata_csum_seed"]
+    if version>=(1,47,0):
+        disabled.append("^orphan_file")
+    return ".".join(str(x) for x in version),",".join(disabled)
+
+def inspect_ext4_features(output):
+    rows=re.findall(r"(?m)^Filesystem features:\s*([^\r\n]+)$",output)
+    blocks=re.findall(r"(?m)^Block size:\s*(\d+)\s*$",output)
+    if len(rows)!=1 or blocks!=["4096"]:
+        raise ValueError("Incomplete EXT4 superblock evidence")
+    features=set(rows[0].split())
+    if not EXT4_REQUIRED_FEATURES<=features or not features<=EXT4_ALLOWED_FEATURES:
+        raise ValueError("EXT4 features outside kernel 4.19 subset: "+str(sorted(features)))
+    return sorted(features)
+
 def prepare(members,payload,contexts,context_pin,scratch,*,sources=None):
     result={"status":"REVIEW_REQUIRED","host_mounted":False,
             "guest_mounted":False,"service_manager_started":False,
@@ -169,7 +200,7 @@ def prepare(members,payload,contexts,context_pin,scratch,*,sources=None):
         paths,total=validate_members(members,payload)
         if not 0<len(contexts)<=MAX_CONTEXTS or sha(contexts)!=context_pin or b"\0" in contexts:
             raise ValueError("Original platform context identity mismatch")
-        tools={name:shutil.which(name) for name in ("mke2fs","debugfs","e2fsck")}
+        tools={name:shutil.which(name) for name in ("mke2fs","debugfs","e2fsck","dumpe2fs")}
         if not all(tools.values()):
             raise ValueError("Required ext4 tools unavailable")
         result["platform_file_contexts_sha256"]=context_pin
@@ -207,9 +238,15 @@ def prepare(members,payload,contexts,context_pin,scratch,*,sources=None):
             # Fixed bounded regular file; old-kernel-compatible feature set.
             with image.open("xb") as out:
                 out.truncate(192*1024**2)
+            version=subprocess.run([tools["mke2fs"],"-V"],check=True,capture_output=True,
+                                   text=True,timeout=10)
+            release,options=mkfs_options(version.stdout+"\n"+version.stderr)
+            result.update(mke2fs_version=release,mke2fs_feature_options=options)
             subprocess.run([tools["mke2fs"],"-q","-F","-t","ext4","-b","4096",
-                            "-O","^64bit,^metadata_csum,^metadata_csum_seed,^orphan_file",
-                            "-d",str(tree),str(image)],check=True,capture_output=True,timeout=60)
+                            "-O",options,"-d",str(tree),str(image)],check=True,capture_output=True,timeout=60)
+            superblock=subprocess.run([tools["dumpe2fs"],"-h",str(image)],check=True,
+                                     capture_output=True,text=True,timeout=10).stdout
+            result["ext4_features"]=inspect_ext4_features(superblock)
             script=root/"label.commands"
             label_files={}
             commands=[]
@@ -261,4 +298,11 @@ def prepare(members,payload,contexts,context_pin,scratch,*,sources=None):
                           synthetic_linker_config_included="/linkerconfig/ld.config.txt" in members)
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
+        if isinstance(exc,subprocess.CalledProcessError):
+            for name in ("stdout","stderr"):
+                value=getattr(exc,name,None)
+                if isinstance(value,bytes):
+                    value=value.decode("utf-8","replace")
+                if isinstance(value,str):
+                    result["tool_"+name]=value[-2048:]
     return result
