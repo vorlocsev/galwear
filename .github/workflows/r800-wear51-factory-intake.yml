@@ -17,6 +17,8 @@ on:
       - build/r800_wear51_apex_container.py
       - build/r800_wear51_art_dependencies.py
       - build/r800_wear51_art_probe.py
+      - build/r800_wear51_system_payload.py
+      - tests/test_r800_wear51_system_payload.py
       - build/r800_wear51_vm_probe.py
       - build/r800_wear51_java_fixture.py
       - tests/test_r800_wear51_java_fixture.py
@@ -74,6 +76,8 @@ jobs:
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_art_dependencies.py' -v
       - name: Test ART startup probe namespace and path validation
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_art_probe.py' -v
+      - name: Verify private full-system payload contract
+        run: python3 -m unittest discover -s tests -p 'test_r800_wear51_system_payload.py' -v
       - name: Verify experimental ART boot image probe
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_art_boot_probe.py' -v
       - name: Verify original synthetic Java DEX fixture and VM controls
@@ -258,11 +262,15 @@ jobs:
                   print("WEAR51_ZYGOTE_LINKER",json.dumps({k:v for k,v in zl.items() if k not in ("staged_sha256","synthetic_config","case","app_process_tool")},sort_keys=True))
                   if "app_process_tool" in zl:
                       app=zl["app_process_tool"]
-                      print("WEAR51_APP_PROCESS_TOOL",json.dumps({k:v for k,v in app.items() if k not in ("case","property_case","property_fsize_case","framework_case","framework_version_case","connectivity_case","connectivity_jni_case","art_jars","locale_data","icu_jar","staged_sha256","connectivity_jni_staged_sha256")},sort_keys=True))
+                      print("WEAR51_APP_PROCESS_TOOL",json.dumps({k:v for k,v in app.items() if k not in ("case","property_case","property_fsize_case","framework_case","framework_version_case","connectivity_case","connectivity_jni_case","art_jars","locale_data","icu_jar","staged_sha256","connectivity_jni_staged_sha256","full_system_payload")},sort_keys=True))
                       if "case" in app:
                           print("WEAR51_APP_PROCESS_TOOL_CASE",json.dumps({k:v for k,v in app["case"].items() if k!="logdw_records"},sort_keys=True))
                           for record in app["case"].get("logdw_records",[])[:32]:
                               print("WEAR51_APP_PROCESS_TOOL_LOGDW",json.dumps(record,sort_keys=True))
+                      if "full_system_payload" in app:
+                          payload=app["full_system_payload"]
+                          (evidence/"full-system-payload.json").write_text(json.dumps(payload,indent=2,sort_keys=True)+"\n")
+                          print("WEAR51_FULL_SYSTEM_PAYLOAD",json.dumps({k:v for k,v in payload.items() if k!="members"},sort_keys=True))
                       for field,prefix in (("property_case","WEAR51_APP_PROCESS_PROPERTY"),("property_fsize_case","WEAR51_APP_PROCESS_PROPERTY_FSIZE"),("framework_case","WEAR51_APP_PROCESS_FRAMEWORK"),("framework_version_case","WEAR51_APP_PROCESS_FRAMEWORK_VERSION"),("connectivity_case","WEAR51_APP_PROCESS_CONNECTIVITY"),("connectivity_jni_case","WEAR51_APP_PROCESS_CONNECTIVITY_JNI")):
                           if field in app:
                               print(prefix+"_CASE",json.dumps({k:v for k,v in app[field].items() if k!="logdw_records"},sort_keys=True))
@@ -599,6 +607,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/zygote-dependencies.json
             ${{ runner.temp }}/wear51-evidence/classpath-fragments.json
             ${{ runner.temp }}/wear51-evidence/zygote-linker.json
+            ${{ runner.temp }}/wear51-evidence/full-system-payload.json
             ${{ runner.temp }}/wear51-evidence/java-vm-probe.json
             ${{ runner.temp }}/wear51-evidence/qemu-comparator.json
             ${{ runner.temp }}/wear51-evidence/hal-compile.json

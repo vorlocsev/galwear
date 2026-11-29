@@ -769,6 +769,10 @@ def app_process_tool(sources,guest,scratch,qemu,bwrap,staged,*,cp_sources=None,c
                                 raise ValueError("Original framework archive changed")
                             if result["connectivity_jni_case"]["status"]=="APP_PROCESS_JAVA_MARKER_PASS":
                                 result.update(status="APP_PROCESS_CONNECTIVITY_JNI_FIXTURE_ONLY",java_code_executed=True)
+                            else:
+                                from r800_wear51_system_payload import prepare, binder_boundary
+                                if binder_boundary(result["connectivity_jni_case"]):
+                                    result["full_system_payload"]=prepare(guest,scratch,result)
     except (OSError,ValueError,RuntimeError,KeyError,OverflowError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
     return result
