@@ -129,12 +129,16 @@ jobs:
               sh /repo/build/r800_initramfs_compile_smoke.sh /repo /scratch/baseline-init
               git -C /scratch/source worktree add --detach /scratch/policy-source HEAD
               git config --global --add safe.directory /scratch/policy-source
+              git -C /scratch/source worktree add --detach /scratch/compat-policy-source HEAD
+              git config --global --add safe.directory /scratch/compat-policy-source
               sh /repo/build/r800_qemu_virt_compile.sh /scratch/source /repo /scratch/kernel /scratch/baseline-init/initramfs.list compat
               sh /repo/build/r800_qemu_virt_compile.sh /scratch/policy-source /repo /scratch/policy-kernel /scratch/baseline-init/initramfs.list property
+              sh /repo/build/r800_qemu_virt_compile.sh /scratch/compat-policy-source /repo /scratch/compat-policy-kernel /scratch/baseline-init/initramfs.list compat-policy
             '
           sudo apt-get install -y --no-install-recommends qemu-system-arm gcc-aarch64-linux-gnu libc6-dev-arm64-cross
           python3 build/r800_qemu_system_init.py --init "$out/baseline-init/init" --compile-evidence "$out/baseline-init/initramfs-evidence.json" --generic-kernel "$out/kernel/arch/arm64/boot/Image" --embedded-archive "$out/kernel/usr/initramfs_data.cpio" --out-dir "$out/baseline" --report "$out/baseline.json"
           python3 build/r800_qemu_system_init.py --init "$out/baseline-init/init" --compile-evidence "$out/baseline-init/initramfs-evidence.json" --generic-kernel "$out/policy-kernel/arch/arm64/boot/Image" --embedded-archive "$out/policy-kernel/usr/initramfs_data.cpio" --out-dir "$out/policy-baseline" --report "$out/policy-baseline.json"
+          python3 build/r800_qemu_system_init.py --init "$out/baseline-init/init" --compile-evidence "$out/baseline-init/initramfs-evidence.json" --generic-kernel "$out/compat-policy-kernel/arch/arm64/boot/Image" --embedded-archive "$out/compat-policy-kernel/usr/initramfs_data.cpio" --out-dir "$out/compat-policy-baseline" --report "$out/compat-policy-baseline.json"
           mkdir "$out/policy-pid1"
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none src/initramfs/android-stock-policy-probe.c -o "$out/policy-pid1/init"
           python3 build/r800_initramfs_spec.py --init "$out/policy-pid1/init" --list "$out/policy-pid1/initramfs.list" --report "$out/policy-pid1/initramfs-evidence.json"
@@ -459,6 +463,8 @@ jobs:
                   policy,cil_root,root/"system-guest",console_mode="labeled-devtmpfs")
               booted["init_domain_comparison"]=experiment_init_transition(
                   policy,cil_root,root/"system-guest",permissions)
+              booted["compat_policy_init_comparison"]=experiment_init_transition(
+                  policy,cil_root,root/"system-guest",permissions,profile="compat-policy")
               booted["stage_errors"]=policy_stage_errors
               (evidence/"selinux-boot.json").write_text(json.dumps(booted,indent=2,sort_keys=True)+"\n")
               print("WEAR51_SELINUX_BOOT",json.dumps(booted,sort_keys=True))

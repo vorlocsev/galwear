@@ -13,7 +13,7 @@ from r800_android_sepolicy_audit import header, MAX_POLICY
 from r800_wear51_selinux_intake import original_member
 from r800_qemu_android_stock_policy import archive_for, inspect_console
 from r800_qemu_selinux_transition import make_archive
-from r800_qemu_guest_abi import verify_baseline
+from r800_qemu_guest_abi import verify_baseline, read_bounded_json
 from r800_qemu_property_kernel import verify_config
 from r800_qemu_rootfs_preflight import command, verify_archive
 from r800_qemu_system_init import observe_boot, kernel_bytes, classify_console, MAX_LOG
@@ -142,13 +142,28 @@ def inspect_init_transition(log):
     return {"init_domain_entered":True,"diagnostic_executable_only":True,
             "kmsg_diagnostics_verified":True,"android_init_started":False}
 
-def experiment_init_transition(inventory,root,inputs,permissions):
+def verify_compat_policy_config(cfg,pin):
+    from r800_qemu_virt_contract import PROPERTY_REQUIRED, PROPERTY_FORBIDDEN, NO_BLOCK_TRANSPORT
+    if (cfg.get("status")!="VIRT_CONFIG_STATIC_ONLY" or cfg.get("profile")!="compat-policy"
+            or cfg.get("compiled_kernel_sha256")!=pin or cfg.get("safe_to_flash") is not False
+            or cfg.get("arm32_compat_configured") is not True
+            or cfg.get("eventfd_configured") is not True or cfg.get("epoll_configured") is not True
+            or cfg.get("property_event_loop_configured") is not True
+            or not set(PROPERTY_REQUIRED+("COMPAT",))<=set(cfg.get("required",[]))
+            or not set(PROPERTY_FORBIDDEN+NO_BLOCK_TRANSPORT)<=set(cfg.get("disabled",[]))):
+        raise ValueError("Matching isolated SELinux COMPAT configuration required")
+    return cfg
+
+def experiment_init_transition(inventory,root,inputs,permissions,*,profile="property"):
     result={"status":"REVIEW_REQUIRED","source_sha":inventory["source_sha"],
             "factory_sha256":inventory["factory_sha256"],"init_domain_entered":False,
             "policy_loaded":False,"enforcing_verified":False,"android_init_started":False,
             "service_manager_started":False,"device_contacted":False,
             "exynos9110_emulated":False,"safe_to_flash":False}
+    result["kernel_profile"]=profile
     try:
+        if profile not in ("property","compat-policy"):
+            raise ValueError("Unsupported transition kernel profile")
         raw=verified_blob(inventory,root)
         required=set(TRANSITION_ALLOW_CHECKS[:5])
         observed={(x["source"],x["target"],x["class"],x["permission"])
@@ -163,9 +178,14 @@ def experiment_init_transition(inventory,root,inputs,permissions):
             raise ValueError("Matching original kernel-to-init rule evidence required")
         contexts=verified_transition_contexts(inventory,root)
         result.update(contexts)
-        kernel=inputs/"policy-kernel/arch/arm64/boot/Image"
-        pin=verify_baseline(inputs/"policy-baseline.json",kernel)
-        cfg=verify_config(inputs/"policy-kernel/virt-config-evidence.json",pin)
+        directory="compat-policy-kernel" if profile=="compat-policy" else "policy-kernel"
+        baseline="compat-policy-baseline.json" if profile=="compat-policy" else "policy-baseline.json"
+        kernel=inputs/directory/"arch/arm64/boot/Image"
+        pin=verify_baseline(inputs/baseline,kernel)
+        cfg_path=inputs/directory/"virt-config-evidence.json"
+        cfg=(verify_compat_policy_config(read_bounded_json(cfg_path),pin)
+             if profile=="compat-policy" else verify_config(cfg_path,pin))
+        result["arm32_compat_configured"]=cfg.get("arm32_compat_configured") is True
         pid1=inputs/"policy-pid1-transition"
         archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",raw,{})
         with tempfile.TemporaryDirectory(prefix="wear51-init-transition-",dir=root) as tmp:
@@ -181,7 +201,12 @@ def experiment_init_transition(inventory,root,inputs,permissions):
                           archive_sha256=sha(archive),guest_launch_attempted=True)
             try:
                 live=observe_boot(command(image,cpio),log)
-                markers=inspect_init_transition(log.read_bytes())
+                data=log.read_bytes()
+                markers=inspect_init_transition(data)
+                if profile=="compat-policy":
+                    if b"CPU features: detected: 32-bit EL0 Support" not in data:
+                        raise ValueError("Missing guest ARM32 EL0 capability evidence")
+                    markers["arm32_el0_log_observed"]=True
             finally:
                 if log.is_file() and log.stat().st_size<=MAX_LOG:
                     result["console_tail"]=log.read_bytes()[-8192:].decode("utf-8","replace")

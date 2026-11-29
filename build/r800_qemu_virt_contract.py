@@ -33,12 +33,14 @@ NO_BLOCK_TRANSPORT = ("VIRTIO_BLK", "VIRTIO_MMIO", "EXT4_FS")
 
 
 def inspect(text: str, source: str, profile: str = "minimal") -> dict:
-    if profile not in ("minimal", "property", "block", "compat"):
+    if profile not in ("minimal", "property", "block", "compat", "compat-policy"):
         raise ValueError("Unknown virt profile")
-    property_profile = profile in ("property", "block")
+    property_profile = profile in ("property", "block", "compat-policy")
     required = REQUIRED + (PROPERTY_REQUIRED if property_profile else ())
     if profile == "compat":
         required += ("COMPAT", "EVENTFD", "EPOLL")
+    if profile == "compat-policy":
+        required += ("COMPAT",)
     if profile == "block":
         required += BLOCK_REQUIRED
     forbidden = (tuple(key for key in FORBIDDEN if key != "NET") + PROPERTY_FORBIDDEN
@@ -76,7 +78,7 @@ def main() -> int:
     p.add_argument("--config", type=Path, required=True)
     p.add_argument("--list", type=Path, required=True)
     p.add_argument("--report", type=Path, required=True)
-    p.add_argument("--profile", choices=("minimal", "property", "block", "compat"), default="minimal")
+    p.add_argument("--profile", choices=("minimal", "property", "block", "compat", "compat-policy"), default="minimal")
     a = p.parse_args()
     try:
         if not a.list.is_absolute() or a.list.name != "initramfs.list":

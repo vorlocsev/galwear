@@ -137,5 +137,25 @@ class PolicyBoot(unittest.TestCase):
         with self.assertRaises(ValueError):
             p.exact_platform_rule(path+b" "+context+b"\n"+path+b" "+context+b"\n",path,context)
 
+    def test_combined_profile_binding(self):
+        from r800_qemu_virt_contract import PROPERTY_REQUIRED, PROPERTY_FORBIDDEN, NO_BLOCK_TRANSPORT
+        cfg={"status":"VIRT_CONFIG_STATIC_ONLY","profile":"compat-policy",
+             "compiled_kernel_sha256":"pin","safe_to_flash":False,
+             "arm32_compat_configured":True,"eventfd_configured":True,
+             "epoll_configured":True,"property_event_loop_configured":True,
+             "required":list(PROPERTY_REQUIRED+("COMPAT",)),
+             "disabled":list(PROPERTY_FORBIDDEN+NO_BLOCK_TRANSPORT)}
+        self.assertEqual(p.verify_compat_policy_config(cfg,"pin"),cfg)
+        for key in ("arm32_compat_configured","eventfd_configured","epoll_configured",
+                    "property_event_loop_configured"):
+            with self.assertRaises(ValueError):
+                p.verify_compat_policy_config(dict(cfg,**{key:False}),"pin")
+        for bad in (dict(cfg,profile="compat"),dict(cfg,profile="property"),
+                    dict(cfg,required=[]),dict(cfg,disabled=[]),dict(cfg,safe_to_flash=True)):
+            with self.assertRaises(ValueError):
+                p.verify_compat_policy_config(bad,"pin")
+        with self.assertRaises(ValueError):
+            p.verify_compat_policy_config(cfg,"different")
+
 if __name__=="__main__":
     unittest.main()

@@ -78,6 +78,23 @@ class VirtTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 a.inspect(compat + "CONFIG_" + key + "=y\n", LIST, "compat")
 
+    def test_compat_policy_combines_required_features_and_isolation(self):
+        combined = PROPERTY_CONFIG + "CONFIG_COMPAT=y\n"
+        report = a.inspect(combined, LIST, "compat-policy")
+        self.assertTrue(report["arm32_compat_configured"])
+        self.assertTrue(report["property_event_loop_configured"])
+        self.assertFalse(report["selinux_policy_loaded"])
+        self.assertFalse(report["safe_to_flash"])
+        for key in ("COMPAT", "SECURITY_SELINUX", "AUDIT", "TMPFS_XATTR", "EVENTFD", "EPOLL"):
+            with self.subTest(key=key):
+                with self.assertRaisesRegex(ValueError, "Missing virt built-in"):
+                    a.inspect(combined.replace("CONFIG_"+key+"=y\n",""), LIST, "compat-policy")
+        for key in ("MMC", "VIRTIO_BLK", "NETDEVICES", "SECURITY_SELINUX_DEVELOP",
+                    "SECURITY_SELINUX_DISABLE", "SECURITY_SELINUX_BOOTPARAM"):
+            with self.subTest(key=key):
+                with self.assertRaisesRegex(ValueError, "Unexpected enabled"):
+                    a.inspect(combined+"CONFIG_"+key+"=y\n", LIST, "compat-policy")
+
     def test_invalid_profile(self):
         with self.assertRaisesRegex(ValueError, "Unknown virt profile"):
             a.inspect(CONFIG, LIST, "hardware")
