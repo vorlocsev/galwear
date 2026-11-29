@@ -163,14 +163,54 @@ UEVENTD_REQUIRED_RULES={
     ("ueventd","binder_device","chr_file","getattr"),
 }
 
-def inspect_ueventd_creation(log):
+DEV_ROOT_REQUIRED_RULES={
+    ("init","tmpfs","dir","relabelfrom"),
+    ("init","device","dir","relabelto"),
+    ("ueventd","device","dir","search"),
+    ("ueventd","device","dir","write"),
+    ("ueventd","device","dir","add_name"),
+}
+
+def original_dev_root_context(raw):
+    """Recognize only the standard literal or Android /dev subtree rule.
+    This is not a full split-file-context resolver."""
+    if not 0<len(raw)<=MAX_CONTEXTS or b"\0" in raw:
+        raise ValueError("Invalid platform file contexts")
+    rules=[fields for line in raw.splitlines()
+           if (fields:=line.split(b"#",1)[0].split())
+           and fields[0] in (b"/dev",b"/dev(/.*)?")]
+    context=b"u:object_r:device:s0"
+    if not rules or len({r[0] for r in rules})!=len(rules):
+        raise ValueError("Missing or duplicate original /dev root rules")
+    if any(r not in ([r[0],context],[r[0],b"-d",context]) for r in rules):
+        raise ValueError("Unexpected original /dev root context")
+    return context.decode("ascii")
+
+def inspect_dev_root_label(log):
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    markers=[line for line in lines if line.startswith(b"r800-dev-root:")]
+    passed=b"r800-dev-root: label=PASS context=u:object_r:device:s0"
+    failed=b"r800-dev-root: label=FAIL"
+    creation=[line for line in lines if line.startswith(b"r800-ueventd:")]
+    status=[line for line in lines if line.startswith(b"r800-sm-prereq: selinux-status=")]
+    if (len(markers)!=1 or markers[0] not in (passed,failed) or
+            len(creation)!=1 or len(status)!=1 or
+            not lines.index(status[0])<lines.index(markers[0])<lines.index(creation[0])):
+        raise ValueError("Invalid /dev root label evidence")
+    if (markers[0]==failed)!=(creation[0]==b"r800-ueventd: create=FAIL exit=44"):
+        raise ValueError("Inconsistent /dev root and ueventd observations")
+    return {"dev_root_label_verified":markers[0]==passed,
+            "dev_root_label_observation":markers[0].decode("ascii")}
+
+def inspect_ueventd_creation(log,*,dev_root_label=False):
     lines=log.replace(b"\r\n",b"\n").splitlines()
     markers=[line for line in lines if line.startswith(b"r800-ueventd:")]
     passed=b"r800-ueventd: create=PASS domain=u:r:ueventd:s0"
     sm=[i for i,line in enumerate(lines) if line.startswith(b"r800-sm-prereq:")]
     if (len(markers)!=1 or len(sm)!=3 or
             not sm[0]<lines.index(markers[0])<sm[1] or
-            (markers[0]!=passed and not re.fullmatch(rb"r800-ueventd: create=FAIL exit=(?:3[1-4]|4[0-3])",markers[0]))):
+            (markers[0]!=passed and not re.fullmatch(rb"r800-ueventd: create=FAIL exit=(?:3[1-4]|4[0-4])" if dev_root_label else
+                 rb"r800-ueventd: create=FAIL exit=(?:3[1-4]|4[0-3])",markers[0]))):
         raise ValueError("Invalid ueventd creation evidence")
     if markers[0]!=passed and lines[sm[1]]!=b"r800-sm-prereq: binder=FAIL label":
         raise ValueError("Binder result inconsistent with ueventd failure")
@@ -197,7 +237,7 @@ def inspect_sm_prerequisites(log):
             "service_manager_started":False,"context_manager_registered":False,
             "original_libselinux_executed":False}
 
-def experiment_init_transition(inventory,root,inputs,permissions,*,profile="property",sm_prerequisites=False,ueventd_creation=False):
+def experiment_init_transition(inventory,root,inputs,permissions,*,profile="property",sm_prerequisites=False,ueventd_creation=False,dev_root_label=False):
     result={"status":"REVIEW_REQUIRED","source_sha":inventory["source_sha"],
             "factory_sha256":inventory["factory_sha256"],"init_domain_entered":False,
             "policy_loaded":False,"enforcing_verified":False,"android_init_started":False,
@@ -206,7 +246,10 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
     result["kernel_profile"]=profile
     result["sm_prerequisites_requested"]=sm_prerequisites
     result["ueventd_creation_requested"]=ueventd_creation
+    result["dev_root_label_requested"]=dev_root_label
     try:
+        if dev_root_label and not ueventd_creation:
+            raise ValueError("Device root label experiment requires ueventd")
         if ueventd_creation and not sm_prerequisites:
             raise ValueError("ueventd experiment requires ServiceManager prerequisites")
         if sm_prerequisites and profile!="compat-policy":
@@ -230,6 +273,11 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
             result["missing_ueventd_rules"]=[list(row) for row in sorted(missing)]
             if missing:
                 raise ValueError("Original policy does not confirm required ueventd rules")
+        if dev_root_label:
+            missing=DEV_ROOT_REQUIRED_RULES-observed
+            result["missing_dev_root_rules"]=[list(row) for row in sorted(missing)]
+            if missing:
+                raise ValueError("Original policy does not confirm required /dev root rules")
         contexts=verified_transition_contexts(inventory,root)
         if sm_prerequisites:
             data=(root/"original-plat-file-contexts").read_bytes()
@@ -237,6 +285,8 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                 raise ValueError("Platform file contexts changed")
             contexts["binder_context"]=exact_platform_rule(data,b"/dev/binder",
                 b"u:object_r:binder_device:s0",b"-c")
+            if dev_root_label:
+                contexts["dev_root_context"]=original_dev_root_context(data)
         result.update(contexts)
         directory="compat-policy-kernel" if profile=="compat-policy" else "policy-kernel"
         baseline="compat-policy-baseline.json" if profile=="compat-policy" else "policy-baseline.json"
@@ -246,7 +296,8 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
         cfg=(verify_compat_policy_config(read_bounded_json(cfg_path),pin)
              if profile=="compat-policy" else verify_config(cfg_path,pin))
         result["arm32_compat_configured"]=cfg.get("arm32_compat_configured") is True
-        pid1=inputs/("policy-pid1-ueventd" if ueventd_creation else
+        pid1=inputs/("policy-pid1-dev-root" if dev_root_label else
+                     "policy-pid1-ueventd" if ueventd_creation else
                      "policy-pid1-sm-prereq" if sm_prerequisites else "policy-pid1-transition")
         archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",raw,{})
         with tempfile.TemporaryDirectory(prefix="wear51-init-transition-",dir=root) as tmp:
@@ -271,7 +322,9 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                 if sm_prerequisites:
                     markers.update(inspect_sm_prerequisites(data))
                 if ueventd_creation:
-                    markers.update(inspect_ueventd_creation(data))
+                    markers.update(inspect_ueventd_creation(data,dev_root_label=dev_root_label))
+                if dev_root_label:
+                    markers.update(inspect_dev_root_label(data))
             finally:
                 if log.is_file() and log.stat().st_size<=MAX_LOG:
                     result["console_tail"]=log.read_bytes()[-8192:].decode("utf-8","replace")
@@ -283,6 +336,8 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                     raise ValueError("Platform file contexts changed")
                 checked_contexts["binder_context"]=exact_platform_rule(data,b"/dev/binder",
                     b"u:object_r:binder_device:s0",b"-c")
+                if dev_root_label:
+                    checked_contexts["dev_root_context"]=original_dev_root_context(data)
             if sha(kernel_bytes(image))!=pin or verified_blob(inventory,root)!=raw or checked_contexts!=contexts:
                 raise ValueError("Guest inputs changed")
             status="VIRT_WEAR51_DIAGNOSTIC_INIT_DOMAIN_ONLY"
@@ -292,6 +347,12 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                         else "REVIEW_REQUIRED")
             if ueventd_creation:
                 status=("VIRT_WEAR51_UEVENTD_BINDER_PREREQUISITES_ONLY" if
+                        markers["ueventd_diagnostic_creation_verified"] and
+                        markers["selinux_status_page_verified"] and markers["init_binder_version_verified"]
+                        else "REVIEW_REQUIRED")
+            if dev_root_label:
+                status=("VIRT_WEAR51_LABELED_DEV_BINDER_PREREQUISITES_ONLY" if
+                        markers["dev_root_label_verified"] and
                         markers["ueventd_diagnostic_creation_verified"] and
                         markers["selinux_status_page_verified"] and markers["init_binder_version_verified"]
                         else "REVIEW_REQUIRED")
@@ -406,6 +467,11 @@ TRANSITION_ALLOW_CHECKS=(
     ("ueventd","binder_device","chr_file","getattr"),
     ("init","binder_device","chr_file","open"),
     ("init","binder_device","chr_file","ioctl"),
+    ("init","tmpfs","dir","relabelfrom"),
+    ("init","device","dir","relabelto"),
+    ("ueventd","device","dir","search"),
+    ("ueventd","device","dir","write"),
+    ("ueventd","device","dir","add_name"),
 )
 
 def unconditional_allow(lines,klass,permission):

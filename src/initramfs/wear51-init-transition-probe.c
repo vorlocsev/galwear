@@ -209,7 +209,18 @@ static int second_stage(const char *minor_arg)
     if (emit(fd,status_page() ? "r800-sm-prereq: selinux-status=FAIL" :
                                "r800-sm-prereq: selinux-status=PASS version=1 enforcing=1")) return 27;
 #ifdef GALWEAR_WEAR51_UEVENTD_BINDER
+#ifdef GALWEAR_WEAR51_DEV_ROOT_LABEL
+    struct stat dev_st;
+    struct statfs dev_fs;
+    int dev_ready=!lstat("/dev",&dev_st) && S_ISDIR(dev_st.st_mode) &&
+        !statfs("/dev",&dev_fs) && (unsigned long)dev_fs.f_type==0x01021994UL &&
+        !label("/dev","u:object_r:device:s0");
+    if (emit(fd,dev_ready ? "r800-dev-root: label=PASS context=u:object_r:device:s0" :
+                           "r800-dev-root: label=FAIL")) return 30;
+    int created=dev_ready ? launch_ueventd(minor_arg) : 44;
+#else
     int created=launch_ueventd(minor_arg);
+#endif
     char creation[100];
     if (!created)
         snprintf(creation,sizeof(creation),"r800-ueventd: create=PASS domain=u:r:ueventd:s0");

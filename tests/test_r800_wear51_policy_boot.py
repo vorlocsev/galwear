@@ -190,5 +190,36 @@ class PolicyBoot(unittest.TestCase):
             with self.assertRaises(ValueError):
                 p.inspect_ueventd_creation(bad)
 
+    def test_original_dev_root_context(self):
+        for raw in (b"/dev u:object_r:device:s0\n",
+                    b"/dev(/.*)? u:object_r:device:s0\n",
+                    b"/dev -d u:object_r:device:s0\n"):
+            self.assertEqual(p.original_dev_root_context(raw),"u:object_r:device:s0")
+        for raw in (b"/dev/binder u:object_r:binder_device:s0\n",
+                    b"/dev u:object_r:tmpfs:s0\n",
+                    b"/dev u:object_r:device:s0\n/dev u:object_r:device:s0\n",
+                    b"/dev -c u:object_r:device:s0\n"):
+            with self.assertRaises(ValueError):
+                p.original_dev_root_context(raw)
+
+    def test_dev_root_label_evidence(self):
+        status=b"r800-sm-prereq: selinux-status=PASS version=1 enforcing=1\n"
+        passed=b"r800-dev-root: label=PASS context=u:object_r:device:s0\n"
+        failed=b"r800-dev-root: label=FAIL\n"
+        created=b"r800-ueventd: create=PASS domain=u:r:ueventd:s0\n"
+        skipped=b"r800-ueventd: create=FAIL exit=44\n"
+        binder=b"r800-sm-prereq: binder=FAIL label\n"
+        done=b"r800-sm-prereq: observation-complete\n"
+        self.assertTrue(p.inspect_dev_root_label(status+passed+created)["dev_root_label_verified"])
+        self.assertFalse(p.inspect_dev_root_label(status+failed+skipped)["dev_root_label_verified"])
+        for bad in (status+passed+skipped,status+failed+created,status+created+passed,
+                    status+passed+passed+created):
+            with self.assertRaises(ValueError):
+                p.inspect_dev_root_label(bad)
+        self.assertFalse(p.inspect_ueventd_creation(status+failed+skipped+binder+done,
+                         dev_root_label=True)["ueventd_diagnostic_creation_verified"])
+        with self.assertRaises(ValueError):
+            p.inspect_ueventd_creation(status+failed+skipped+binder+done)
+
 if __name__=="__main__":
     unittest.main()
