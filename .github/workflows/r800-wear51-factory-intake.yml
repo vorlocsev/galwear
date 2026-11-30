@@ -27,6 +27,7 @@ on:
       - build/r800_wear51_sm_labeled_image.py
       - build/r800_wear51_sm_disk_transport.py
       - build/r800_wear51_sm_disk_policy.py
+      - build/r800_wear51_sm_diagnostic_disk.py
       - tests/test_r800_wear51_sm_disk_policy.py
       - tests/test_r800_wear51_sm_disk_transport.py
       - src/initramfs/virt-readonly-disks.c
@@ -125,6 +126,8 @@ jobs:
       - name: Verify original ServiceManager disk transport contract
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_sm_disk_transport.py' -v
       - name: Verify enforcing original disk label contract
+        env:
+          GALWEAR_REQUIRE_EXT4_TEST: '1'
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_sm_disk_policy.py' -v
       - name: Verify full-system launch contract
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_system_boot.py' -v

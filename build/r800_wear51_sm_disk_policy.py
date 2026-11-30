@@ -14,6 +14,7 @@ from r800_qemu_rootfs_preflight import verify_archive
 from r800_qemu_system_init import observe_boot,kernel_bytes
 from r800_wear51_sm_labeled_image import sha,validate_path
 from r800_qemu_user_init import HEARTBEAT_PREFIX
+from r800_wear51_sm_diagnostic_disk import build as build_diagnostic_disk,verify_disk
 
 PREFIX=b"r800-sm-policy-disk:"
 MOUNT=PREFIX+b" mount=PASS block-ro=1 ext4-ro=1 noexec=1"
@@ -46,9 +47,14 @@ def inspect_disk_labels(log,labels):
     complete=b"r800-sm-prereq: observation-complete"
     if not lines.index(MOUNT)<lines.index(transition)<lines.index(complete)<lines.index(end):
         raise ValueError("Unexpected original disk policy sequence")
+    disks=[(i,re.fullmatch(rb"r800-sm-diag-disk: payload=(vd[ab]) diagnostic=(vd[ab]) ro=1 nosuid=1 nodev=1 exec=1",l))
+           for i,l in enumerate(lines) if l.startswith(b"r800-sm-diag-disk:")]
+    if len(disks)!=1 or not disks[0][1] or disks[0][1][1]==disks[0][1][2] or disks[0][0]>=lines.index(MOUNT):
+        raise ValueError("Missing separate diagnostic disk mount evidence")
+    payload_device=disks[0][1][1]
     denial=[i for i,l in enumerate(lines) if l.startswith(b"audit: type=1400 ") and
             b"denied" in l and b"getattr" in l and b"pid=1 " in l and
-            b'name="plat_service_contexts"' in l and b'dev="vda"' in l and
+            b'name="plat_service_contexts"' in l and (b'dev="'+payload_device+b'"') in l and
             b"scontext=u:r:init:s0 tcontext=u:object_r:service_contexts_file:s0 tclass=file permissive=0" in l]
     if len(denial)!=1 or not lines.index(complete)<denial[0]<lines.index(end):
         raise ValueError("Missing exact enforcing init service-context denial")
@@ -62,6 +68,7 @@ def inspect_disk_labels(log,labels):
             "init_accessible_label_count":len(labels)-1,"init_service_contexts_denial_verified":True,
             "diagnostic_servicemanager_domain_verified":passed,"diagnostic_sm_binder_version_verified":passed,
             "diagnostic_sm_service_context_read_verified":passed,"diagnostic_sm_observation":sm[0].decode("ascii"),
+            "diagnostic_disk_mount_verified":True,"diagnostic_disk_nosuid_verified":True,
             "mount_noexec_verified":True,"original_executable_launched":False,
             "service_manager_started":False,"context_manager_registered":False}
 
@@ -97,18 +104,22 @@ def experiment(inventory,root,inputs,report,prior):
         pid1=inputs/"policy-pid1-sm-disk"
         diagnostic=(pid1/"init").read_bytes()
         archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",raw,
-            {"galwear-sm-labels.list":manifest,"system/bin/galwear-sm-diagnostic":diagnostic})
+            {"galwear-sm-labels.list":manifest})
         if sha(diagnostic)!=init_sha:
             raise ValueError("Diagnostic inode identity mismatch")
         with tempfile.TemporaryDirectory(prefix="wear51-sm-disk-policy-",dir=root) as tmp:
             work=Path(tmp)
+            diag,diag_report=build_diagnostic_disk(work/"diagnostic-disk",diagnostic,init_sha,labels)
+            result["diagnostic_disk"]=diag_report
+            diag_pin=diag_report["image_sha256"]
             cpio,log=work/"initramfs.cpio",work/"console.log"
             cpio.write_bytes(archive)
             verify_archive(cpio,archive)
             result.update(image_sha256=pin,kernel_sha256=kpin,policy_sha256=sha(raw),
                           init_sha256=init_sha,label_manifest_sha256=sha(manifest),guest_launch_attempted=True)
             try:
-                live=observe_boot(command(kernel,cpio,[{"name":"sm_payload","path":image,"bytes":SIZE}]),log)
+                live=observe_boot(command(kernel,cpio,[{"name":"sm_payload","path":image,"bytes":SIZE},
+                    {"name":"sm_diag","path":diag,"bytes":diag_report["image_bytes"]}]),log)
                 data=log.read_bytes()
                 markers=inspect_init_transition(data)
                 markers.update(inspect_sm_prerequisites(data))
@@ -124,6 +135,8 @@ def experiment(inventory,root,inputs,report,prior):
                     result["console_tail"]=log.read_bytes()[-12000:].decode("utf-8","replace")
                 verify_image(image,pin)
                 result["disk_hash_unchanged"]=True
+                verify_disk(diag,diag_pin)
+                result["diagnostic_disk_hash_unchanged"]=True
             verify_archive(cpio,archive)
             if sha(kernel_bytes(kernel))!=kpin or verified_blob(inventory,root)!=raw or verified_transition_contexts(inventory,root)!=contexts:
                 raise ValueError("Combined policy inputs changed")

@@ -199,29 +199,54 @@ static int binder_version(void)
 
 #ifdef GALWEAR_WEAR51_DISK_POLICY
 #define DISK_ROOT "/mnt/sm_payload"
-#define SM_DIAGNOSTIC "/system/bin/galwear-sm-diagnostic"
+#define DIAG_ROOT "/mnt/sm_diag"
+#define SM_DIAGNOSTIC DIAG_ROOT "/servicemanager"
 #define SERVICE_CONTEXTS "/system/etc/selinux/plat_service_contexts"
 #define SERVICE_CONTEXT_LABEL "u:object_r:service_contexts_file:s0"
 #define LABEL_LIMIT 16384
 static char manifest[LABEL_LIMIT];
 
-static int disk_prepare(void)
+static int mount_private_disk(const char *serial,const char *target,int executable,char *slot)
 {
-    if (mount("devtmpfs","/dev","devtmpfs",MS_NOSUID|MS_NOEXEC,NULL)) return 1;
-    if (!read_equals("/sys/block/vda/serial","galwear-sm_payload")) return 2;
-    int fd=open("/dev/vda",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    char dev[]="vda",sys[64],node[32];
+    unsigned count=0;
+    for (char ch='a';ch<='b';++ch) {
+        dev[2]=ch;
+        snprintf(sys,sizeof(sys),"/sys/block/%s/serial",dev);
+        if (read_equals(sys,serial)) { *slot=ch; ++count; }
+    }
+    if (count!=1) return 2;
+    dev[2]=*slot;
+    snprintf(node,sizeof(node),"/dev/%s",dev);
+    int fd=open(node,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
     struct stat st;
     int ro=0;
     if (fd<0 || fstat(fd,&st) || !S_ISBLK(st.st_mode) ||
         ioctl(fd,GALWEAR_BLKROGET,&ro) || ro!=1 || close(fd)) return 3;
-    if (mkdir("/mnt",0755) || mkdir(DISK_ROOT,0755) ||
-        mount("/dev/vda",DISK_ROOT,"ext4",MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,"noload")) return 4;
+    unsigned long flags=MS_RDONLY|MS_NOSUID|MS_NODEV;
+    unsigned long expected=ST_RDONLY|ST_NOSUID|ST_NODEV;
+    if (!executable) { flags|=MS_NOEXEC; expected|=ST_NOEXEC; }
+    if (mkdir(target,0755) || mount(node,target,"ext4",flags,"noload")) return 4;
     struct statfs fs;
     struct statvfs vfs;
-    const unsigned long flags=ST_RDONLY|ST_NOSUID|ST_NODEV|ST_NOEXEC;
-    if (statfs(DISK_ROOT,&fs) || (unsigned long)fs.f_type!=0xef53UL ||
-        statvfs(DISK_ROOT,&vfs) || (vfs.f_flag&flags)!=flags ||
-        umount("/dev")) return 5;
+    if (statfs(target,&fs) || (unsigned long)fs.f_type!=0xef53UL ||
+        statvfs(target,&vfs) ||
+        (vfs.f_flag&(ST_RDONLY|ST_NOSUID|ST_NODEV|ST_NOEXEC))!=expected) return 5;
+    return 0;
+}
+
+static int disk_prepare(void)
+{
+    if (mount("devtmpfs","/dev","devtmpfs",MS_NOSUID|MS_NOEXEC,NULL) ||
+        mkdir("/mnt",0755)) return 1;
+    char payload=0,diagnostic=0;
+    int rc=mount_private_disk("galwear-sm_payload",DISK_ROOT,0,&payload);
+    if (rc) return rc;
+    rc=mount_private_disk("galwear-sm_diag",DIAG_ROOT,1,&diagnostic);
+    if (rc || payload==diagnostic || umount("/dev")) return 10+rc;
+    printf("r800-sm-diag-disk: payload=vd%c diagnostic=vd%c ro=1 nosuid=1 nodev=1 exec=1\n",payload,diagnostic);
+    struct stat st;
+    int fd;
     fd=open("/galwear-sm-labels.list",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
     if (fd<0 || fstat(fd,&st) || !S_ISREG(st.st_mode) ||
         st.st_size<=0 || st.st_size>=LABEL_LIMIT) return 6;
@@ -273,7 +298,7 @@ static int verify_disk_labels(int fd,char *list)
            !read_equals("/proc/self/attr/current","u:r:init:s0") || emit(fd,end);
 }
 
-/* This is the same diagnostic AArch64 executable in a separate RAM inode,
+/* Prelabeled diagnostic AArch64 executable on a separate read-only disk,
  * not original ServiceManager. No context-manager registration or service RPC. */
 static int sm_diagnostic(void)
 {
@@ -298,7 +323,14 @@ static int sm_diagnostic(void)
 
 static int launch_sm_diagnostic(void)
 {
-    if (label(SM_DIAGNOSTIC,"u:object_r:servicemanager_exec:s0")) return 60;
+    char actual[128];
+    struct stat st;
+    const char expected[]="u:object_r:servicemanager_exec:s0";
+    ssize_t n=lgetxattr(SM_DIAGNOSTIC,"security.selinux",actual,sizeof(actual));
+    if (n>0 && actual[n-1]=='\0') --n;
+    if (n!=(ssize_t)(sizeof(expected)-1) || memcmp(actual,expected,sizeof(expected)-1) ||
+        lstat(SM_DIAGNOSTIC,&st) || !S_ISREG(st.st_mode) ||
+        st.st_uid!=0 || st.st_gid!=0 || (st.st_mode&07777)!=0555) return 60;
     pid_t pid=fork();
     if (pid<0) return 61;
     if (!pid) {
@@ -415,7 +447,6 @@ int main(int argc, char **argv)
     if (mount("proc","/proc","proc",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL) ||
         mount("sysfs","/sys","sysfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)) return 3;
 #ifdef GALWEAR_WEAR51_DISK_POLICY
-    if (chmod(SM_DIAGNOSTIC,0555)) return 8;
     int disk=disk_prepare();
     if (disk) { printf("r800-sm-policy-disk: mount=FAIL exit=%d\n",disk); return 8; }
 #endif
