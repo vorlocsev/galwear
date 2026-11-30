@@ -232,14 +232,24 @@ def inspect_null(log):
             "diagnostic_sm_null_rw_verified":ready,"null_create_exit":created,
             "null_access_exit":access,"original_stdio_null_requested":ready}
 
-def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,original=None,transition_control=None,kmsg_control=None,null_control=None):
+def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,original=None,transition_control=None,kmsg_control=None,null_control=None,trace_control=None):
     result={"status":"REVIEW_REQUIRED","guest_selinux_labels_verified":False,
             "policy_loaded":False,"service_manager_started":False,"safe_to_flash":False}
     result["diagnostic_disk_nosuid_requested"]=nosuid
     result["original_execution_requested"]=original is not None
     result["system_group_kmsg_requested"]=kmsg_control is not None
     result["null_device_comparison_requested"]=null_control is not None
+    result["syscall_trace_comparison_requested"]=trace_control is not None
     try:
+        if trace_control is not None and (null_control is None or
+                trace_control.get("status")!="REVIEW_REQUIRED" or
+                trace_control.get("diagnostic_sm_null_rw_verified") is not True or
+                trace_control.get("original_child_observation")!="r800-sm-original: child=signal code=6" or
+                trace_control.get("original_child_cleanup_verified") is not True or
+                trace_control.get("enforcing_verified") is not True or
+                trace_control.get("disk_hash_unchanged") is not True or
+                trace_control.get("image_sha256")!=report.get("image_sha256")):
+            raise ValueError("Matching live null-device SIGABRT control required")
         if null_control is not None and (kmsg_control is None or
                 null_control.get("status")!="REVIEW_REQUIRED" or
                 null_control.get("diagnostic_sm_kmsg_write_verified") is not True or
@@ -299,6 +309,12 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,ori
         kpin=verify_baseline(inputs/"compat-policy-block-baseline.json",kernel)
         cfg=read_bounded_json(inputs/"compat-policy-block-kernel/virt-config-evidence.json")
         verify_config(cfg,kpin)
+        run_kernel,run_pin=kernel,kpin
+        if trace_control is not None:
+            from r800_qemu_sm_trace import verify_inputs as verify_trace_inputs
+            run_kernel,run_pin,provenance,names=verify_trace_inputs(inputs,cfg,kpin)
+            result["trace_kernel_provenance"]=provenance
+            result["comparison_uninstrumented_kernel_sha256"]=kpin
         if not nosuid and (control.get("kernel_sha256")!=kpin or control.get("policy_sha256")!=sha(raw)):
             raise ValueError("Comparison kernel or policy differs from control")
         if report["guest_transport"]["kernel_sha256"]!=kpin:
@@ -329,16 +345,20 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,ori
                     ("kernel_sha256",kpin),("policy_sha256",sha(raw)),("init_sha256",init_sha),
                     ("original_elf_readback_sha256",result["original_elf_readback_sha256"]))):
                     raise ValueError("Null comparison inputs differ")
+                if trace_control is not None and any(trace_control.get(k)!=v for k,v in (
+                    ("kernel_sha256",kpin),("policy_sha256",sha(raw)),("init_sha256",init_sha),
+                    ("original_elf_readback_sha256",result["original_elf_readback_sha256"]))):
+                    raise ValueError("Trace comparison inputs differ")
             diag,diag_report=build_diagnostic_disk(work/"diagnostic-disk",diagnostic,init_sha,labels)
             result["diagnostic_disk"]=diag_report
             diag_pin=diag_report["image_sha256"]
             cpio,log=work/"initramfs.cpio",work/"console.log"
             cpio.write_bytes(archive)
             verify_archive(cpio,archive)
-            result.update(image_sha256=pin,kernel_sha256=kpin,policy_sha256=sha(raw),
+            result.update(image_sha256=pin,kernel_sha256=run_pin,policy_sha256=sha(raw),
                           init_sha256=init_sha,label_manifest_sha256=sha(manifest),guest_launch_attempted=True)
             try:
-                args=command(kernel,cpio,[{"name":"sm_payload","path":image,"bytes":SIZE},
+                args=command(run_kernel,cpio,[{"name":"sm_payload","path":image,"bytes":SIZE},
                     {"name":"sm_diag","path":diag,"bytes":diag_report["image_bytes"]}])
                 if original is not None:
                     args=original_command(args)
@@ -362,7 +382,8 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,ori
                 verify_disk(diag,diag_pin)
                 result["diagnostic_disk_hash_unchanged"]=True
             verify_archive(cpio,archive)
-            if sha(kernel_bytes(kernel))!=kpin or verified_blob(inventory,root)!=raw or verified_transition_contexts(inventory,root)!=contexts:
+            if (sha(kernel_bytes(kernel))!=kpin or sha(kernel_bytes(run_kernel))!=run_pin or
+                    verified_blob(inventory,root)!=raw or verified_transition_contexts(inventory,root)!=contexts):
                 raise ValueError("Combined policy inputs changed")
             status=("VIRT_WEAR51_DIAGNOSTIC_SM_DOMAIN_ONLY" if labels_result["diagnostic_sm_all_canonical_prerequisites_verified"]
                     else "VIRT_WEAR51_ORIGINAL_SM_EXT4_INIT_ACCESS_BOUNDARY_ONLY")
@@ -380,7 +401,11 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,ori
                 result.update(inspect_original(data))
                 if kmsg_control is not None:
                     result.update(inspect_kmsg(data))
-                if result["original_executable_launched"]:
+                if trace_control is not None:
+                    from r800_qemu_sm_trace import inspect as inspect_trace
+                    result["syscall_trace"]=inspect_trace(data,names)
+                    result["status"]="VIRT_WEAR51_ORIGINAL_SM_SYSCALL_DIAGNOSTIC_ONLY"
+                elif result["original_executable_launched"]:
                     result["status"]="VIRT_WEAR51_ORIGINAL_SM_PROCESS_OBSERVED_ONLY"
     except (OSError,ValueError,TypeError,KeyError,IndexError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)

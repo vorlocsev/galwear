@@ -2,12 +2,18 @@
 # Disposable generic virt build from the patched pinned R800 source.
 # NOT a SM-R800 kernel or firmware image.
 set -eu
-[ "$#" -eq 4 ] || [ "$#" -eq 5 ] || { echo "usage: $0 <source> <repo> <new-out> <initramfs.list> [minimal|property|block|compat|compat-policy|compat-policy-block]" >&2; exit 2; }
+[ "$#" -eq 4 ] || [ "$#" -eq 5 ] || [ "$#" -eq 6 ] || { echo "usage: $0 <source> <repo> <new-out> <initramfs.list> [minimal|property|block|compat|compat-policy|compat-policy-block] [sm-trace]" >&2; exit 2; }
 SOURCE=$1
 REPO=$2
 OUT=$3
 LIST=$4
 PROFILE=${5:-minimal}
+TRACE=${6:-none}
+case "$TRACE" in
+    none) ;;
+    sm-trace) [ "$PROFILE" = compat-policy-block ] || exit 2 ;;
+    *) exit 2 ;;
+esac
 case "$PROFILE" in minimal|property|block|compat|compat-policy|compat-policy-block) ;; *) exit 2;; esac
 BASE=50db73fc799f20a7120a8b5f653b16cc123d856f
 [ ! -e "$OUT" ]
@@ -26,6 +32,9 @@ export KBUILD_BUILD_TIMESTAMP="Thu Jan  1 00:00:00 UTC 1970" SOURCE_DATE_EPOCH=0
 git -C "$SOURCE" apply --check "$REPO/src/kernel/r800-wearos.patch"
 git -C "$SOURCE" apply "$REPO/src/kernel/r800-wearos.patch"
 mkdir -p "$OUT"
+if [ "$TRACE" = sm-trace ]; then
+    python3 "$REPO/build/r800_qemu_sm_trace.py" --source "$SOURCE" --report "$OUT/sm-trace-source.json"
+fi
 if [ "$PROFILE" = property ] || [ "$PROFILE" = block ] || [ "$PROFILE" = compat-policy ] || [ "$PROFILE" = compat-policy-block ]; then
     sed '/^# CONFIG_NET is not set$/d; /^CONFIG_PROC_FS=y$/d; /^CONFIG_SYSFS=y$/d' "$REPO/src/kernel/qemu-virt-minimal.config" > "$OUT/virt.config"
     cat "$REPO/src/kernel/qemu-virt-property.config" >> "$OUT/virt.config"
@@ -53,10 +62,13 @@ test -s "$OUT/arch/arm64/boot/Image"
 sha256sum "$OUT/arch/arm64/boot/Image"
 
 # Bind the effective-config evidence to the exact raw Image just compiled.
-python3 - "$OUT/virt-config-evidence.json" "$OUT/arch/arm64/boot/Image" <<'PY'
+python3 - "$OUT/virt-config-evidence.json" "$OUT/arch/arm64/boot/Image" "$TRACE" <<'PY'
 import hashlib, json, pathlib, sys
-report, image = map(pathlib.Path, sys.argv[1:])
+report, image = map(pathlib.Path, sys.argv[1:3])
 data = json.loads(report.read_text())
+data["diagnostic_trace_only"] = sys.argv[3] == "sm-trace"
+if data["diagnostic_trace_only"]:
+    data["trace_source_report_sha256"] = hashlib.sha256((report.parent / "sm-trace-source.json").read_bytes()).hexdigest()
 data["compiled_kernel_sha256"] = hashlib.sha256(image.read_bytes()).hexdigest()
 report.write_text(json.dumps(data, indent=2) + "\n")
 PY
