@@ -482,6 +482,12 @@ TRANSITION_ALLOW_CHECKS=(
     ("servicemanager","kmsg_device","chr_file","getattr"),
     ("servicemanager","kmsg_device","chr_file","open"),
     ("servicemanager","kmsg_device","chr_file","write"),
+    ("ueventd","null_device","chr_file","create"),
+    ("ueventd","null_device","chr_file","getattr"),
+    ("init","null_device","chr_file","open"),
+    ("servicemanager","null_device","chr_file","open"),
+    ("servicemanager","null_device","chr_file","read"),
+    ("servicemanager","null_device","chr_file","write"),
 )
 
 def unconditional_allow(lines,klass,permission):

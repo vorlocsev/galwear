@@ -152,7 +152,7 @@ def inspect_original(log):
     # Reserved pre-exec exit values are diagnostic hints, not proof: a
     # successfully executed donor program could also return such a value.
     hint={70:"rlimit",71:"execve-other",72:"setgroups",73:"setgid",74:"setuid",
-          75:"execve-EACCES",76:"execve-ENOENT",77:"execve-ENOEXEC",78:"execve-EPERM"}.get(child_exit)
+          75:"execve-EACCES",76:"execve-ENOENT",77:"execve-ENOEXEC",78:"execve-EPERM",79:"null-open",85:"null-dup"}.get(child_exit)
     return {"original_exec_attempted":True,"original_exec_layout_verified":True,
             "original_guest_unthrottled_kmsg_requested":True,"original_child_exit_hint":hint,
             "original_executable_launched":exact,"original_servicemanager_domain_verified":exact,
@@ -209,13 +209,44 @@ def inspect_kmsg(log):
             "diagnostic_sm_kmsg_write_verified":code==0,"diagnostic_sm_kmsg_exit":code,
             "original_sm_kmsg_write_verified":False}
 
-def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,original=None,transition_control=None,kmsg_control=None):
+NULL_PREFIX=b"r800-sm-null:"
+
+def inspect_null(log):
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    markers=[l for l in lines if l.startswith(NULL_PREFIX)]
+    if len(markers)!=1:
+        raise ValueError("Missing unique null-device comparison")
+    match=re.fullmatch(rb"r800-sm-null: create=(0|3[1-4]|4[0-3]) access=(0|6[0-4]|8[6-9])",markers[0])
+    if not match:
+        raise ValueError("Invalid null-device result")
+    created,access=map(int,match.groups())
+    parents=[i for i,l in enumerate(lines) if l.startswith(KMSG_PARENT)]
+    if len(parents)!=1 or parents[0]>=lines.index(markers[0]):
+        raise ValueError("Invalid null-device ordering")
+    ready=created==0 and access==0
+    if (created!=0)!=(access==89) or (ready and lines.count(STOCK_FORK)!=1) or (not ready and STOCK_FORK in lines):
+        raise ValueError("Inconsistent null-device gate")
+    if ready and lines.index(markers[0])>=lines.index(STOCK_FORK):
+        raise ValueError("Original fork before null-device gate")
+    return {"guest_null_created_by_diagnostic_ueventd":created==0,
+            "diagnostic_sm_null_rw_verified":ready,"null_create_exit":created,
+            "null_access_exit":access,"original_stdio_null_requested":ready}
+
+def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,original=None,transition_control=None,kmsg_control=None,null_control=None):
     result={"status":"REVIEW_REQUIRED","guest_selinux_labels_verified":False,
             "policy_loaded":False,"service_manager_started":False,"safe_to_flash":False}
     result["diagnostic_disk_nosuid_requested"]=nosuid
     result["original_execution_requested"]=original is not None
     result["system_group_kmsg_requested"]=kmsg_control is not None
+    result["null_device_comparison_requested"]=null_control is not None
     try:
+        if null_control is not None and (kmsg_control is None or
+                null_control.get("status")!="REVIEW_REQUIRED" or
+                null_control.get("diagnostic_sm_kmsg_write_verified") is not True or
+                null_control.get("original_child_observation")!="r800-sm-original: child=signal code=6" or
+                null_control.get("disk_hash_unchanged") is not True or
+                null_control.get("image_sha256")!=report.get("image_sha256")):
+            raise ValueError("Matching live kmsg SIGABRT control required")
         if kmsg_control is not None and (original is None or nosuid or
                 kmsg_control.get("status")!="REVIEW_REQUIRED" or
                 kmsg_control.get("original_child_observation")!="r800-sm-original: child=signal code=6" or
@@ -249,6 +280,12 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,ori
         verify_image(image,pin)
         raw=verified_blob(inventory,root)
         contexts=verified_transition_contexts(inventory,root)
+        if null_control is not None:
+            from r800_wear51_policy_boot import exact_platform_rule
+            data=(root/"original-plat-file-contexts").read_bytes()
+            if sha(data)!=contexts["platform_file_contexts_sha256"]:
+                raise ValueError("Original context identity mismatch")
+            result["original_null_context"]=exact_platform_rule(data,b"/dev/null",b"u:object_r:null_device:s0",b"-c")
         if (contexts["platform_file_contexts_sha256"]!=report["platform_file_contexts_sha256"] or
                 prior["policy_sha256"]!=sha(raw) or prior["source_sha"]!=inventory["source_sha"] or
                 prior["factory_sha256"]!=inventory["factory_sha256"] or
@@ -270,7 +307,8 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,ori
         diagnostic=(pid1/"init").read_bytes()
         archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",raw,
             {"galwear-sm-labels.list":manifest,
-             "galwear-sm-mount-mode":b"original-service-kmsg" if kmsg_control is not None else
+             "galwear-sm-mount-mode":b"original-service-null" if null_control is not None else
+                 b"original-service-kmsg" if kmsg_control is not None else
                  b"original-service" if original is not None else
                  b"nosuid-control" if nosuid else b"diagnostic-transition"})
         if sha(diagnostic)!=init_sha or (not nosuid and control.get("init_sha256")!=init_sha):
@@ -287,6 +325,10 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,ori
                     ("kernel_sha256",kpin),("policy_sha256",sha(raw)),("init_sha256",init_sha),
                     ("original_elf_readback_sha256",result["original_elf_readback_sha256"]))):
                     raise ValueError("Logging comparison inputs differ")
+                if null_control is not None and any(null_control.get(k)!=v for k,v in (
+                    ("kernel_sha256",kpin),("policy_sha256",sha(raw)),("init_sha256",init_sha),
+                    ("original_elf_readback_sha256",result["original_elf_readback_sha256"]))):
+                    raise ValueError("Null comparison inputs differ")
             diag,diag_report=build_diagnostic_disk(work/"diagnostic-disk",diagnostic,init_sha,labels)
             result["diagnostic_disk"]=diag_report
             diag_pin=diag_report["image_sha256"]
@@ -331,6 +373,10 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,ori
                 result["status"]="REVIEW_REQUIRED"
                 if not labels_result["diagnostic_sm_all_canonical_prerequisites_verified"]:
                     raise ValueError("Original same-guest prerequisite comparison failed")
+                if null_control is not None:
+                    result.update(inspect_null(data))
+                    if not result["diagnostic_sm_null_rw_verified"]:
+                        raise ValueError("Null-device prerequisites failed; original not attempted")
                 result.update(inspect_original(data))
                 if kmsg_control is not None:
                     result.update(inspect_kmsg(data))

@@ -93,6 +93,15 @@ class DiskPolicyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 m.inspect_kmsg(b"\n".join(bad))
 
+    def test_null_gate(self):
+        lines=[m.KMSG_PARENT+b"0",m.NULL_PREFIX+b" create=0 access=0",m.STOCK_FORK]
+        self.assertTrue(m.inspect_null(b"\n".join(lines))["diagnostic_sm_null_rw_verified"])
+        blocked=[lines[0],m.NULL_PREFIX+b" create=33 access=89"]
+        self.assertFalse(m.inspect_null(b"\n".join(blocked))["diagnostic_sm_null_rw_verified"])
+        for bad in (lines[:-1],blocked+[m.STOCK_FORK],lines[:1]+[m.NULL_PREFIX+b" create=0 access=89"],lines[1:]):
+            with self.assertRaises(ValueError):
+                m.inspect_null(b"\n".join(bad))
+
     def test_real_private_diagnostic_disk(self):
         import os
         import shutil
