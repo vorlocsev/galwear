@@ -55,6 +55,20 @@ class DiskPolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             m.inspect_disk_labels(b"\n".join([lines[0].replace(b"nosuid=1",b"nosuid=0")]+lines[1:]+[transition]+tail),labels,nosuid=False)
 
+    def test_original_lifecycle_not_binder_registration(self):
+        labels,lines=self.fixture(False)
+        lines.insert(2,m.EXEC_LAYOUT)
+        lines.extend([m.SM_PREFIX+b"59 diagnostic-only uid=1000",m.STOCK_FORK,
+                      m.STOCK_PREFIX+b" child=alive exe-inode=1 domain=1",
+                      m.STOCK_PREFIX+b" cleanup=PASS",m.HEARTBEAT_PREFIX+b"00000001"])
+        report=m.inspect_original(b"\n".join(lines))
+        self.assertTrue(report["original_executable_launched"])
+        self.assertFalse(report["context_manager_registered"])
+        self.assertFalse(report["service_manager_started"])
+        self.assertFalse(m.inspect_original(b"\n".join(lines[:-3]+[m.STOCK_PREFIX+b" child=signal code=6",lines[-1]]))["original_executable_launched"])
+        with self.assertRaises(ValueError):
+            m.inspect_original(b"\n".join(lines[:-2]+lines[-1:]))
+
     def test_real_private_diagnostic_disk(self):
         import os
         import shutil

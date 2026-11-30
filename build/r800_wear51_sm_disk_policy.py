@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import re
 import subprocess
+import shutil
 from r800_wear51_policy_boot import (verified_blob, verified_transition_contexts,
     inspect_init_transition, inspect_sm_prerequisites, inspect_ueventd_creation, inspect_dev_root_label)
 from r800_wear51_sm_disk_transport import verify_config,verify_image,SIZE
@@ -36,6 +37,9 @@ def label_plan(report):
 SERVICE_CONTEXTS="/system/etc/selinux/plat_service_contexts"
 CANONICAL=b"r800-sm-canonical: system=PASS same-inode=1 ro=1 nosuid=1 nodev=1 noexec=1"
 SM_PREFIX=b"r800-sm-domain: observation mask="
+EXEC_LAYOUT=b"r800-sm-exec-layout: PASS system-apex=ro-exec-nodev linkerconfig=ro-noexec donor-view=ro-noexec"
+STOCK_FORK=b"r800-sm-original: fork=PASS direct-pt-interp=1"
+STOCK_PREFIX=b"r800-sm-original:"
 
 def inspect_disk_labels(log,labels,*,nosuid=True):
     lines=log.replace(b"\r\n",b"\n").splitlines()
@@ -106,11 +110,66 @@ def inspect_disk_labels(log,labels,*,nosuid=True):
             "mount_noexec_verified":True,"original_executable_launched":False,
             "service_manager_started":False,"context_manager_registered":False}
 
-def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None):
+def inspect_original(log):
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    layouts=[l for l in lines if l.startswith(b"r800-sm-exec-layout:")]
+    sm=[l for l in lines if l.startswith(SM_PREFIX)]
+    events=[l for l in lines if l.startswith(STOCK_PREFIX)]
+    if layouts!=[EXEC_LAYOUT] or not lines.index(CANONICAL)<lines.index(EXEC_LAYOUT)<lines.index(MOUNT):
+        raise ValueError("Original executable layout not verified")
+    if len(sm)!=1 or not events or events[0]!=STOCK_FORK or lines.index(events[0])<=lines.index(sm[0]):
+        raise ValueError("Original ServiceManager fork not verified")
+    if any(l.startswith(HEARTBEAT_PREFIX) for l in lines[:lines.index(events[-1])]):
+        raise ValueError("Heartbeat before original observation")
+    alive=(len(events)==3 and events[2]==STOCK_PREFIX+b" cleanup=PASS" and
+           re.fullmatch(rb"r800-sm-original: child=alive exe-inode=[01] domain=[01]",events[1]))
+    ended=(len(events)==2 and re.fullmatch(rb"r800-sm-original: child=(?:exit|signal) code=[0-9]{1,3}",events[1]))
+    if not alive and not ended:
+        raise ValueError("Incomplete original child lifecycle")
+    exact=bool(alive and events[1]==STOCK_PREFIX+b" child=alive exe-inode=1 domain=1")
+    return {"original_exec_attempted":True,"original_exec_layout_verified":True,
+            "original_executable_launched":exact,"original_servicemanager_domain_verified":exact,
+            "original_child_alive_observed":bool(alive),"original_child_observation":events[1].decode("ascii"),
+            "service_manager_started":False,"context_manager_registered":False,
+            "binder_ping_verified":False,"original_child_cleanup_verified":True}
+
+def verify_stock_payload(image,original,work):
+    # Re-read the exact original native binary and PT_INTERP from the
+    # already audited immutable disk. No host mount or binary execution.
+    from r800_wear51_sm_system import elf_interpreter
+    service="/system/bin/servicemanager"
+    interp="/system/bin/bootstrap/linker"
+    if (original.get("original_pt_interp")!=interp or original.get("pt_interp_staged") is not True
+            or original.get("safe_to_flash") is not False):
+        raise ValueError("Matching original bootstrap interpreter required")
+    debugfs=shutil.which("debugfs")
+    if not debugfs or re.search(r'[\s"\\]',str(work)):
+        raise ValueError("Unsafe original readback workspace")
+    pins={service:original["servicemanager_sha256"],
+          interp:original["bootstrap_members"][interp]["sha256"]}
+    for index,(path,pin) in enumerate(pins.items()):
+        out=work/("original-readback-"+str(index))
+        subprocess.run([debugfs,"-R",f"dump {path} {out}",str(image)],check=True,capture_output=True,timeout=30)
+        if not out.is_file() or not 0<out.stat().st_size<=4*1024**2:
+            raise ValueError("Missing original ELF readback")
+        raw=out.read_bytes()
+        if sha(raw)!=pin or (path==service and elf_interpreter(raw)!=interp):
+            raise ValueError("Original ELF identity mismatch")
+        out.unlink()
+    return pins
+
+def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,original=None,transition_control=None):
     result={"status":"REVIEW_REQUIRED","guest_selinux_labels_verified":False,
             "policy_loaded":False,"service_manager_started":False,"safe_to_flash":False}
     result["diagnostic_disk_nosuid_requested"]=nosuid
+    result["original_execution_requested"]=original is not None
     try:
+        if original is not None and (nosuid or not isinstance(transition_control,dict) or
+                transition_control.get("status")!="VIRT_WEAR51_DIAGNOSTIC_SM_DOMAIN_ONLY" or
+                transition_control.get("diagnostic_sm_all_canonical_prerequisites_verified") is not True or
+                transition_control.get("disk_hash_unchanged") is not True or
+                transition_control.get("image_sha256")!=report.get("image_sha256")):
+            raise ValueError("Matching live canonical diagnostic transition required")
         if not nosuid and (not isinstance(control,dict) or
                 control.get("status")!="VIRT_WEAR51_ORIGINAL_SM_EXT4_INIT_ACCESS_BOUNDARY_ONLY" or
                 control.get("nosuid_transition_denial_verified") is not True or
@@ -151,11 +210,18 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None):
         diagnostic=(pid1/"init").read_bytes()
         archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",raw,
             {"galwear-sm-labels.list":manifest,
-             "galwear-sm-mount-mode":b"nosuid-control" if nosuid else b"diagnostic-transition"})
+             "galwear-sm-mount-mode":b"original-service" if original is not None else
+                 b"nosuid-control" if nosuid else b"diagnostic-transition"})
         if sha(diagnostic)!=init_sha or (not nosuid and control.get("init_sha256")!=init_sha):
             raise ValueError("Diagnostic inode identity mismatch")
         with tempfile.TemporaryDirectory(prefix="wear51-sm-disk-policy-",dir=root) as tmp:
             work=Path(tmp)
+            if original is not None:
+                if (transition_control.get("kernel_sha256")!=kpin or
+                    transition_control.get("policy_sha256")!=sha(raw) or
+                    transition_control.get("init_sha256")!=init_sha):
+                    raise ValueError("Original comparison control identity mismatch")
+                result["original_elf_readback_sha256"]=verify_stock_payload(image,original,work)
             diag,diag_report=build_diagnostic_disk(work/"diagnostic-disk",diagnostic,init_sha,labels)
             result["diagnostic_disk"]=diag_report
             diag_pin=diag_report["image_sha256"]
@@ -192,6 +258,13 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None):
             if not nosuid and not labels_result["diagnostic_sm_all_canonical_prerequisites_verified"]:
                 status="REVIEW_REQUIRED"
             result.update(labels_result,status=status)
+            if original is not None:
+                result["status"]="REVIEW_REQUIRED"
+                if not labels_result["diagnostic_sm_all_canonical_prerequisites_verified"]:
+                    raise ValueError("Original same-guest prerequisite comparison failed")
+                result.update(inspect_original(data))
+                if result["original_executable_launched"]:
+                    result["status"]="VIRT_WEAR51_ORIGINAL_SM_PROCESS_OBSERVED_ONLY"
     except (OSError,ValueError,TypeError,KeyError,IndexError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
     return result

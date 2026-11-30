@@ -541,6 +541,11 @@ jobs:
                   policy,cil_root,root/"system-guest",sm_report.get("labeled_ext4_intake",{}),
                   booted["labeled_dev_root_comparison"],nosuid=False,
                   control=booted["original_sm_disk_policy_comparison"])
+              booted["original_sm_execution_comparison"]=disk_policy(
+                  policy,cil_root,root/"system-guest",sm_report.get("labeled_ext4_intake",{}),
+                  booted["labeled_dev_root_comparison"],nosuid=False,
+                  control=booted["original_sm_disk_policy_comparison"],original=sm_report,
+                  transition_control=booted["original_sm_disk_transition_comparison"])
               booted["stage_errors"]=policy_stage_errors
               (evidence/"selinux-boot.json").write_text(json.dumps(booted,indent=2,sort_keys=True)+"\n")
               print("WEAR51_SELINUX_BOOT",json.dumps(booted,sort_keys=True))

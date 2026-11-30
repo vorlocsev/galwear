@@ -16,6 +16,9 @@
 #include <sys/vfs.h>
 #include <sys/statvfs.h>
 #include <errno.h>
+#include <grp.h>
+#include <signal.h>
+#include <sys/resource.h>
 #ifdef GALWEAR_WEAR51_DISK_POLICY
 #include "virt-block-uapi.h"
 #if !defined(GALWEAR_WEAR51_DEV_ROOT_LABEL) || !defined(GALWEAR_WEAR51_UEVENTD_BINDER) || !defined(GALWEAR_WEAR51_SM_PREREQUISITES)
@@ -206,6 +209,8 @@ static int binder_version(void)
 #define DIAG_ROOT "/mnt/sm_diag"
 #define SM_DIAGNOSTIC DIAG_ROOT "/servicemanager"
 #define SERVICE_CONTEXTS "/system/etc/selinux/plat_service_contexts"
+#define STOCK_SM "/system/bin/servicemanager"
+#define STOCK_INTERP "/system/bin/bootstrap/linker"
 #define SERVICE_CONTEXT_LABEL "u:object_r:service_contexts_file:s0"
 #define LABEL_LIMIT 16384
 static char manifest[LABEL_LIMIT];
@@ -240,6 +245,34 @@ static int mount_private_disk(const char *serial,const char *target,int executab
     return 0;
 }
 
+static int canonical_exec_layout(void)
+{
+    /* The backing donor mount stays noexec/nosuid. Only the canonical
+     * verified system/APEX views get executable mappings in this VM. */
+    if (mkdir("/apex",0755) || mkdir("/linkerconfig",0755) ||
+        mount(DISK_ROOT "/apex","/apex",NULL,MS_BIND,NULL) ||
+        mount(DISK_ROOT "/linkerconfig","/linkerconfig",NULL,MS_BIND,NULL) ||
+        mount(NULL,"/system",NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NODEV,NULL) ||
+        mount(NULL,"/apex",NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NODEV,NULL)) return 1;
+    const char *paths[]={"/system","/apex","/linkerconfig",DISK_ROOT};
+    const unsigned long all=ST_RDONLY|ST_NOSUID|ST_NODEV|ST_NOEXEC;
+    for (unsigned i=0;i<4;++i) {
+        struct statvfs vfs;
+        if (statvfs(paths[i],&vfs) || (vfs.f_flag&all)!=(i<2?(ST_RDONLY|ST_NODEV):all)) return 2;
+    }
+    const char *files[]={STOCK_SM,STOCK_INTERP,"/apex/com.android.runtime/lib/bionic/libc.so","/linkerconfig/ld.config.txt"};
+    for (unsigned i=0;i<4;++i) {
+        struct stat a,b;
+        char path[256];
+        int n=snprintf(path,sizeof(path),"%s%s",DISK_ROOT,files[i]);
+        if (n<0 || n>=(int)sizeof(path) || lstat(path,&a) || lstat(files[i],&b) ||
+            !S_ISREG(b.st_mode) || a.st_dev!=b.st_dev || a.st_ino!=b.st_ino ||
+            b.st_uid!=0 || b.st_gid!=0 || (b.st_mode&07000)) return 3;
+    }
+    puts("r800-sm-exec-layout: PASS system-apex=ro-exec-nodev linkerconfig=ro-noexec donor-view=ro-noexec");
+    return 0;
+}
+
 static int disk_prepare(void)
 {
     if (mount("devtmpfs","/dev","devtmpfs",MS_NOSUID|MS_NOEXEC,NULL) ||
@@ -247,9 +280,10 @@ static int disk_prepare(void)
     /* The original donor disk is always noexec and nosuid. Only the
      * isolated, synthetic diagnostic inode may be used for the comparison.
      * The mode is fixed in the host-verified initramfs before policy load. */
-    int nosuid;
+    int nosuid,stock=0;
     if (read_equals("/galwear-sm-mount-mode","nosuid-control")) nosuid=1;
     else if (read_equals("/galwear-sm-mount-mode","diagnostic-transition")) nosuid=0;
+    else if (read_equals("/galwear-sm-mount-mode","original-service")) { nosuid=0; stock=1; }
     else return 9;
     char payload=0,diagnostic=0;
     int rc=mount_private_disk("galwear-sm_payload",DISK_ROOT,0,1,&payload);
@@ -269,6 +303,7 @@ static int disk_prepare(void)
         a.st_dev!=b.st_dev || a.st_ino!=b.st_ino ||
         statvfs("/system",&vfs) || (vfs.f_flag&flags)!=flags) return 17;
     puts("r800-sm-canonical: system=PASS same-inode=1 ro=1 nosuid=1 nodev=1 noexec=1");
+    if (stock && canonical_exec_layout()) return 18;
     int fd;
     fd=open("/galwear-sm-labels.list",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
     if (fd<0 || fstat(fd,&st) || !S_ISREG(st.st_mode) ||
@@ -360,6 +395,59 @@ static int sm_diagnostic(void)
     return (int)(128U+mask);
 }
 
+static int observe_stock_sm(int logfd)
+{
+    struct stat expected,actual;
+    if (lstat(STOCK_SM,&expected) || !S_ISREG(expected.st_mode) ||
+        expected.st_uid!=0 || expected.st_gid!=0 || (expected.st_mode&07777)!=0555)
+        return emit(logfd,"r800-sm-original: preflight=FAIL");
+    struct rlimit core={0,0};
+    pid_t pid=fork();
+    if (pid<0) return emit(logfd,"r800-sm-original: fork=FAIL");
+    if (!pid) {
+        const gid_t groups[]={1000,3009};
+        if (setrlimit(RLIMIT_CORE,&core) || setgroups(2,groups) ||
+            setgid(1000) || setuid(1000)) _exit(70);
+        char *const args[]={STOCK_SM,NULL};
+        char *const env[]={"ANDROID_ROOT=/system","ANDROID_DATA=/data",
+            "ANDROID_RUNTIME_ROOT=/apex/com.android.runtime","ANDROID_LOG_TAGS=*:v",NULL};
+        execve(STOCK_SM,args,env);
+        _exit(71);
+    }
+    if (emit(logfd,"r800-sm-original: fork=PASS direct-pt-interp=1")) return 1;
+    const struct timespec delay={0,250000000};
+    int status=0;
+    for (unsigned i=0;i<16;++i) {
+        nanosleep(&delay,NULL);
+        pid_t r=waitpid(pid,&status,WNOHANG);
+        if (r==pid) {
+            char msg[100];
+            if (WIFEXITED(status))
+                snprintf(msg,sizeof(msg),"r800-sm-original: child=exit code=%d",WEXITSTATUS(status));
+            else if (WIFSIGNALED(status))
+                snprintf(msg,sizeof(msg),"r800-sm-original: child=signal code=%d",WTERMSIG(status));
+            else return emit(logfd,"r800-sm-original: child=unknown");
+            return emit(logfd,msg);
+        }
+        if (r<0) return emit(logfd,"r800-sm-original: wait=FAIL");
+    }
+    char proc[128],msg[160];
+    snprintf(proc,sizeof(proc),"/proc/%ld/exe",(long)pid);
+    int exact=!stat(proc,&actual) && actual.st_dev==expected.st_dev && actual.st_ino==expected.st_ino;
+    snprintf(proc,sizeof(proc),"/proc/%ld/attr/current",(long)pid);
+    int domain=read_equals(proc,"u:r:servicemanager:s0");
+    snprintf(msg,sizeof(msg),"r800-sm-original: child=alive exe-inode=%d domain=%d",exact,domain);
+    if (emit(logfd,msg)) return 1;
+    if (kill(pid,SIGKILL)) return emit(logfd,"r800-sm-original: cleanup=FAIL");
+    for (unsigned i=0;i<8;++i) {
+        pid_t r=waitpid(pid,&status,WNOHANG);
+        if (r==pid) return emit(logfd,"r800-sm-original: cleanup=PASS");
+        if (r<0) break;
+        nanosleep(&delay,NULL);
+    }
+    return emit(logfd,"r800-sm-original: cleanup=FAIL");
+}
+
 static int launch_sm_diagnostic(void)
 {
     char actual[128];
@@ -447,6 +535,12 @@ static int second_stage(const char *minor_arg,char *labels)
         else
             snprintf(observation,sizeof(observation),"r800-sm-domain: FAIL exit=%d",sm);
         if (emit(fd,observation)) return 46;
+        /* The mode file is private initramfs data, not a donor input.
+         * Require successful canonical prerequisites in the same VM. */
+        if (read_equals("/galwear-sm-mount-mode","original-service") &&
+            sm>=128 && sm<=255 && ((sm-128)&59)==59) {
+            if (observe_stock_sm(fd)) return 47;
+        }
     }
 #endif
     const struct timespec delay = {5,0};
