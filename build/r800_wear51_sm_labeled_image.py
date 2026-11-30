@@ -299,6 +299,18 @@ def prepare(members,payload,contexts,context_pin,scratch,*,sources=None,guest_in
             if guest_inputs is not None:
                 from r800_wear51_sm_disk_transport import experiment
                 result["guest_transport"]=experiment(image,result,guest_inputs,root)
+                if result["guest_transport"].get("status")=="VIRT_WEAR51_ORIGINAL_SM_EXT4_TRANSPORT_ONLY":
+                    # Retain exactly one private copy until all original partition
+                    # policy identities have been checked. Never upload this file.
+                    stage=guest_inputs.parent/"private-cil"
+                    if stage.is_dir() and not stage.is_symlink() and stage.stat().st_mode&0o077==0:
+                        target=stage/"sm-original-payload.ext4"
+                        with image.open("rb") as src,target.open("xb") as dst:
+                            shutil.copyfileobj(src,dst,1024*1024)
+                        target.chmod(0o400)
+                        from r800_wear51_sm_disk_transport import verify_image
+                        verify_image(target,image_hash)
+                        result["private_policy_comparison_staged"]=True
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
         if isinstance(exc,subprocess.CalledProcessError):

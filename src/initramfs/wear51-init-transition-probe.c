@@ -14,6 +14,14 @@
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
 #include <sys/vfs.h>
+#include <sys/statvfs.h>
+#include <errno.h>
+#ifdef GALWEAR_WEAR51_DISK_POLICY
+#include "virt-block-uapi.h"
+#if !defined(GALWEAR_WEAR51_DEV_ROOT_LABEL) || !defined(GALWEAR_WEAR51_UEVENTD_BINDER) || !defined(GALWEAR_WEAR51_SM_PREREQUISITES)
+#error "Disk policy comparison requires the verified Binder prerequisites"
+#endif
+#endif
 #include <sys/xattr.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -189,8 +197,81 @@ static int binder_version(void)
 }
 #endif
 
-static int second_stage(const char *minor_arg)
+#ifdef GALWEAR_WEAR51_DISK_POLICY
+#define DISK_ROOT "/mnt/sm_payload"
+#define LABEL_LIMIT 16384
+static char manifest[LABEL_LIMIT];
+
+static int disk_prepare(void)
 {
+    if (mount("devtmpfs","/dev","devtmpfs",MS_NOSUID|MS_NOEXEC,NULL)) return 1;
+    if (!read_equals("/sys/block/vda/serial","galwear-sm_payload")) return 2;
+    int fd=open("/dev/vda",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    struct stat st;
+    int ro=0;
+    if (fd<0 || fstat(fd,&st) || !S_ISBLK(st.st_mode) ||
+        ioctl(fd,GALWEAR_BLKROGET,&ro) || ro!=1 || close(fd)) return 3;
+    if (mkdir("/mnt",0755) || mkdir(DISK_ROOT,0755) ||
+        mount("/dev/vda",DISK_ROOT,"ext4",MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC,"noload")) return 4;
+    struct statfs fs;
+    struct statvfs vfs;
+    const unsigned long flags=ST_RDONLY|ST_NOSUID|ST_NODEV|ST_NOEXEC;
+    if (statfs(DISK_ROOT,&fs) || (unsigned long)fs.f_type!=0xef53UL ||
+        statvfs(DISK_ROOT,&vfs) || (vfs.f_flag&flags)!=flags ||
+        umount("/dev")) return 5;
+    fd=open("/galwear-sm-labels.list",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if (fd<0 || fstat(fd,&st) || !S_ISREG(st.st_mode) ||
+        st.st_size<=0 || st.st_size>=LABEL_LIMIT) return 6;
+    size_t size=(size_t)st.st_size,off=0;
+    while (off<size) {
+        ssize_t n=read(fd,manifest+off,size-off);
+        if (n<=0) return 6;
+        off+=(size_t)n;
+    }
+    if (close(fd) || memchr(manifest,0,size) || manifest[size-1]!='\n') return 6;
+    manifest[size]=0;
+    puts("r800-sm-policy-disk: mount=PASS block-ro=1 ext4-ro=1 noexec=1");
+    return 0;
+}
+
+static int verify_disk_labels(int fd,char *list)
+{
+    char *save=NULL;
+    unsigned count=0;
+    for (char *line=strtok_r(list,"\n",&save);line;line=strtok_r(NULL,"\n",&save)) {
+        char path[160],expected[96],extra,actual[128],message[256],target[192];
+        if (sscanf(line,"%159s %95s %c",path,expected,&extra)!=2 ||
+            path[0]!='/' || strstr(path,"..") || ++count>128) return 1;
+        int n=snprintf(target,sizeof(target),"%s%s",DISK_ROOT,path);
+        if (n<0 || n>=(int)sizeof(target)) return 1;
+        ssize_t got=lgetxattr(target,"security.selinux",actual,sizeof(actual));
+        if (got<=0 || got>=(ssize_t)sizeof(actual)) {
+            snprintf(message,sizeof(message),"r800-sm-policy-disk: FAIL path=%s errno=%d",path,errno);
+            emit(fd,message);
+            return 2;
+        }
+        if (actual[got-1]=='\0') --got;
+        actual[got]='\0';
+        if (strcmp(actual,expected)) {
+            snprintf(message,sizeof(message),"r800-sm-policy-disk: FAIL path=%s label-mismatch",path);
+            emit(fd,message);
+            return 3;
+        }
+        n=snprintf(message,sizeof(message),"r800-sm-policy-disk: path=%s context=%s",path,expected);
+        if (n<0 || n>=(int)sizeof(message) || emit(fd,message)) return 4;
+    }
+    char end[100];
+    snprintf(end,sizeof(end),"r800-sm-policy-disk: PASS count=%u domain=init enforcing=1",count);
+    return !count || !read_equals("/sys/fs/selinux/enforce","1") ||
+           !read_equals("/proc/self/attr/current","u:r:init:s0") || emit(fd,end);
+}
+#endif
+
+static int second_stage(const char *minor_arg,char *labels)
+{
+#ifndef GALWEAR_WEAR51_DISK_POLICY
+    (void)labels;
+#endif
 #ifndef GALWEAR_WEAR51_UEVENTD_BINDER
     (void)minor_arg;
 #endif
@@ -236,6 +317,9 @@ static int second_stage(const char *minor_arg)
         binder==2 ? "r800-sm-prereq: binder=FAIL open" : "r800-sm-prereq: binder=FAIL ioctl";
     if (emit(fd,binder_result) || emit(fd,"r800-sm-prereq: observation-complete")) return 28;
 #endif
+#ifdef GALWEAR_WEAR51_DISK_POLICY
+    if (verify_disk_labels(fd,labels) && emit(fd,"r800-sm-policy-disk: observation=FAIL")) return 45;
+#endif
     const struct timespec delay = {5,0};
     unsigned int seq = 0;
     for (;;) {
@@ -256,16 +340,24 @@ int main(int argc, char **argv)
 #endif
     if (getpid()!=1 || setvbuf(stdout,NULL,_IONBF,0)) return 1;
 #ifdef GALWEAR_WEAR51_UEVENTD_BINDER
-    if (argc==3 && !strcmp(argv[1],"--diagnostic-second-stage")) return second_stage(argv[2]);
+#ifdef GALWEAR_WEAR51_DISK_POLICY
+    if (argc==4 && !strcmp(argv[1],"--diagnostic-second-stage")) return second_stage(argv[2],argv[3]);
 #else
-    if (argc==2 && !strcmp(argv[1],"--diagnostic-second-stage")) return second_stage(NULL);
+    if (argc==3 && !strcmp(argv[1],"--diagnostic-second-stage")) return second_stage(argv[2],NULL);
+#endif
+#else
+    if (argc==2 && !strcmp(argv[1],"--diagnostic-second-stage")) return second_stage(NULL,NULL);
 #endif
     if (argc!=1) return 2;
     puts("r800-readonly-init: NON-RELEASE smoke image; no eMMC mount, no Wear OS handover");
     struct statfs fs;
     if (mount("proc","/proc","proc",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL) ||
-        mount("sysfs","/sys","sysfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL) ||
-        mount("selinuxfs","/sys/fs/selinux","selinuxfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL) ||
+        mount("sysfs","/sys","sysfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)) return 3;
+#ifdef GALWEAR_WEAR51_DISK_POLICY
+    int disk=disk_prepare();
+    if (disk) { printf("r800-sm-policy-disk: mount=FAIL exit=%d\n",disk); return 8; }
+#endif
+    if (mount("selinuxfs","/sys/fs/selinux","selinuxfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL) ||
         statfs("/sys/fs/selinux",&fs) || (unsigned long)fs.f_type!=0xf97cff8cUL ||
         mount("tmpfs","/dev","tmpfs",MS_NOSUID|MS_NOEXEC,"mode=0755,size=4m") ||
         mknod("/dev/kmsg",S_IFCHR|0600,makedev(1,11))) return 3;
@@ -283,7 +375,11 @@ int main(int argc, char **argv)
         !read_equals("/proc/self/attr/current","u:r:kernel:s0")) return 4;
     if (label(TARGET,"u:object_r:init_exec:s0")) return 5;
 #ifdef GALWEAR_WEAR51_UEVENTD_BINDER
+#ifdef GALWEAR_WEAR51_DISK_POLICY
+    char *const args[]={TARGET,"--diagnostic-second-stage",minor_arg,manifest,NULL};
+#else
     char *const args[]={TARGET,"--diagnostic-second-stage",minor_arg,NULL};
+#endif
 #else
     char *const args[]={TARGET,"--diagnostic-second-stage",NULL};
 #endif
