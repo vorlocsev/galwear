@@ -36,7 +36,7 @@ def label_plan(report):
 SERVICE_CONTEXTS="/system/etc/selinux/plat_service_contexts"
 SM_PASS=b"r800-sm-domain: PASS diagnostic-only uid=1000 context=servicemanager"
 
-def inspect_disk_labels(log,labels):
+def inspect_disk_labels(log,labels,*,nosuid=True):
     lines=log.replace(b"\r\n",b"\n").splitlines()
     if labels.get(SERVICE_CONTEXTS)!="u:object_r:service_contexts_file:s0" or len(labels)<2:
         raise ValueError("Missing service-context access control")
@@ -47,7 +47,8 @@ def inspect_disk_labels(log,labels):
     complete=b"r800-sm-prereq: observation-complete"
     if not lines.index(MOUNT)<lines.index(transition)<lines.index(complete)<lines.index(end):
         raise ValueError("Unexpected original disk policy sequence")
-    disks=[(i,re.fullmatch(rb"r800-sm-diag-disk: payload=(vd[ab]) diagnostic=(vd[ab]) ro=1 nosuid=1 nodev=1 exec=1",l))
+    pattern=rb"r800-sm-diag-disk: payload=(vd[ab]) diagnostic=(vd[ab]) ro=1 nosuid="+(b"1" if nosuid else b"0")+rb" nodev=1 exec=1"
+    disks=[(i,re.fullmatch(pattern,l))
            for i,l in enumerate(lines) if l.startswith(b"r800-sm-diag-disk:")]
     if len(disks)!=1 or not disks[0][1] or disks[0][1][1]==disks[0][1][2] or disks[0][0]>=lines.index(MOUNT):
         raise ValueError("Missing separate diagnostic disk mount evidence")
@@ -63,19 +64,40 @@ def inspect_disk_labels(log,labels):
         raise ValueError("Invalid diagnostic ServiceManager domain outcome")
     if lines.index(sm[0])<=lines.index(end) or any(l.startswith(HEARTBEAT_PREFIX) for l in lines[:lines.index(sm[0])]):
         raise ValueError("Unexpected diagnostic domain order")
+    nosuid_denials=[i for i,l in enumerate(lines) if l.startswith(b"audit: type=1400 ") and
+        b"denied" in l and b"nosuid_transition" in l and
+        b"scontext=u:r:init:s0 tcontext=u:r:servicemanager:s0 tclass=process2 permissive=0" in l]
+    denied=(len(nosuid_denials)==1 and lines.index(end)<nosuid_denials[0]<lines.index(sm[0])
+            and sm[0]==b"r800-sm-domain: FAIL exit=63")
+    if nosuid_denials and not (nosuid and denied):
+        raise ValueError("Unexpected nosuid transition denial")
     passed=sm[0]==SM_PASS
+    if nosuid and passed:
+        raise ValueError("Unexpected transition success in nosuid control")
     return {"guest_selinux_labels_verified":passed,"guest_label_count":len(labels) if passed else len(labels)-1,
             "init_accessible_label_count":len(labels)-1,"init_service_contexts_denial_verified":True,
             "diagnostic_servicemanager_domain_verified":passed,"diagnostic_sm_binder_version_verified":passed,
             "diagnostic_sm_service_context_read_verified":passed,"diagnostic_sm_observation":sm[0].decode("ascii"),
-            "diagnostic_disk_mount_verified":True,"diagnostic_disk_nosuid_verified":True,
+            "diagnostic_disk_mount_verified":True,"diagnostic_disk_nosuid_verified":nosuid,
+            "diagnostic_disk_suid_capable_mount_verified":not nosuid,
+            "nosuid_transition_denial_verified":denied,
             "mount_noexec_verified":True,"original_executable_launched":False,
             "service_manager_started":False,"context_manager_registered":False}
 
-def experiment(inventory,root,inputs,report,prior):
+def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None):
     result={"status":"REVIEW_REQUIRED","guest_selinux_labels_verified":False,
             "policy_loaded":False,"service_manager_started":False,"safe_to_flash":False}
+    result["diagnostic_disk_nosuid_requested"]=nosuid
     try:
+        if not nosuid and (not isinstance(control,dict) or
+                control.get("status")!="VIRT_WEAR51_ORIGINAL_SM_EXT4_INIT_ACCESS_BOUNDARY_ONLY" or
+                control.get("nosuid_transition_denial_verified") is not True or
+                control.get("diagnostic_disk_hash_unchanged") is not True or
+                control.get("disk_hash_unchanged") is not True or
+                control.get("enforcing_verified") is not True or
+                control.get("image_sha256")!=report.get("image_sha256") or
+                control.get("safe_to_flash") is not False):
+            raise ValueError("Matching live nosuid denial control required")
         if (report.get("private_policy_comparison_staged") is not True or
                 report.get("status")!="PRIVATE_SM_ORIGINAL_APEX_PLATFORM_LABELED_EXT4_READBACK_ONLY" or
                 report.get("guest_transport",{}).get("status")!="VIRT_WEAR51_ORIGINAL_SM_EXT4_TRANSPORT_ONLY" or
@@ -99,13 +121,16 @@ def experiment(inventory,root,inputs,report,prior):
         kpin=verify_baseline(inputs/"compat-policy-block-baseline.json",kernel)
         cfg=read_bounded_json(inputs/"compat-policy-block-kernel/virt-config-evidence.json")
         verify_config(cfg,kpin)
+        if not nosuid and (control.get("kernel_sha256")!=kpin or control.get("policy_sha256")!=sha(raw)):
+            raise ValueError("Comparison kernel or policy differs from control")
         if report["guest_transport"]["kernel_sha256"]!=kpin:
             raise ValueError("Transport kernel identity differs")
         pid1=inputs/"policy-pid1-sm-disk"
         diagnostic=(pid1/"init").read_bytes()
         archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",raw,
-            {"galwear-sm-labels.list":manifest})
-        if sha(diagnostic)!=init_sha:
+            {"galwear-sm-labels.list":manifest,
+             "galwear-sm-mount-mode":b"nosuid-control" if nosuid else b"diagnostic-transition"})
+        if sha(diagnostic)!=init_sha or (not nosuid and control.get("init_sha256")!=init_sha):
             raise ValueError("Diagnostic inode identity mismatch")
         with tempfile.TemporaryDirectory(prefix="wear51-sm-disk-policy-",dir=root) as tmp:
             work=Path(tmp)
@@ -129,7 +154,7 @@ def experiment(inventory,root,inputs,report,prior):
                 if not all(markers[k] for k in ("selinux_status_page_verified","init_binder_version_verified",
                     "ueventd_diagnostic_creation_verified","dev_root_label_verified")):
                     raise ValueError("Combined Binder prerequisites failed")
-                labels_result=inspect_disk_labels(data,labels)
+                labels_result=inspect_disk_labels(data,labels,nosuid=nosuid)
             finally:
                 if log.is_file():
                     result["console_tail"]=log.read_bytes()[-12000:].decode("utf-8","replace")
@@ -142,6 +167,8 @@ def experiment(inventory,root,inputs,report,prior):
                 raise ValueError("Combined policy inputs changed")
             status=("VIRT_WEAR51_DIAGNOSTIC_SM_DOMAIN_ONLY" if labels_result["diagnostic_servicemanager_domain_verified"]
                     else "VIRT_WEAR51_ORIGINAL_SM_EXT4_INIT_ACCESS_BOUNDARY_ONLY")
+            if not nosuid and not labels_result["diagnostic_servicemanager_domain_verified"]:
+                status="REVIEW_REQUIRED"
             result.update(labels_result,status=status)
     except (OSError,ValueError,TypeError,KeyError,IndexError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)

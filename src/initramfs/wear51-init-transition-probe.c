@@ -206,7 +206,7 @@ static int binder_version(void)
 #define LABEL_LIMIT 16384
 static char manifest[LABEL_LIMIT];
 
-static int mount_private_disk(const char *serial,const char *target,int executable,char *slot)
+static int mount_private_disk(const char *serial,const char *target,int executable,int nosuid,char *slot)
 {
     char dev[]="vda",sys[64],node[32];
     unsigned count=0;
@@ -223,8 +223,9 @@ static int mount_private_disk(const char *serial,const char *target,int executab
     int ro=0;
     if (fd<0 || fstat(fd,&st) || !S_ISBLK(st.st_mode) ||
         ioctl(fd,GALWEAR_BLKROGET,&ro) || ro!=1 || close(fd)) return 3;
-    unsigned long flags=MS_RDONLY|MS_NOSUID|MS_NODEV;
-    unsigned long expected=ST_RDONLY|ST_NOSUID|ST_NODEV;
+    unsigned long flags=MS_RDONLY|MS_NODEV;
+    unsigned long expected=ST_RDONLY|ST_NODEV;
+    if (nosuid) { flags|=MS_NOSUID; expected|=ST_NOSUID; }
     if (!executable) { flags|=MS_NOEXEC; expected|=ST_NOEXEC; }
     if (mkdir(target,0755) || mount(node,target,"ext4",flags,"noload")) return 4;
     struct statfs fs;
@@ -239,12 +240,19 @@ static int disk_prepare(void)
 {
     if (mount("devtmpfs","/dev","devtmpfs",MS_NOSUID|MS_NOEXEC,NULL) ||
         mkdir("/mnt",0755)) return 1;
+    /* The original donor disk is always noexec and nosuid. Only the
+     * isolated, synthetic diagnostic inode may be used for the comparison.
+     * The mode is fixed in the host-verified initramfs before policy load. */
+    int nosuid;
+    if (read_equals("/galwear-sm-mount-mode","nosuid-control")) nosuid=1;
+    else if (read_equals("/galwear-sm-mount-mode","diagnostic-transition")) nosuid=0;
+    else return 9;
     char payload=0,diagnostic=0;
-    int rc=mount_private_disk("galwear-sm_payload",DISK_ROOT,0,&payload);
+    int rc=mount_private_disk("galwear-sm_payload",DISK_ROOT,0,1,&payload);
     if (rc) return rc;
-    rc=mount_private_disk("galwear-sm_diag",DIAG_ROOT,1,&diagnostic);
+    rc=mount_private_disk("galwear-sm_diag",DIAG_ROOT,1,nosuid,&diagnostic);
     if (rc || payload==diagnostic || umount("/dev")) return 10+rc;
-    printf("r800-sm-diag-disk: payload=vd%c diagnostic=vd%c ro=1 nosuid=1 nodev=1 exec=1\n",payload,diagnostic);
+    printf("r800-sm-diag-disk: payload=vd%c diagnostic=vd%c ro=1 nosuid=%d nodev=1 exec=1\n",payload,diagnostic,nosuid);
     struct stat st;
     int fd;
     fd=open("/galwear-sm-labels.list",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
