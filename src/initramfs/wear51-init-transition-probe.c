@@ -27,7 +27,11 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifdef GALWEAR_WEAR51_DISK_POLICY
+#define TARGET "/galwear-diagnostic-init"
+#else
 #define TARGET "/system/bin/init"
+#endif
 #define MAX_POLICY (16U*1024U*1024U)
 
 static int read_equals(const char *path, const char *expected)
@@ -253,7 +257,18 @@ static int disk_prepare(void)
     rc=mount_private_disk("galwear-sm_diag",DIAG_ROOT,1,nosuid,&diagnostic);
     if (rc || payload==diagnostic || umount("/dev")) return 10+rc;
     printf("r800-sm-diag-disk: payload=vd%c diagnostic=vd%c ro=1 nosuid=%d nodev=1 exec=1\n",payload,diagnostic,nosuid);
-    struct stat st;
+    /* Preserve the diagnostic init inode in RAM, then expose the same
+     * verified donor system subtree at its normal Android mount path.
+     * This is a read-only bind mount; no donor executable can run. */
+    if (rename("/system/bin/init",TARGET) ||
+        mount(DISK_ROOT "/system","/system",NULL,MS_BIND,NULL)) return 16;
+    struct stat a,b,st;
+    struct statvfs vfs;
+    const unsigned long flags=ST_RDONLY|ST_NOSUID|ST_NODEV|ST_NOEXEC;
+    if (stat(DISK_ROOT SERVICE_CONTEXTS,&a) || stat(SERVICE_CONTEXTS,&b) ||
+        a.st_dev!=b.st_dev || a.st_ino!=b.st_ino ||
+        statvfs("/system",&vfs) || (vfs.f_flag&flags)!=flags) return 17;
+    puts("r800-sm-canonical: system=PASS same-inode=1 ro=1 nosuid=1 nodev=1 noexec=1");
     int fd;
     fd=open("/galwear-sm-labels.list",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
     if (fd<0 || fstat(fd,&st) || !S_ISREG(st.st_mode) ||
@@ -308,25 +323,41 @@ static int verify_disk_labels(int fd,char *list)
 
 /* Prelabeled diagnostic AArch64 executable on a separate read-only disk,
  * not original ServiceManager. No context-manager registration or service RPC. */
+static unsigned probe_service_context(const char *target)
+{
+    char actual[128];
+    unsigned flags=0;
+    ssize_t n=lgetxattr(target,"security.selinux",actual,sizeof(actual));
+    if (n>0 && n<(ssize_t)sizeof(actual)) {
+        if (actual[n-1]=='\0') --n;
+        actual[n]=0;
+        if (!strcmp(actual,SERVICE_CONTEXT_LABEL)) flags|=1;
+    }
+    int fd=open(target,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if (fd>=0) {
+        char byte;
+        n=read(fd,&byte,1);
+        if (!close(fd) && n==1) flags|=2;
+    }
+    return flags;
+}
+
 static int sm_diagnostic(void)
 {
     if (getppid()!=1 || getuid()!=1000 || getgid()!=1000 ||
         !read_equals("/proc/self/attr/current","u:r:servicemanager:s0")) return 51;
-    if (status_page()) return 52;
-    const char target[]=DISK_ROOT SERVICE_CONTEXTS;
-    char actual[128];
-    ssize_t n=lgetxattr(target,"security.selinux",actual,sizeof(actual));
-    if (n<=0 || n>=(ssize_t)sizeof(actual)) return 53;
-    if (actual[n-1]=='\0') --n;
-    actual[n]=0;
-    if (strcmp(actual,SERVICE_CONTEXT_LABEL)) return 54;
-    int fd=open(target,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
-    if (fd<0) return 55;
-    char byte;
-    n=read(fd,&byte,1);
-    if (close(fd) || n!=1) return 56;
-    if (binder_version()) return 57;
-    return 0;
+    /* Exit code is a bounded diagnostic bitmask, not a service startup
+     * success indicator. Independent observations are not short-circuited. */
+    unsigned mask=1;
+    if (!status_page()) mask|=2;
+    unsigned alternate=probe_service_context(DISK_ROOT SERVICE_CONTEXTS);
+    unsigned canonical=probe_service_context(SERVICE_CONTEXTS);
+    if (alternate&1) mask|=4;
+    if (canonical&1) mask|=8;
+    if (canonical&2) mask|=16;
+    if (!binder_version()) mask|=32;
+    if (alternate&2) mask|=64;
+    return (int)(128U+mask);
 }
 
 static int launch_sm_diagnostic(void)
@@ -411,8 +442,8 @@ static int second_stage(const char *minor_arg,char *labels)
     } else {
         int sm=launch_sm_diagnostic();
         char observation[128];
-        if (!sm)
-            snprintf(observation,sizeof(observation),"r800-sm-domain: PASS diagnostic-only uid=1000 context=servicemanager");
+        if (sm>=128 && sm<=255)
+            snprintf(observation,sizeof(observation),"r800-sm-domain: observation mask=%d diagnostic-only uid=1000",sm-128);
         else
             snprintf(observation,sizeof(observation),"r800-sm-domain: FAIL exit=%d",sm);
         if (emit(fd,observation)) return 46;
