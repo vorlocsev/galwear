@@ -283,7 +283,8 @@ static int disk_prepare(void)
     int nosuid,stock=0;
     if (read_equals("/galwear-sm-mount-mode","nosuid-control")) nosuid=1;
     else if (read_equals("/galwear-sm-mount-mode","diagnostic-transition")) nosuid=0;
-    else if (read_equals("/galwear-sm-mount-mode","original-service")) { nosuid=0; stock=1; }
+    else if (read_equals("/galwear-sm-mount-mode","original-service") ||
+             read_equals("/galwear-sm-mount-mode","original-service-kmsg")) { nosuid=0; stock=1; }
     else return 9;
     char payload=0,diagnostic=0;
     int rc=mount_private_disk("galwear-sm_payload",DISK_ROOT,0,1,&payload);
@@ -456,7 +457,23 @@ static int observe_stock_sm(int logfd)
     return emit(logfd,"r800-sm-original: cleanup=FAIL");
 }
 
-static int launch_sm_diagnostic(void)
+static int sm_kmsg_diagnostic(void)
+{
+    if (getppid()!=1 || getuid()!=1000 || getgid()!=1000 ||
+        !read_equals("/proc/self/attr/current","u:r:servicemanager:s0")) return 80;
+    if (status_page()) return 81;
+    struct stat st;
+    if (lstat("/dev/kmsg",&st) || !S_ISCHR(st.st_mode) ||
+        major(st.st_rdev)!=1 || minor(st.st_rdev)!=11 ||
+        st.st_uid!=0 || st.st_gid!=1000 || (st.st_mode&07777)!=0620) return 82;
+    int fd=open("/dev/kmsg",O_WRONLY|O_NOFOLLOW|O_CLOEXEC);
+    if (fd<0) return 83;
+    int failed=emit(fd,"r800-sm-kmsg-child: write=PASS domain=servicemanager uid=1000");
+    if (close(fd) || failed) return 84;
+    return 0;
+}
+
+static int launch_sm_diagnostic(int kmsg_probe)
 {
     char actual[128];
     struct stat st;
@@ -470,7 +487,7 @@ static int launch_sm_diagnostic(void)
     if (pid<0) return 61;
     if (!pid) {
         if (setgid(1000) || setuid(1000)) _exit(62);
-        char *const args[]={SM_DIAGNOSTIC,"--diagnostic-sm-domain",NULL};
+        char *const args[]={SM_DIAGNOSTIC,kmsg_probe?"--diagnostic-sm-kmsg":"--diagnostic-sm-domain",NULL};
         char *const env[]={NULL};
         execve(SM_DIAGNOSTIC,args,env);
         _exit(63);
@@ -536,7 +553,7 @@ static int second_stage(const char *minor_arg,char *labels)
     if (disk_labels) {
         if (emit(fd,"r800-sm-policy-disk: observation=FAIL")) return 45;
     } else {
-        int sm=launch_sm_diagnostic();
+        int sm=launch_sm_diagnostic(0);
         char observation[128];
         if (sm>=128 && sm<=255)
             snprintf(observation,sizeof(observation),"r800-sm-domain: observation mask=%d diagnostic-only uid=1000",sm-128);
@@ -545,8 +562,15 @@ static int second_stage(const char *minor_arg,char *labels)
         if (emit(fd,observation)) return 46;
         /* The mode file is private initramfs data, not a donor input.
          * Require successful canonical prerequisites in the same VM. */
-        if (read_equals("/galwear-sm-mount-mode","original-service") &&
+        int kmsg_mode=read_equals("/galwear-sm-mount-mode","original-service-kmsg");
+        if ((kmsg_mode || read_equals("/galwear-sm-mount-mode","original-service")) &&
             sm>=128 && sm<=255 && ((sm-128)&59)==59) {
+            if (kmsg_mode) {
+                int result=launch_sm_diagnostic(1);
+                char msg[100];
+                snprintf(msg,sizeof(msg),"r800-sm-kmsg-parent: exit=%d",result);
+                if (emit(fd,msg)) return 48;
+            }
             if (observe_stock_sm(fd)) return 47;
         }
     }
@@ -568,6 +592,7 @@ int main(int argc, char **argv)
 {
 #ifdef GALWEAR_WEAR51_DISK_POLICY
     if (argc==2 && !strcmp(argv[1],"--diagnostic-sm-domain")) return sm_diagnostic();
+    if (argc==2 && !strcmp(argv[1],"--diagnostic-sm-kmsg")) return sm_kmsg_diagnostic();
 #endif
 #ifdef GALWEAR_WEAR51_UEVENTD_BINDER
     if (argc==3 && !strcmp(argv[1],"--diagnostic-ueventd")) return ueventd_create(argv[2]);
@@ -595,6 +620,14 @@ int main(int argc, char **argv)
         statfs("/sys/fs/selinux",&fs) || (unsigned long)fs.f_type!=0xf97cff8cUL ||
         mount("tmpfs","/dev","tmpfs",MS_NOSUID|MS_NOEXEC,"mode=0755,size=4m") ||
         mknod("/dev/kmsg",S_IFCHR|0600,makedev(1,11))) return 3;
+#ifdef GALWEAR_WEAR51_DISK_POLICY
+    /* Only the fresh isolated logging comparison changes DAC. SELinux
+     * type and policy are unchanged; the diagnostic child must prove access. */
+    if (read_equals("/galwear-sm-mount-mode","original-service-kmsg")) {
+        if (chown("/dev/kmsg",0,1000) || chmod("/dev/kmsg",0620)) return 19;
+        puts("r800-sm-kmsg-setup: owner=0 group=1000 mode=0620");
+    }
+#endif
 #ifdef GALWEAR_WEAR51_UEVENTD_BINDER
     int n=find_binder_minor();
     if (n<0) return 7;

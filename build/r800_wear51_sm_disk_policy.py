@@ -185,12 +185,45 @@ def verify_stock_payload(image,original,work):
         out.unlink()
     return pins
 
-def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,original=None,transition_control=None):
+KMSG_SETUP=b"r800-sm-kmsg-setup: owner=0 group=1000 mode=0620"
+KMSG_CHILD=b"r800-sm-kmsg-child: write=PASS domain=servicemanager uid=1000"
+KMSG_PARENT=b"r800-sm-kmsg-parent: exit="
+
+def inspect_kmsg(log):
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    setup=[l for l in lines if l.startswith(b"r800-sm-kmsg-setup:")]
+    child=[l for l in lines if l.startswith(b"r800-sm-kmsg-child:")]
+    parents=[l for l in lines if l.startswith(KMSG_PARENT)]
+    domain=[l for l in lines if l.startswith(SM_PREFIX)]
+    if setup!=[KMSG_SETUP] or len(parents)!=1 or len(domain)!=1 or lines.count(STOCK_FORK)!=1:
+        raise ValueError("Incomplete diagnostic kmsg observation")
+    match=re.fullmatch(rb"r800-sm-kmsg-parent: exit=(0|6[0-4]|8[0-4])",parents[0])
+    if not match or not lines.index(KMSG_SETUP)<lines.index(domain[0])<lines.index(parents[0])<lines.index(STOCK_FORK):
+        raise ValueError("Invalid diagnostic kmsg sequence")
+    code=int(match[1])
+    if (code==0 and child!=[KMSG_CHILD]) or (code!=0 and child):
+        raise ValueError("Inconsistent diagnostic kmsg result")
+    if child and not lines.index(domain[0])<lines.index(child[0])<lines.index(parents[0]):
+        raise ValueError("Invalid diagnostic kmsg write order")
+    return {"guest_kmsg_system_group_configured":True,
+            "diagnostic_sm_kmsg_write_verified":code==0,"diagnostic_sm_kmsg_exit":code,
+            "original_sm_kmsg_write_verified":False}
+
+def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,original=None,transition_control=None,kmsg_control=None):
     result={"status":"REVIEW_REQUIRED","guest_selinux_labels_verified":False,
             "policy_loaded":False,"service_manager_started":False,"safe_to_flash":False}
     result["diagnostic_disk_nosuid_requested"]=nosuid
     result["original_execution_requested"]=original is not None
+    result["system_group_kmsg_requested"]=kmsg_control is not None
     try:
+        if kmsg_control is not None and (original is None or nosuid or
+                kmsg_control.get("status")!="REVIEW_REQUIRED" or
+                kmsg_control.get("original_child_observation")!="r800-sm-original: child=signal code=6" or
+                kmsg_control.get("original_child_cleanup_verified") is not True or
+                kmsg_control.get("enforcing_verified") is not True or
+                kmsg_control.get("disk_hash_unchanged") is not True or
+                kmsg_control.get("image_sha256")!=report.get("image_sha256")):
+            raise ValueError("Matching original SIGABRT logging control required")
         if original is not None and (nosuid or not isinstance(transition_control,dict) or
                 transition_control.get("status")!="VIRT_WEAR51_DIAGNOSTIC_SM_DOMAIN_ONLY" or
                 transition_control.get("diagnostic_sm_all_canonical_prerequisites_verified") is not True or
@@ -237,7 +270,8 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,ori
         diagnostic=(pid1/"init").read_bytes()
         archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",raw,
             {"galwear-sm-labels.list":manifest,
-             "galwear-sm-mount-mode":b"original-service" if original is not None else
+             "galwear-sm-mount-mode":b"original-service-kmsg" if kmsg_control is not None else
+                 b"original-service" if original is not None else
                  b"nosuid-control" if nosuid else b"diagnostic-transition"})
         if sha(diagnostic)!=init_sha or (not nosuid and control.get("init_sha256")!=init_sha):
             raise ValueError("Diagnostic inode identity mismatch")
@@ -249,6 +283,10 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,ori
                     transition_control.get("init_sha256")!=init_sha):
                     raise ValueError("Original comparison control identity mismatch")
                 result["original_elf_readback_sha256"]=verify_stock_payload(image,original,work)
+                if kmsg_control is not None and any(kmsg_control.get(k)!=v for k,v in (
+                    ("kernel_sha256",kpin),("policy_sha256",sha(raw)),("init_sha256",init_sha),
+                    ("original_elf_readback_sha256",result["original_elf_readback_sha256"]))):
+                    raise ValueError("Logging comparison inputs differ")
             diag,diag_report=build_diagnostic_disk(work/"diagnostic-disk",diagnostic,init_sha,labels)
             result["diagnostic_disk"]=diag_report
             diag_pin=diag_report["image_sha256"]
@@ -294,6 +332,8 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,ori
                 if not labels_result["diagnostic_sm_all_canonical_prerequisites_verified"]:
                     raise ValueError("Original same-guest prerequisite comparison failed")
                 result.update(inspect_original(data))
+                if kmsg_control is not None:
+                    result.update(inspect_kmsg(data))
                 if result["original_executable_launched"]:
                     result["status"]="VIRT_WEAR51_ORIGINAL_SM_PROCESS_OBSERVED_ONLY"
     except (OSError,ValueError,TypeError,KeyError,IndexError,RuntimeError,subprocess.SubprocessError) as exc:

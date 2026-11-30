@@ -479,6 +479,9 @@ TRANSITION_ALLOW_CHECKS=(
     ("init","rootfs","file","relabelfrom"),
     ("init","servicemanager_exec","file","relabelto"),
     ("servicemanager","binder_device","chr_file","ioctl"),
+    ("servicemanager","kmsg_device","chr_file","getattr"),
+    ("servicemanager","kmsg_device","chr_file","open"),
+    ("servicemanager","kmsg_device","chr_file","write"),
 )
 
 def unconditional_allow(lines,klass,permission):

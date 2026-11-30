@@ -79,6 +79,20 @@ class DiskPolicyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 m.original_command(bad)
 
+    def test_kmsg_comparison_is_independent_of_original_start(self):
+        domain=m.SM_PREFIX+b"59 diagnostic-only uid=1000"
+        lines=[m.KMSG_SETUP,domain,m.KMSG_CHILD,m.KMSG_PARENT+b"0",m.STOCK_FORK]
+        report=m.inspect_kmsg(b"\n".join(lines))
+        self.assertTrue(report["diagnostic_sm_kmsg_write_verified"])
+        self.assertFalse(report["original_sm_kmsg_write_verified"])
+        blocked=m.inspect_kmsg(b"\n".join([lines[0],domain,m.KMSG_PARENT+b"83",m.STOCK_FORK]))
+        self.assertFalse(blocked["diagnostic_sm_kmsg_write_verified"])
+        for bad in (lines[1:],lines[:2]+lines[3:],
+                    lines[:3]+[m.KMSG_PARENT+b"83",m.STOCK_FORK],
+                    lines[:2]+[lines[3],lines[2],lines[4]]):
+            with self.assertRaises(ValueError):
+                m.inspect_kmsg(b"\n".join(bad))
+
     def test_real_private_diagnostic_disk(self):
         import os
         import shutil
