@@ -472,6 +472,13 @@ TRANSITION_ALLOW_CHECKS=(
     ("ueventd","device","dir","search"),
     ("ueventd","device","dir","write"),
     ("ueventd","device","dir","add_name"),
+    ("init","service_contexts_file","file","getattr"),
+    ("servicemanager","service_contexts_file","file","getattr"),
+    ("servicemanager","service_contexts_file","file","open"),
+    ("servicemanager","service_contexts_file","file","read"),
+    ("init","rootfs","file","relabelfrom"),
+    ("init","servicemanager_exec","file","relabelto"),
+    ("servicemanager","binder_device","chr_file","ioctl"),
 )
 
 def unconditional_allow(lines,klass,permission):

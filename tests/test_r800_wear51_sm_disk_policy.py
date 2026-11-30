@@ -5,14 +5,22 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"build"))
 import r800_wear51_sm_disk_policy as m
 
 class DiskPolicyTests(unittest.TestCase):
-    def test_exact_effective_labels(self):
-        labels={"/system/bin/servicemanager":"u:object_r:servicemanager_exec:s0"}
+    def test_exact_effective_labels_and_domain(self):
+        labels={"/system/bin/servicemanager":"u:object_r:servicemanager_exec:s0",
+                m.SERVICE_CONTEXTS:"u:object_r:service_contexts_file:s0"}
+        denial=b'audit: type=1400 audit(0.232:9): avc: denied { getattr } for pid=1 comm="init" name="plat_service_contexts" dev="vda" ino=35 scontext=u:r:init:s0 tcontext=u:object_r:service_contexts_file:s0 tclass=file permissive=0'
         lines=[m.MOUNT,b"r800-wear51-transition: tmpfs-dev=ready",b"r800-sm-prereq: observation-complete",
-               m.PREFIX+b" path=/system/bin/servicemanager context=u:object_r:servicemanager_exec:s0",
-               m.PREFIX+b" PASS count=1 domain=init enforcing=1",m.HEARTBEAT_PREFIX+b"00000001"]
-        self.assertTrue(m.inspect_disk_labels(b"\n".join(lines),labels)["guest_selinux_labels_verified"])
-        for bad in (lines[:3]+lines[4:],lines[:4]+[lines[3]]+lines[4:],
-                    lines[:3]+[lines[-1]]+lines[3:5],lines[:3]+[lines[3].replace(b"servicemanager_exec",b"system_file")]+lines[4:]):
+               denial,m.PREFIX+b" checked=1 denied=1 domain=init enforcing=1",
+               m.SM_PASS,m.HEARTBEAT_PREFIX+b"00000001"]
+        report=m.inspect_disk_labels(b"\n".join(lines),labels)
+        self.assertTrue(report["guest_selinux_labels_verified"])
+        self.assertFalse(report["original_executable_launched"])
+        self.assertFalse(report["service_manager_started"])
+        blocked=m.inspect_disk_labels(b"\n".join(lines[:5]+[b"r800-sm-domain: FAIL exit=60"]+lines[6:]),labels)
+        self.assertFalse(blocked["guest_selinux_labels_verified"])
+        self.assertTrue(blocked["init_service_contexts_denial_verified"])
+        for bad in (lines[:3]+lines[4:],lines[:4]+[lines[4]]+lines[4:],
+                    lines[:4]+[lines[-1]]+lines[4:6],lines[:3]+[denial.replace(b"permissive=0",b"permissive=1")]+lines[4:]):
             with self.assertRaises(ValueError):
                 m.inspect_disk_labels(b"\n".join(bad),labels)
 

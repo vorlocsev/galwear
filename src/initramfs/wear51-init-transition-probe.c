@@ -199,6 +199,9 @@ static int binder_version(void)
 
 #ifdef GALWEAR_WEAR51_DISK_POLICY
 #define DISK_ROOT "/mnt/sm_payload"
+#define SM_DIAGNOSTIC "/system/bin/galwear-sm-diagnostic"
+#define SERVICE_CONTEXTS "/system/etc/selinux/plat_service_contexts"
+#define SERVICE_CONTEXT_LABEL "u:object_r:service_contexts_file:s0"
 #define LABEL_LIMIT 16384
 static char manifest[LABEL_LIMIT];
 
@@ -237,14 +240,19 @@ static int disk_prepare(void)
 static int verify_disk_labels(int fd,char *list)
 {
     char *save=NULL;
-    unsigned count=0;
+    unsigned count=0, denied=0;
     for (char *line=strtok_r(list,"\n",&save);line;line=strtok_r(NULL,"\n",&save)) {
         char path[160],expected[96],extra,actual[128],message[256],target[192];
         if (sscanf(line,"%159s %95s %c",path,expected,&extra)!=2 ||
-            path[0]!='/' || strstr(path,"..") || ++count>128) return 1;
+            path[0]!='/' || strstr(path,"..") || count+denied>=128) return 1;
         int n=snprintf(target,sizeof(target),"%s%s",DISK_ROOT,path);
         if (n<0 || n>=(int)sizeof(target)) return 1;
         ssize_t got=lgetxattr(target,"security.selinux",actual,sizeof(actual));
+        if (got<0 && errno==EACCES && !strcmp(path,SERVICE_CONTEXTS) &&
+            !strcmp(expected,SERVICE_CONTEXT_LABEL) && !denied) {
+            ++denied;
+            continue;
+        }
         if (got<=0 || got>=(ssize_t)sizeof(actual)) {
             snprintf(message,sizeof(message),"r800-sm-policy-disk: FAIL path=%s errno=%d",path,errno);
             emit(fd,message);
@@ -257,13 +265,52 @@ static int verify_disk_labels(int fd,char *list)
             emit(fd,message);
             return 3;
         }
-        n=snprintf(message,sizeof(message),"r800-sm-policy-disk: path=%s context=%s",path,expected);
-        if (n<0 || n>=(int)sizeof(message) || emit(fd,message)) return 4;
+        ++count;
     }
-    char end[100];
-    snprintf(end,sizeof(end),"r800-sm-policy-disk: PASS count=%u domain=init enforcing=1",count);
-    return !count || !read_equals("/sys/fs/selinux/enforce","1") ||
+    char end[160];
+    snprintf(end,sizeof(end),"r800-sm-policy-disk: checked=%u denied=%u domain=init enforcing=1",count,denied);
+    return !count || denied!=1 || !read_equals("/sys/fs/selinux/enforce","1") ||
            !read_equals("/proc/self/attr/current","u:r:init:s0") || emit(fd,end);
+}
+
+/* This is the same diagnostic AArch64 executable in a separate RAM inode,
+ * not original ServiceManager. No context-manager registration or service RPC. */
+static int sm_diagnostic(void)
+{
+    if (getppid()!=1 || getuid()!=1000 || getgid()!=1000 ||
+        !read_equals("/proc/self/attr/current","u:r:servicemanager:s0")) return 51;
+    if (status_page()) return 52;
+    const char target[]=DISK_ROOT SERVICE_CONTEXTS;
+    char actual[128];
+    ssize_t n=lgetxattr(target,"security.selinux",actual,sizeof(actual));
+    if (n<=0 || n>=(ssize_t)sizeof(actual)) return 53;
+    if (actual[n-1]=='\0') --n;
+    actual[n]=0;
+    if (strcmp(actual,SERVICE_CONTEXT_LABEL)) return 54;
+    int fd=open(target,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if (fd<0) return 55;
+    char byte;
+    n=read(fd,&byte,1);
+    if (close(fd) || n!=1) return 56;
+    if (binder_version()) return 57;
+    return 0;
+}
+
+static int launch_sm_diagnostic(void)
+{
+    if (label(SM_DIAGNOSTIC,"u:object_r:servicemanager_exec:s0")) return 60;
+    pid_t pid=fork();
+    if (pid<0) return 61;
+    if (!pid) {
+        if (setgid(1000) || setuid(1000)) _exit(62);
+        char *const args[]={SM_DIAGNOSTIC,"--diagnostic-sm-domain",NULL};
+        char *const env[]={NULL};
+        execve(SM_DIAGNOSTIC,args,env);
+        _exit(63);
+    }
+    int status;
+    if (waitpid(pid,&status,0)!=pid || !WIFEXITED(status)) return 64;
+    return WEXITSTATUS(status);
 }
 #endif
 
@@ -318,7 +365,18 @@ static int second_stage(const char *minor_arg,char *labels)
     if (emit(fd,binder_result) || emit(fd,"r800-sm-prereq: observation-complete")) return 28;
 #endif
 #ifdef GALWEAR_WEAR51_DISK_POLICY
-    if (verify_disk_labels(fd,labels) && emit(fd,"r800-sm-policy-disk: observation=FAIL")) return 45;
+    int disk_labels=verify_disk_labels(fd,labels);
+    if (disk_labels) {
+        if (emit(fd,"r800-sm-policy-disk: observation=FAIL")) return 45;
+    } else {
+        int sm=launch_sm_diagnostic();
+        char observation[128];
+        if (!sm)
+            snprintf(observation,sizeof(observation),"r800-sm-domain: PASS diagnostic-only uid=1000 context=servicemanager");
+        else
+            snprintf(observation,sizeof(observation),"r800-sm-domain: FAIL exit=%d",sm);
+        if (emit(fd,observation)) return 46;
+    }
 #endif
     const struct timespec delay = {5,0};
     unsigned int seq = 0;
@@ -335,6 +393,9 @@ static int second_stage(const char *minor_arg,char *labels)
 
 int main(int argc, char **argv)
 {
+#ifdef GALWEAR_WEAR51_DISK_POLICY
+    if (argc==2 && !strcmp(argv[1],"--diagnostic-sm-domain")) return sm_diagnostic();
+#endif
 #ifdef GALWEAR_WEAR51_UEVENTD_BINDER
     if (argc==3 && !strcmp(argv[1],"--diagnostic-ueventd")) return ueventd_create(argv[2]);
 #endif
@@ -354,6 +415,7 @@ int main(int argc, char **argv)
     if (mount("proc","/proc","proc",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL) ||
         mount("sysfs","/sys","sysfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)) return 3;
 #ifdef GALWEAR_WEAR51_DISK_POLICY
+    if (chmod(SM_DIAGNOSTIC,0555)) return 8;
     int disk=disk_prepare();
     if (disk) { printf("r800-sm-policy-disk: mount=FAIL exit=%d\n",disk); return 8; }
 #endif

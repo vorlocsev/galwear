@@ -32,20 +32,38 @@ def label_plan(report):
             raise ValueError("Invalid diagnostic label row")
     return dict(sorted(labels.items()))
 
+SERVICE_CONTEXTS="/system/etc/selinux/plat_service_contexts"
+SM_PASS=b"r800-sm-domain: PASS diagnostic-only uid=1000 context=servicemanager"
+
 def inspect_disk_labels(log,labels):
     lines=log.replace(b"\r\n",b"\n").splitlines()
-    expected=[MOUNT]+[PREFIX+b" path="+p.encode()+b" context="+v.encode() for p,v in labels.items()]
-    expected.append(PREFIX+f" PASS count={len(labels)} domain=init enforcing=1".encode())
-    if [l for l in lines if l.startswith(PREFIX)]!=expected:
-        raise ValueError("Guest original EXT4 labels incomplete or incorrect")
+    if labels.get(SERVICE_CONTEXTS)!="u:object_r:service_contexts_file:s0" or len(labels)<2:
+        raise ValueError("Missing service-context access control")
+    end=PREFIX+f" checked={len(labels)-1} denied=1 domain=init enforcing=1".encode()
+    if [l for l in lines if l.startswith(PREFIX)]!=[MOUNT,end]:
+        raise ValueError("Guest original EXT4 init-access observations incomplete")
     transition=b"r800-wear51-transition: tmpfs-dev=ready"
     complete=b"r800-sm-prereq: observation-complete"
-    if not lines.index(MOUNT)<lines.index(transition)<lines.index(complete)<lines.index(expected[1]):
+    if not lines.index(MOUNT)<lines.index(transition)<lines.index(complete)<lines.index(end):
         raise ValueError("Unexpected original disk policy sequence")
-    if any(l.startswith(HEARTBEAT_PREFIX) for l in lines[:lines.index(expected[-1])]):
-        raise ValueError("Heartbeat before guest label verification")
-    return {"guest_selinux_labels_verified":True,"guest_label_count":len(labels),
-            "mount_noexec_verified":True,"original_executable_launched":False}
+    denial=[i for i,l in enumerate(lines) if l.startswith(b"audit: type=1400 ") and
+            b"denied" in l and b"getattr" in l and b"pid=1 " in l and
+            b'name="plat_service_contexts"' in l and b'dev="vda"' in l and
+            b"scontext=u:r:init:s0 tcontext=u:object_r:service_contexts_file:s0 tclass=file permissive=0" in l]
+    if len(denial)!=1 or not lines.index(complete)<denial[0]<lines.index(end):
+        raise ValueError("Missing exact enforcing init service-context denial")
+    sm=[l for l in lines if l.startswith(b"r800-sm-domain:")]
+    if len(sm)!=1 or (sm[0]!=SM_PASS and not re.fullmatch(rb"r800-sm-domain: FAIL exit=(?:5[1-7]|6[0-4])",sm[0])):
+        raise ValueError("Invalid diagnostic ServiceManager domain outcome")
+    if lines.index(sm[0])<=lines.index(end) or any(l.startswith(HEARTBEAT_PREFIX) for l in lines[:lines.index(sm[0])]):
+        raise ValueError("Unexpected diagnostic domain order")
+    passed=sm[0]==SM_PASS
+    return {"guest_selinux_labels_verified":passed,"guest_label_count":len(labels) if passed else len(labels)-1,
+            "init_accessible_label_count":len(labels)-1,"init_service_contexts_denial_verified":True,
+            "diagnostic_servicemanager_domain_verified":passed,"diagnostic_sm_binder_version_verified":passed,
+            "diagnostic_sm_service_context_read_verified":passed,"diagnostic_sm_observation":sm[0].decode("ascii"),
+            "mount_noexec_verified":True,"original_executable_launched":False,
+            "service_manager_started":False,"context_manager_registered":False}
 
 def experiment(inventory,root,inputs,report,prior):
     result={"status":"REVIEW_REQUIRED","guest_selinux_labels_verified":False,
@@ -77,7 +95,11 @@ def experiment(inventory,root,inputs,report,prior):
         if report["guest_transport"]["kernel_sha256"]!=kpin:
             raise ValueError("Transport kernel identity differs")
         pid1=inputs/"policy-pid1-sm-disk"
-        archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",raw,{"galwear-sm-labels.list":manifest})
+        diagnostic=(pid1/"init").read_bytes()
+        archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",raw,
+            {"galwear-sm-labels.list":manifest,"system/bin/galwear-sm-diagnostic":diagnostic})
+        if sha(diagnostic)!=init_sha:
+            raise ValueError("Diagnostic inode identity mismatch")
         with tempfile.TemporaryDirectory(prefix="wear51-sm-disk-policy-",dir=root) as tmp:
             work=Path(tmp)
             cpio,log=work/"initramfs.cpio",work/"console.log"
@@ -105,7 +127,9 @@ def experiment(inventory,root,inputs,report,prior):
             verify_archive(cpio,archive)
             if sha(kernel_bytes(kernel))!=kpin or verified_blob(inventory,root)!=raw or verified_transition_contexts(inventory,root)!=contexts:
                 raise ValueError("Combined policy inputs changed")
-            result.update(labels_result,status="VIRT_WEAR51_ORIGINAL_SM_EXT4_ENFORCING_LABELS_ONLY")
+            status=("VIRT_WEAR51_DIAGNOSTIC_SM_DOMAIN_ONLY" if labels_result["diagnostic_servicemanager_domain_verified"]
+                    else "VIRT_WEAR51_ORIGINAL_SM_EXT4_INIT_ACCESS_BOUNDARY_ONLY")
+            result.update(labels_result,status=status)
     except (OSError,ValueError,TypeError,KeyError,IndexError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
     return result
