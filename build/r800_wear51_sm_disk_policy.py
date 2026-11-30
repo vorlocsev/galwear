@@ -110,8 +110,25 @@ def inspect_disk_labels(log,labels,*,nosuid=True):
             "mount_noexec_verified":True,"original_executable_launched":False,
             "service_manager_started":False,"context_manager_registered":False}
 
+STOCK_KMSG_OPTION="printk.devkmsg=on"
+
+def original_command(args):
+    """Only the disposable original-execution VM requests unthrottled kmsg.
+    The existing host timeout and log-size limits remain in force."""
+    args=list(args)
+    if args.count("-append")!=1:
+        raise ValueError("Unexpected guest command line")
+    i=args.index("-append")+1
+    if i>=len(args) or any(x.startswith("printk.devkmsg=") for x in args[i].split()):
+        raise ValueError("Unexpected preexisting devkmsg option")
+    args[i]+=" "+STOCK_KMSG_OPTION
+    return args
+
 def inspect_original(log):
     lines=log.replace(b"\r\n",b"\n").splitlines()
+    cmdlines=[l for l in lines if l.startswith(b"Kernel command line: ")]
+    if len(cmdlines)!=1 or cmdlines[0].split().count(STOCK_KMSG_OPTION.encode())!=1:
+        raise ValueError("Missing original guest diagnostic logging option")
     layouts=[l for l in lines if l.startswith(b"r800-sm-exec-layout:")]
     sm=[l for l in lines if l.startswith(SM_PREFIX)]
     events=[l for l in lines if l.startswith(STOCK_PREFIX)]
@@ -127,7 +144,17 @@ def inspect_original(log):
     if not alive and not ended:
         raise ValueError("Incomplete original child lifecycle")
     exact=bool(alive and events[1]==STOCK_PREFIX+b" child=alive exe-inode=1 domain=1")
+    child_exit=None
+    if ended:
+        match=re.fullmatch(rb"r800-sm-original: child=exit code=([0-9]{1,3})",events[1])
+        if match:
+            child_exit=int(match[1])
+    # Reserved pre-exec exit values are diagnostic hints, not proof: a
+    # successfully executed donor program could also return such a value.
+    hint={70:"rlimit",71:"execve-other",72:"setgroups",73:"setgid",74:"setuid",
+          75:"execve-EACCES",76:"execve-ENOENT",77:"execve-ENOEXEC",78:"execve-EPERM"}.get(child_exit)
     return {"original_exec_attempted":True,"original_exec_layout_verified":True,
+            "original_guest_unthrottled_kmsg_requested":True,"original_child_exit_hint":hint,
             "original_executable_launched":exact,"original_servicemanager_domain_verified":exact,
             "original_child_alive_observed":bool(alive),"original_child_observation":events[1].decode("ascii"),
             "service_manager_started":False,"context_manager_registered":False,
@@ -231,8 +258,12 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,ori
             result.update(image_sha256=pin,kernel_sha256=kpin,policy_sha256=sha(raw),
                           init_sha256=init_sha,label_manifest_sha256=sha(manifest),guest_launch_attempted=True)
             try:
-                live=observe_boot(command(kernel,cpio,[{"name":"sm_payload","path":image,"bytes":SIZE},
-                    {"name":"sm_diag","path":diag,"bytes":diag_report["image_bytes"]}]),log)
+                args=command(kernel,cpio,[{"name":"sm_payload","path":image,"bytes":SIZE},
+                    {"name":"sm_diag","path":diag,"bytes":diag_report["image_bytes"]}])
+                if original is not None:
+                    args=original_command(args)
+                    result["original_guest_unthrottled_kmsg_requested"]=True
+                live=observe_boot(args,log)
                 data=log.read_bytes()
                 markers=inspect_init_transition(data)
                 markers.update(inspect_sm_prerequisites(data))

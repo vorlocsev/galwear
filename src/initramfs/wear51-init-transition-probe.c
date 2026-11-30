@@ -406,13 +406,21 @@ static int observe_stock_sm(int logfd)
     if (pid<0) return emit(logfd,"r800-sm-original: fork=FAIL");
     if (!pid) {
         const gid_t groups[]={1000,3009};
-        if (setrlimit(RLIMIT_CORE,&core) || setgroups(2,groups) ||
-            setgid(1000) || setuid(1000)) _exit(70);
+        if (setrlimit(RLIMIT_CORE,&core)) _exit(70);
+        if (setgroups(2,groups)) _exit(72);
+        if (setgid(1000)) _exit(73);
+        if (setuid(1000)) _exit(74);
         char *const args[]={STOCK_SM,NULL};
         char *const env[]={"ANDROID_ROOT=/system","ANDROID_DATA=/data",
             "ANDROID_RUNTIME_ROOT=/apex/com.android.runtime","ANDROID_LOG_TAGS=*:v",NULL};
         execve(STOCK_SM,args,env);
-        _exit(71);
+        switch (errno) {
+        case EACCES: _exit(75);
+        case ENOENT: _exit(76);
+        case ENOEXEC: _exit(77);
+        case EPERM: _exit(78);
+        default: _exit(71);
+        }
     }
     if (emit(logfd,"r800-sm-original: fork=PASS direct-pt-interp=1")) return 1;
     const struct timespec delay={0,250000000};

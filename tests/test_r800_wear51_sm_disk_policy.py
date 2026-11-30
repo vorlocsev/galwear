@@ -58,6 +58,7 @@ class DiskPolicyTests(unittest.TestCase):
     def test_original_lifecycle_not_binder_registration(self):
         labels,lines=self.fixture(False)
         lines.insert(2,m.EXEC_LAYOUT)
+        lines.insert(0,b"Kernel command line: console=ttyAMA0 printk.devkmsg=on")
         lines.extend([m.SM_PREFIX+b"59 diagnostic-only uid=1000",m.STOCK_FORK,
                       m.STOCK_PREFIX+b" child=alive exe-inode=1 domain=1",
                       m.STOCK_PREFIX+b" cleanup=PASS",m.HEARTBEAT_PREFIX+b"00000001"])
@@ -68,6 +69,15 @@ class DiskPolicyTests(unittest.TestCase):
         self.assertFalse(m.inspect_original(b"\n".join(lines[:-3]+[m.STOCK_PREFIX+b" child=signal code=6",lines[-1]]))["original_executable_launched"])
         with self.assertRaises(ValueError):
             m.inspect_original(b"\n".join(lines[:-2]+lines[-1:]))
+
+    def test_original_command_logging_isolated(self):
+        args=["qemu-system-aarch64","-append","ro console=ttyAMA0"]
+        self.assertEqual(m.original_command(args)[2],"ro console=ttyAMA0 printk.devkmsg=on")
+        self.assertEqual(args[2],"ro console=ttyAMA0")
+        for bad in (["qemu-system-aarch64"],["qemu","-append"],
+                    ["qemu","-append","ro printk.devkmsg=off"]):
+            with self.assertRaises(ValueError):
+                m.original_command(bad)
 
     def test_real_private_diagnostic_disk(self):
         import os
