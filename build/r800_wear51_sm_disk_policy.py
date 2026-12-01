@@ -211,7 +211,7 @@ def inspect_kmsg(log):
 
 NULL_PREFIX=b"r800-sm-null:"
 
-def inspect_null(log):
+def inspect_null(log,*,defer_fork=False):
     lines=log.replace(b"\r\n",b"\n").splitlines()
     markers=[l for l in lines if l.startswith(NULL_PREFIX)]
     if len(markers)!=1:
@@ -224,15 +224,45 @@ def inspect_null(log):
     if len(parents)!=1 or parents[0]>=lines.index(markers[0]):
         raise ValueError("Invalid null-device ordering")
     ready=created==0 and access==0
-    if (created!=0)!=(access==89) or (ready and lines.count(STOCK_FORK)!=1) or (not ready and STOCK_FORK in lines):
+    if (created!=0)!=(access==89) or (ready and not defer_fork and lines.count(STOCK_FORK)!=1) or (not ready and STOCK_FORK in lines):
         raise ValueError("Inconsistent null-device gate")
-    if ready and lines.index(markers[0])>=lines.index(STOCK_FORK):
+    if ready and STOCK_FORK in lines and lines.index(markers[0])>=lines.index(STOCK_FORK):
         raise ValueError("Original fork before null-device gate")
     return {"guest_null_created_by_diagnostic_ueventd":created==0,
             "diagnostic_sm_null_rw_verified":ready,"null_create_exit":created,
             "null_access_exit":access,"original_stdio_null_requested":ready}
 
-def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,original=None,transition_control=None,kmsg_control=None,null_control=None,trace_control=None):
+URANDOM_PREFIX=b"r800-sm-urandom:"
+
+def inspect_urandom(log):
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    markers=[l for l in lines if l.startswith(URANDOM_PREFIX)]
+    null=[l for l in lines if l.startswith(NULL_PREFIX)]
+    if len(markers)!=1 or null!=[NULL_PREFIX+b" create=0 access=0"] or lines.index(null[0])>=lines.index(markers[0]):
+        raise ValueError("Missing or unordered urandom comparison")
+    match=re.fullmatch(rb"r800-sm-urandom: create=(0|3[1-4]|4[0-3]) access=(0|6[0-4]|9[0-4])",markers[0])
+    if not match:
+        raise ValueError("Invalid urandom diagnostic result")
+    created,access=map(int,match.groups())
+    ready=created==0 and access==0
+    if (created!=0)!=(access==94) or (ready and lines.count(STOCK_FORK)!=1) or (not ready and STOCK_FORK in lines):
+        raise ValueError("Inconsistent urandom launch gate")
+    if ready and lines.index(markers[0])>=lines.index(STOCK_FORK):
+        raise ValueError("Original fork before urandom gate")
+    return {"guest_urandom_created_by_diagnostic_ueventd":created==0,
+            "diagnostic_sm_urandom_read_verified":ready,"urandom_create_exit":created,
+            "urandom_access_exit":access,"synthetic_entropy_injected":False}
+
+def entropy_failure(trace):
+    failures=trace.get("failed_syscalls_tail",[])
+    return (trace.get("status")=="VIRT_ORIGINAL_SM_SYSCALL_TRACE_ONLY" and
+            trace.get("trace_complete_window") is True and
+            any(a.get("name")=="getrandom" and a.get("errno")=="EAGAIN" and
+                any(b.get("name")=="openat" and b.get("path")=="/dev/urandom" and
+                    b.get("errno")=="ENOENT" and b.get("pid")==a.get("pid") and
+                    b.get("seq")==a.get("seq",-2)+1 for b in failures) for a in failures))
+
+def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,original=None,transition_control=None,kmsg_control=None,null_control=None,trace_control=None,urandom_control=None):
     result={"status":"REVIEW_REQUIRED","guest_selinux_labels_verified":False,
             "policy_loaded":False,"service_manager_started":False,"safe_to_flash":False}
     result["diagnostic_disk_nosuid_requested"]=nosuid
@@ -240,7 +270,16 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,ori
     result["system_group_kmsg_requested"]=kmsg_control is not None
     result["null_device_comparison_requested"]=null_control is not None
     result["syscall_trace_comparison_requested"]=trace_control is not None
+    result["urandom_comparison_requested"]=urandom_control is not None
     try:
+        if urandom_control is not None and (trace_control is None or
+                urandom_control.get("status")!="VIRT_WEAR51_ORIGINAL_SM_SYSCALL_DIAGNOSTIC_ONLY" or
+                urandom_control.get("original_child_observation")!="r800-sm-original: child=signal code=6" or
+                urandom_control.get("enforcing_verified") is not True or
+                urandom_control.get("disk_hash_unchanged") is not True or
+                urandom_control.get("image_sha256")!=report.get("image_sha256") or
+                not entropy_failure(urandom_control.get("syscall_trace",{}))):
+            raise ValueError("Matching live traced getrandom/urandom failure required")
         if trace_control is not None and (null_control is None or
                 trace_control.get("status")!="REVIEW_REQUIRED" or
                 trace_control.get("diagnostic_sm_null_rw_verified") is not True or
@@ -296,6 +335,8 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,ori
             if sha(data)!=contexts["platform_file_contexts_sha256"]:
                 raise ValueError("Original context identity mismatch")
             result["original_null_context"]=exact_platform_rule(data,b"/dev/null",b"u:object_r:null_device:s0",b"-c")
+            if urandom_control is not None:
+                result["original_urandom_context"]=exact_platform_rule(data,b"/dev/urandom",b"u:object_r:random_device:s0",b"-c")
         if (contexts["platform_file_contexts_sha256"]!=report["platform_file_contexts_sha256"] or
                 prior["policy_sha256"]!=sha(raw) or prior["source_sha"]!=inventory["source_sha"] or
                 prior["factory_sha256"]!=inventory["factory_sha256"] or
@@ -323,7 +364,8 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,ori
         diagnostic=(pid1/"init").read_bytes()
         archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",raw,
             {"galwear-sm-labels.list":manifest,
-             "galwear-sm-mount-mode":b"original-service-null" if null_control is not None else
+             "galwear-sm-mount-mode":b"original-service-urandom" if urandom_control is not None else
+                 b"original-service-null" if null_control is not None else
                  b"original-service-kmsg" if kmsg_control is not None else
                  b"original-service" if original is not None else
                  b"nosuid-control" if nosuid else b"diagnostic-transition"})
@@ -349,6 +391,10 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,ori
                     ("kernel_sha256",kpin),("policy_sha256",sha(raw)),("init_sha256",init_sha),
                     ("original_elf_readback_sha256",result["original_elf_readback_sha256"]))):
                     raise ValueError("Trace comparison inputs differ")
+                if urandom_control is not None and any(urandom_control.get(k)!=v for k,v in (
+                    ("kernel_sha256",run_pin),("policy_sha256",sha(raw)),("init_sha256",init_sha),
+                    ("original_elf_readback_sha256",result["original_elf_readback_sha256"]))):
+                    raise ValueError("Urandom comparison inputs differ")
             diag,diag_report=build_diagnostic_disk(work/"diagnostic-disk",diagnostic,init_sha,labels)
             result["diagnostic_disk"]=diag_report
             diag_pin=diag_report["image_sha256"]
@@ -395,9 +441,13 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,ori
                 if not labels_result["diagnostic_sm_all_canonical_prerequisites_verified"]:
                     raise ValueError("Original same-guest prerequisite comparison failed")
                 if null_control is not None:
-                    result.update(inspect_null(data))
+                    result.update(inspect_null(data,defer_fork=urandom_control is not None))
                     if not result["diagnostic_sm_null_rw_verified"]:
                         raise ValueError("Null-device prerequisites failed; original not attempted")
+                if urandom_control is not None:
+                    result.update(inspect_urandom(data))
+                    if not result["diagnostic_sm_urandom_read_verified"]:
+                        raise ValueError("Urandom prerequisites failed; original not attempted")
                 result.update(inspect_original(data))
                 if kmsg_control is not None:
                     result.update(inspect_kmsg(data))
@@ -405,6 +455,9 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,ori
                     from r800_qemu_sm_trace import inspect as inspect_trace
                     result["syscall_trace"]=inspect_trace(data,names)
                     result["status"]="VIRT_WEAR51_ORIGINAL_SM_SYSCALL_DIAGNOSTIC_ONLY"
+                    if urandom_control is not None:
+                        result["original_entropy_failure_reobserved"]=entropy_failure(result["syscall_trace"])
+                        result["status"]="VIRT_WEAR51_ORIGINAL_SM_URANDOM_COMPARISON_ONLY"
                 elif result["original_executable_launched"]:
                     result["status"]="VIRT_WEAR51_ORIGINAL_SM_PROCESS_OBSERVED_ONLY"
     except (OSError,ValueError,TypeError,KeyError,IndexError,RuntimeError,subprocess.SubprocessError) as exc:

@@ -153,19 +153,23 @@ static int write_context(const char *path,const char *context)
 static int ueventd_create(const char *arg)
 {
 #ifdef GALWEAR_WEAR51_DISK_POLICY
-    if (!strcmp(arg,"null")) {
-        const char context[]="u:object_r:null_device:s0";
+    if (!strcmp(arg,"null") || !strcmp(arg,"urandom")) {
+        int random=!strcmp(arg,"urandom");
+        const char *path=random?"/dev/urandom":"/dev/null";
+        const char *context=random?"u:object_r:random_device:s0":"u:object_r:null_device:s0";
+        unsigned minor_number=random?9:3;
+        size_t context_size=strlen(context)+1;
         if (getppid()!=1 || !read_equals("/proc/self/attr/current","u:r:ueventd:s0") ||
             !read_equals("/sys/fs/selinux/enforce","1")) return 31;
         if (write_context("/proc/self/attr/fscreate",context)) return 32;
         umask(0);
-        if (mknod("/dev/null",S_IFCHR|0666,makedev(1,3))) return 33;
+        if (mknod(path,S_IFCHR|0666,makedev(1,minor_number))) return 33;
         char actual[128];
         struct stat st;
-        ssize_t len=lgetxattr("/dev/null","security.selinux",actual,sizeof(actual));
-        if (len!=(ssize_t)sizeof(context) || memcmp(actual,context,sizeof(context)) ||
-            lstat("/dev/null",&st) || !S_ISCHR(st.st_mode) ||
-            major(st.st_rdev)!=1 || minor(st.st_rdev)!=3 ||
+        ssize_t len=lgetxattr(path,"security.selinux",actual,sizeof(actual));
+        if (len!=(ssize_t)context_size || memcmp(actual,context,context_size) ||
+            lstat(path,&st) || !S_ISCHR(st.st_mode) ||
+            major(st.st_rdev)!=1 || minor(st.st_rdev)!=minor_number ||
             (st.st_mode&07777)!=0666) return 34;
         return 0;
     }
@@ -303,7 +307,8 @@ static int disk_prepare(void)
     else if (read_equals("/galwear-sm-mount-mode","diagnostic-transition")) nosuid=0;
     else if (read_equals("/galwear-sm-mount-mode","original-service") ||
              read_equals("/galwear-sm-mount-mode","original-service-kmsg") ||
-             read_equals("/galwear-sm-mount-mode","original-service-null")) { nosuid=0; stock=1; }
+             read_equals("/galwear-sm-mount-mode","original-service-null") ||
+             read_equals("/galwear-sm-mount-mode","original-service-urandom")) { nosuid=0; stock=1; }
     else return 9;
     char payload=0,diagnostic=0;
     int rc=mount_private_disk("galwear-sm_payload",DISK_ROOT,0,1,&payload);
@@ -485,6 +490,25 @@ static int observe_stock_sm(int logfd,int null_mode)
     return emit(logfd,"r800-sm-original: cleanup=FAIL");
 }
 
+static int sm_urandom_diagnostic(void)
+{
+    if (getppid()!=1 || getuid()!=1000 || getgid()!=1000 ||
+        !read_equals("/proc/self/attr/current","u:r:servicemanager:s0") ||
+        !read_equals("/sys/fs/selinux/enforce","1")) return 90;
+    char actual[128],bytes[40];
+    const char expected[]="u:object_r:random_device:s0";
+    struct stat st;
+    ssize_t n=lgetxattr("/dev/urandom","security.selinux",actual,sizeof(actual));
+    if (n!=(ssize_t)sizeof(expected) || memcmp(actual,expected,sizeof(expected)) ||
+        lstat("/dev/urandom",&st) || !S_ISCHR(st.st_mode) ||
+        major(st.st_rdev)!=1 || minor(st.st_rdev)!=9 || (st.st_mode&07777)!=0666) return 91;
+    int fd=open("/dev/urandom",O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
+    if (fd<0) return 92;
+    /* Actual kernel device; never synthesize, seed, or print random bytes. */
+    n=read(fd,bytes,sizeof(bytes));
+    return close(fd) || n!=(ssize_t)sizeof(bytes) ? 93 : 0;
+}
+
 static int sm_null_diagnostic(void)
 {
     if (getppid()!=1 || getuid()!=1000 || getgid()!=1000 ||
@@ -533,7 +557,7 @@ static int launch_sm_diagnostic(int kmsg_probe)
     if (pid<0) return 61;
     if (!pid) {
         if (setgid(1000) || setuid(1000)) _exit(62);
-        char *const args[]={SM_DIAGNOSTIC,kmsg_probe==2?"--diagnostic-sm-null":kmsg_probe==1?"--diagnostic-sm-kmsg":"--diagnostic-sm-domain",NULL};
+        char *const args[]={SM_DIAGNOSTIC,kmsg_probe==3?"--diagnostic-sm-urandom":kmsg_probe==2?"--diagnostic-sm-null":kmsg_probe==1?"--diagnostic-sm-kmsg":"--diagnostic-sm-domain",NULL};
         char *const env[]={NULL};
         execve(SM_DIAGNOSTIC,args,env);
         _exit(63);
@@ -608,7 +632,8 @@ static int second_stage(const char *minor_arg,char *labels)
         if (emit(fd,observation)) return 46;
         /* The mode file is private initramfs data, not a donor input.
          * Require successful canonical prerequisites in the same VM. */
-        int null_mode=read_equals("/galwear-sm-mount-mode","original-service-null");
+        int random_mode=read_equals("/galwear-sm-mount-mode","original-service-urandom");
+        int null_mode=random_mode || read_equals("/galwear-sm-mount-mode","original-service-null");
         int kmsg_mode=null_mode || read_equals("/galwear-sm-mount-mode","original-service-kmsg");
         if ((kmsg_mode || read_equals("/galwear-sm-mount-mode","original-service")) &&
             sm>=128 && sm<=255 && ((sm-128)&59)==59) {
@@ -627,7 +652,16 @@ static int second_stage(const char *minor_arg,char *labels)
                 if (emit(fd,msg)) return 49;
                 null_ready=!created && !checked;
             }
-            if (null_ready && observe_stock_sm(fd,null_mode)) return 47;
+            int random_ready=1;
+            if (random_mode && null_ready) {
+                int created=launch_ueventd("urandom");
+                int checked=created ? 94 : launch_sm_diagnostic(3);
+                char msg[128];
+                snprintf(msg,sizeof(msg),"r800-sm-urandom: create=%d access=%d",created,checked);
+                if (emit(fd,msg)) return 50;
+                random_ready=!created && !checked;
+            }
+            if (null_ready && random_ready && observe_stock_sm(fd,null_mode)) return 47;
         }
     }
 #endif
@@ -650,6 +684,7 @@ int main(int argc, char **argv)
     if (argc==2 && !strcmp(argv[1],"--diagnostic-sm-domain")) return sm_diagnostic();
     if (argc==2 && !strcmp(argv[1],"--diagnostic-sm-kmsg")) return sm_kmsg_diagnostic();
     if (argc==2 && !strcmp(argv[1],"--diagnostic-sm-null")) return sm_null_diagnostic();
+    if (argc==2 && !strcmp(argv[1],"--diagnostic-sm-urandom")) return sm_urandom_diagnostic();
 #endif
 #ifdef GALWEAR_WEAR51_UEVENTD_BINDER
     if (argc==3 && !strcmp(argv[1],"--diagnostic-ueventd")) return ueventd_create(argv[2]);
@@ -681,7 +716,8 @@ int main(int argc, char **argv)
     /* Only the fresh isolated logging comparison changes DAC. SELinux
      * type and policy are unchanged; the diagnostic child must prove access. */
     if (read_equals("/galwear-sm-mount-mode","original-service-kmsg") ||
-        read_equals("/galwear-sm-mount-mode","original-service-null")) {
+        read_equals("/galwear-sm-mount-mode","original-service-null") ||
+        read_equals("/galwear-sm-mount-mode","original-service-urandom")) {
         if (chown("/dev/kmsg",0,1000) || chmod("/dev/kmsg",0620)) return 19;
         puts("r800-sm-kmsg-setup: owner=0 group=1000 mode=0620");
     }

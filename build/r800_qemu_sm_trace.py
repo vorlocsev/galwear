@@ -200,7 +200,7 @@ def inspect(log,names):
         raise ValueError("Incomplete ARM32 syscall sequence")
     ordered=[rows[i] for i in sorted(rows)]
     aborts=[r for r in ordered if
-        (r["name"]=="tgkill" and r["args"][2]=="00000006") or
+        (r["name"] in ("tgkill","rt_tgsigqueueinfo") and r["args"][2]=="00000006") or
         (r["name"] in ("kill","tkill") and r["args"][1]=="00000006")]
     failures=[r for r in ordered if "errno" in r]
     return {"status":"VIRT_ORIGINAL_SM_SYSCALL_TRACE_ONLY",

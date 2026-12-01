@@ -102,6 +102,22 @@ class DiskPolicyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 m.inspect_null(b"\n".join(bad))
 
+    def test_urandom_gate_and_failure_evidence(self):
+        null=m.NULL_PREFIX+b" create=0 access=0"
+        ready=m.URANDOM_PREFIX+b" create=0 access=0"
+        self.assertTrue(m.inspect_urandom(b"\n".join([null,ready,m.STOCK_FORK]))["diagnostic_sm_urandom_read_verified"])
+        blocked=m.URANDOM_PREFIX+b" create=33 access=94"
+        self.assertFalse(m.inspect_urandom(b"\n".join([null,blocked]))["diagnostic_sm_urandom_read_verified"])
+        for bad in ([ready,m.STOCK_FORK],[null,ready],[null,blocked,m.STOCK_FORK]):
+            with self.assertRaises(ValueError):
+                m.inspect_urandom(b"\n".join(bad))
+        failures=[{"name":"getrandom","errno":"EAGAIN","pid":34,"seq":52},
+                  {"name":"openat","path":"/dev/urandom","errno":"ENOENT","pid":34,"seq":53}]
+        trace={"status":"VIRT_ORIGINAL_SM_SYSCALL_TRACE_ONLY","trace_complete_window":True,"failed_syscalls_tail":failures}
+        self.assertTrue(m.entropy_failure(trace))
+        failures[1]["pid"]=35
+        self.assertFalse(m.entropy_failure(trace))
+
     def test_real_private_diagnostic_disk(self):
         import os
         import shutil

@@ -22,6 +22,12 @@ class TraceTests(unittest.TestCase):
         self.assertEqual(report["self_abort_signal_requests"][0]["name"],"tgkill")
         self.assertFalse(report["safe_to_flash"])
 
+    def test_rt_tgsigqueueinfo_abort(self):
+        rows=self.fixture()
+        rows[4]=rows[4].replace(b"nr=268",b"nr=363")
+        report=m.inspect(b"\n".join(rows),{322:"openat",363:"rt_tgsigqueueinfo"})
+        self.assertEqual(report["self_abort_signal_requests"][0]["name"],"rt_tgsigqueueinfo")
+
     def test_invalid_trace(self):
         rows=self.fixture()
         for bad in (rows[:2]+rows[3:],rows[:3]+[rows[3].replace(b"pid=32",b"pid=33")]+rows[4:],
