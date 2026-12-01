@@ -10,6 +10,8 @@
 #include <sys/mount.h>
 #include <sys/mman.h>
 #include <sys/ioctl.h>
+#include <sys/timerfd.h>
+#include <poll.h>
 #include <stdint.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
@@ -490,6 +492,23 @@ static int observe_stock_sm(int logfd,int null_mode)
     return emit(logfd,"r800-sm-original: cleanup=FAIL");
 }
 
+static int sm_timerfd_diagnostic(void)
+{
+    if (getppid()!=1 || getuid()!=1000 || getgid()!=1000 ||
+        !read_equals("/proc/self/attr/current","u:r:servicemanager:s0") ||
+        !read_equals("/sys/fs/selinux/enforce","1")) return 95;
+    int fd=timerfd_create(CLOCK_MONOTONIC,TFD_CLOEXEC|TFD_NONBLOCK);
+    if (fd<0) return 96;
+    const struct itimerspec timer={.it_value={0,1000000}};
+    if (timerfd_settime(fd,0,&timer,NULL)) { close(fd); return 97; }
+    struct pollfd watched={.fd=fd,.events=POLLIN};
+    uint64_t expirations=0;
+    int ready=poll(&watched,1,1000);
+    ssize_t n=ready==1 && (watched.revents&POLLIN) ?
+        read(fd,&expirations,sizeof(expirations)) : -1;
+    return close(fd) || n!=(ssize_t)sizeof(expirations) || expirations!=1 ? 98 : 0;
+}
+
 static int sm_urandom_diagnostic(void)
 {
     if (getppid()!=1 || getuid()!=1000 || getgid()!=1000 ||
@@ -557,7 +576,7 @@ static int launch_sm_diagnostic(int kmsg_probe)
     if (pid<0) return 61;
     if (!pid) {
         if (setgid(1000) || setuid(1000)) _exit(62);
-        char *const args[]={SM_DIAGNOSTIC,kmsg_probe==3?"--diagnostic-sm-urandom":kmsg_probe==2?"--diagnostic-sm-null":kmsg_probe==1?"--diagnostic-sm-kmsg":"--diagnostic-sm-domain",NULL};
+        char *const args[]={SM_DIAGNOSTIC,kmsg_probe==4?"--diagnostic-sm-timerfd":kmsg_probe==3?"--diagnostic-sm-urandom":kmsg_probe==2?"--diagnostic-sm-null":kmsg_probe==1?"--diagnostic-sm-kmsg":"--diagnostic-sm-domain",NULL};
         char *const env[]={NULL};
         execve(SM_DIAGNOSTIC,args,env);
         _exit(63);
@@ -661,7 +680,15 @@ static int second_stage(const char *minor_arg,char *labels)
                 if (emit(fd,msg)) return 50;
                 random_ready=!created && !checked;
             }
-            if (null_ready && random_ready && observe_stock_sm(fd,null_mode)) return 47;
+            int timer_ready=1;
+            if (random_mode && null_ready && random_ready) {
+                int checked=launch_sm_diagnostic(4);
+                char msg[100];
+                snprintf(msg,sizeof(msg),"r800-sm-timerfd: roundtrip-exit=%d",checked);
+                if (emit(fd,msg)) return 51;
+                timer_ready=!checked;
+            }
+            if (null_ready && random_ready && timer_ready && observe_stock_sm(fd,null_mode)) return 47;
         }
     }
 #endif
@@ -685,6 +712,7 @@ int main(int argc, char **argv)
     if (argc==2 && !strcmp(argv[1],"--diagnostic-sm-kmsg")) return sm_kmsg_diagnostic();
     if (argc==2 && !strcmp(argv[1],"--diagnostic-sm-null")) return sm_null_diagnostic();
     if (argc==2 && !strcmp(argv[1],"--diagnostic-sm-urandom")) return sm_urandom_diagnostic();
+    if (argc==2 && !strcmp(argv[1],"--diagnostic-sm-timerfd")) return sm_timerfd_diagnostic();
 #endif
 #ifdef GALWEAR_WEAR51_UEVENTD_BINDER
     if (argc==3 && !strcmp(argv[1],"--diagnostic-ueventd")) return ueventd_create(argv[2]);

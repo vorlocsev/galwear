@@ -18,7 +18,7 @@ FORBIDDEN = ("ARCH_EXYNOS", "ARCH_EXYNOS9", "MMC", "SCSI", "MTD", "USB",
              "NET", "MODULES", "PSTORE", "INITRAMFS_FORCE", "ANDROID_BINDERFS", "ANDROID_VSOC", "CMDLINE_FORCE", "CMDLINE_EXTEND")
 
 
-PROPERTY_REQUIRED = ("NET", "UNIX", "INET", "EPOLL", "EVENTFD", "AUDIT", "SECURITY", "SECURITY_NETWORK",
+PROPERTY_REQUIRED = ("NET", "UNIX", "INET", "EPOLL", "EVENTFD", "TIMERFD", "AUDIT", "SECURITY", "SECURITY_NETWORK",
                      "SECURITY_SELINUX", "DEFAULT_SECURITY_SELINUX", "TMPFS_XATTR", "PROC_FS", "SYSFS")
 PROPERTY_FORBIDDEN = ("SECURITY_SELINUX_BOOTPARAM", "SECURITY_SELINUX_DISABLE", "SECURITY_SELINUX_DEVELOP",
                       "NETDEVICES", "IPV6", "PACKET", "NETFILTER", "WIRELESS", "BT", "VSOCKETS", "NET_9P", "CAN", "NFC")
@@ -71,6 +71,7 @@ def inspect(text: str, source: str, profile: str = "minimal") -> dict:
             "arm32_compat_configured": config.get("CONFIG_COMPAT") == "y",
             "eventfd_configured": config.get("CONFIG_EVENTFD") == "y",
             "epoll_configured": config.get("CONFIG_EPOLL") == "y",
+            "timerfd_configured": config.get("CONFIG_TIMERFD") == "y",
             "property_event_loop_runtime_tested": False, "r800_hardware_config": False, "safe_to_flash": False}
 
 

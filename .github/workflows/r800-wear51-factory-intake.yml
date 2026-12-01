@@ -29,6 +29,8 @@ on:
       - build/r800_wear51_sm_disk_policy.py
       - build/r800_qemu_sm_trace.py
       - build/r800_qemu_virt_compile.sh
+      - build/r800_qemu_virt_contract.py
+      - src/kernel/qemu-virt-property.config
       - tests/test_r800_qemu_sm_trace.py
       - build/r800_wear51_sm_diagnostic_disk.py
       - tests/test_r800_wear51_sm_disk_policy.py

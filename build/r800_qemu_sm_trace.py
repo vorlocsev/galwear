@@ -14,9 +14,9 @@ import subprocess
 BASE="50db73fc799f20a7120a8b5f653b16cc123d856f"
 SYSCALL="arch/arm64/kernel/syscall.c"
 TABLE="arch/arm64/include/asm/unistd32.h"
-LIMIT=1024
+LIMIT=4096
 PREFIX=b"galwear-sm-syscall: "
-CAP=PREFIX+b"capped=1024"
+CAP=PREFIX+b"capped=4096"
 INCLUDES="#include <linux/syscalls.h>\n"
 ENTRY="\tlong ret;\n\n\tif (scno < sc_nr) {"
 RETURN="\tif (is_compat_task())\n\t\tret = lower_32_bits(ret);"
@@ -33,9 +33,9 @@ static int galwear_sm_trace_enter(struct pt_regs *regs, unsigned int scno)
 	if (!is_compat_task() || strcmp(current->comm, "servicemanager"))
 		return 0;
 	seq = atomic_inc_return(&galwear_sm_trace_count);
-	if (seq > 1024) {
-		if (seq == 1025)
-			pr_info("galwear-sm-syscall: capped=1024\n");
+	if (seq > 4096) {
+		if (seq == 4097)
+			pr_info("galwear-sm-syscall: capped=4096\n");
 		return 0;
 	}
 	/* Only bounded pathname arguments of known AArch32 syscalls;
@@ -163,12 +163,18 @@ def inspect(log,names):
     terminal=[i for i,l in enumerate(lines) if l.startswith(b"r800-sm-original: child=")]
     if len(domain)!=1 or len(terminal)!=1 or domain[0]>=terminal[0]:
         raise ValueError("Missing original child observation window")
+    end=terminal[0]
+    if lines[end].startswith(b"r800-sm-original: child=alive "):
+        cleanup=[i for i,l in enumerate(lines) if l==b"r800-sm-original: cleanup=PASS"]
+        if len(cleanup)!=1 or cleanup[0]<=end:
+            raise ValueError("Missing original child cleanup window")
+        end=cleanup[0]
     rows={}
     capped=False
     for i,line in enumerate(lines):
         if not line.startswith(PREFIX):
             continue
-        if not domain[0]<i<terminal[0]:
+        if not domain[0]<i<end:
             raise ValueError("Syscall observation outside original child window")
         if line==CAP:
             if capped:
@@ -200,8 +206,8 @@ def inspect(log,names):
         raise ValueError("Incomplete ARM32 syscall sequence")
     ordered=[rows[i] for i in sorted(rows)]
     aborts=[r for r in ordered if
-        (r["name"] in ("tgkill","rt_tgsigqueueinfo") and r["args"][2]=="00000006") or
-        (r["name"] in ("kill","tkill") and r["args"][1]=="00000006")]
+        (r["name"] in ("tgkill","rt_tgsigqueueinfo") and r["args"][2]=="00000006" and int(r["args"][1],16)==r["pid"]) or
+        (r["name"] in ("kill","tkill") and r["args"][1]=="00000006" and int(r["args"][0],16)==r["pid"])]
     failures=[r for r in ordered if "errno" in r]
     return {"status":"VIRT_ORIGINAL_SM_SYSCALL_TRACE_ONLY",
             "syscall_count":len(ordered),"syscall_return_count":sum(r["return"] is not None for r in ordered),

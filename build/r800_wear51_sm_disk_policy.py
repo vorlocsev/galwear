@@ -234,7 +234,7 @@ def inspect_null(log,*,defer_fork=False):
 
 URANDOM_PREFIX=b"r800-sm-urandom:"
 
-def inspect_urandom(log):
+def inspect_urandom(log,*,defer_fork=False):
     lines=log.replace(b"\r\n",b"\n").splitlines()
     markers=[l for l in lines if l.startswith(URANDOM_PREFIX)]
     null=[l for l in lines if l.startswith(NULL_PREFIX)]
@@ -245,13 +245,31 @@ def inspect_urandom(log):
         raise ValueError("Invalid urandom diagnostic result")
     created,access=map(int,match.groups())
     ready=created==0 and access==0
-    if (created!=0)!=(access==94) or (ready and lines.count(STOCK_FORK)!=1) or (not ready and STOCK_FORK in lines):
+    if (created!=0)!=(access==94) or (ready and not defer_fork and lines.count(STOCK_FORK)!=1) or (not ready and STOCK_FORK in lines):
         raise ValueError("Inconsistent urandom launch gate")
-    if ready and lines.index(markers[0])>=lines.index(STOCK_FORK):
+    if ready and STOCK_FORK in lines and lines.index(markers[0])>=lines.index(STOCK_FORK):
         raise ValueError("Original fork before urandom gate")
     return {"guest_urandom_created_by_diagnostic_ueventd":created==0,
             "diagnostic_sm_urandom_read_verified":ready,"urandom_create_exit":created,
             "urandom_access_exit":access,"synthetic_entropy_injected":False}
+
+TIMER_PREFIX=b"r800-sm-timerfd:"
+
+def inspect_timerfd(log):
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    markers=[l for l in lines if l.startswith(TIMER_PREFIX)]
+    random=[l for l in lines if l.startswith(URANDOM_PREFIX)]
+    if len(markers)!=1 or random!=[URANDOM_PREFIX+b" create=0 access=0"] or lines.index(random[0])>=lines.index(markers[0]):
+        raise ValueError("Missing or unordered timerfd diagnostic")
+    match=re.fullmatch(rb"r800-sm-timerfd: roundtrip-exit=(0|6[0-4]|9[5-8])",markers[0])
+    if not match:
+        raise ValueError("Invalid timerfd diagnostic")
+    code=int(match[1])
+    if (code==0 and lines.count(STOCK_FORK)!=1) or (code!=0 and STOCK_FORK in lines):
+        raise ValueError("Inconsistent timerfd launch gate")
+    if code==0 and lines.index(markers[0])>=lines.index(STOCK_FORK):
+        raise ValueError("Original fork before timerfd gate")
+    return {"diagnostic_sm_timerfd_roundtrip_verified":code==0,"timerfd_probe_exit":code}
 
 def entropy_failure(trace):
     failures=trace.get("failed_syscalls_tail",[])
@@ -445,9 +463,12 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,ori
                     if not result["diagnostic_sm_null_rw_verified"]:
                         raise ValueError("Null-device prerequisites failed; original not attempted")
                 if urandom_control is not None:
-                    result.update(inspect_urandom(data))
+                    result.update(inspect_urandom(data,defer_fork=True))
                     if not result["diagnostic_sm_urandom_read_verified"]:
                         raise ValueError("Urandom prerequisites failed; original not attempted")
+                    result.update(inspect_timerfd(data))
+                    if not result["diagnostic_sm_timerfd_roundtrip_verified"]:
+                        raise ValueError("Timerfd prerequisites failed; original not attempted")
                 result.update(inspect_original(data))
                 if kmsg_control is not None:
                     result.update(inspect_kmsg(data))
@@ -456,8 +477,9 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,ori
                     result["syscall_trace"]=inspect_trace(data,names)
                     result["status"]="VIRT_WEAR51_ORIGINAL_SM_SYSCALL_DIAGNOSTIC_ONLY"
                     if urandom_control is not None:
-                        result["original_entropy_failure_reobserved"]=entropy_failure(result["syscall_trace"])
-                        result["status"]="VIRT_WEAR51_ORIGINAL_SM_URANDOM_COMPARISON_ONLY"
+                        result["original_entropy_failure_reobserved"]=entropy_failure(result["syscall_trace"]) if result["syscall_trace"]["trace_complete_window"] else None
+                        result["original_timerfd_enosys_observed"]=b"servicemanager: Failed to timerfd_create: fd: -1 err: 38" in data
+                        result["status"]="VIRT_WEAR51_ORIGINAL_SM_TIMERFD_COMPARISON_ONLY"
                 elif result["original_executable_launched"]:
                     result["status"]="VIRT_WEAR51_ORIGINAL_SM_PROCESS_OBSERVED_ONLY"
     except (OSError,ValueError,TypeError,KeyError,IndexError,RuntimeError,subprocess.SubprocessError) as exc:

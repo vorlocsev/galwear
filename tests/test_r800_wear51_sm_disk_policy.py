@@ -118,6 +118,16 @@ class DiskPolicyTests(unittest.TestCase):
         failures[1]["pid"]=35
         self.assertFalse(m.entropy_failure(trace))
 
+    def test_timerfd_roundtrip_gate(self):
+        random=m.URANDOM_PREFIX+b" create=0 access=0"
+        timer=m.TIMER_PREFIX+b" roundtrip-exit=0"
+        self.assertTrue(m.inspect_timerfd(b"\n".join([random,timer,m.STOCK_FORK]))["diagnostic_sm_timerfd_roundtrip_verified"])
+        blocked=m.TIMER_PREFIX+b" roundtrip-exit=96"
+        self.assertFalse(m.inspect_timerfd(b"\n".join([random,blocked]))["diagnostic_sm_timerfd_roundtrip_verified"])
+        for bad in ([timer,m.STOCK_FORK],[random,timer],[random,blocked,m.STOCK_FORK],[random,m.STOCK_FORK,timer]):
+            with self.assertRaises(ValueError):
+                m.inspect_timerfd(b"\n".join(bad))
+
     def test_real_private_diagnostic_disk(self):
         import os
         import shutil
