@@ -191,6 +191,41 @@ class DiskPolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             m.inspect_binder_ping(b"\n".join(bad),trace,original,shell=True,interface=True)
 
+    def test_shell_list_requires_interface_and_both_priority_replies(self):
+        terminal=m.STOCK_PREFIX+b" child=alive exe-inode=0 domain=0"
+        shell=b"r800-sm-shell-ping:"
+        desc=b"r800-sm-shell-interface:"
+        listed=b"r800-sm-shell-list:"
+        lines=[m.PING_PREFIX+b" before=1",shell+b" before=1",desc+b" before=1",listed+b" before=1",
+               m.STOCK_FORK,m.PID_PREFIX+b" pid=37",
+               m.PING_PREFIX+b" during=4",shell+b" during=0",desc+b" during=0",listed+b" during=0",
+               terminal,m.STOCK_PREFIX+b" cleanup=PASS",
+               m.PING_PREFIX+b" after=1",shell+b" after=1",desc+b" after=1",listed+b" after=1"]
+        original={"original_child_observation":terminal.decode(),"original_child_alive_observed":True}
+        trace={"trace_complete_window":True,"binder_context_manager_ioctls":[{"pid":37,"return":0,"seq":12}],
+               "event_loop_calls_tail":[{"pid":37,"seq":20}]}
+        def inspect(rows):
+            return m.inspect_binder_ping(b"\n".join(rows),trace,original,shell=True,interface=True,list_services=True)
+        for marker,ordinal in ((0,4),(5,5)):
+            good=list(lines)
+            good[9]=listed+b" during="+str(marker).encode()
+            report=inspect(good)
+            self.assertTrue(report["shell_list_services_verified"])
+            self.assertEqual(report["shell_list_transaction_code"],ordinal)
+            self.assertFalse(report["property_service_ready_verified"])
+        for index,replacement in ((3,b" before=0"),(8,b" during=3"),(9,b" during=3"),(15,b" after=0")):
+            bad=list(lines)
+            bad[index]=bad[index].split(b":")[0]+b":"+replacement
+            report=inspect(bad)
+            self.assertFalse(report["shell_list_services_verified"])
+            self.assertIsNone(report["shell_list_transaction_code"])
+        with self.assertRaises(ValueError):
+            inspect(lines[:-1])
+        bad=list(lines)
+        bad[8],bad[9]=bad[9],bad[8]
+        with self.assertRaises(ValueError):
+            inspect(bad)
+
     def test_real_private_diagnostic_disk(self):
         import os
         import shutil

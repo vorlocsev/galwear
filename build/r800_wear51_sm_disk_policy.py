@@ -164,7 +164,7 @@ def inspect_original(log):
 PING_PREFIX=b"r800-sm-binder-ping:"
 PID_PREFIX=b"r800-sm-binder-pid:"
 
-def inspect_binder_ping(log,trace,original,*,shell=False,interface=False):
+def inspect_binder_ping(log,trace,original,*,shell=False,interface=False,list_services=False):
     lines=log.replace(b"\r\n",b"\n").splitlines()
     markers=[(i,re.fullmatch(rb"r800-sm-binder-ping: (before|during|after)=(0|1|2|3|4|6[0-4])",l))
              for i,l in enumerate(lines) if l.startswith(PING_PREFIX)]
@@ -198,7 +198,10 @@ def inspect_binder_ping(log,trace,original,*,shell=False,interface=False):
             "context_manager_registered":proof,"binder_ping_verified":proof,
             "service_manager_started":proof,
             "property_service_ready_verified":False,
-            "shell_interface_descriptor_verified":False}
+            "shell_interface_descriptor_verified":False,
+            "shell_list_services_verified":False}
+    if list_services and not interface:
+        raise ValueError("List probe requires verified interface probe")
     if interface and not shell:
         raise ValueError("Interface probe requires independent shell client")
     if shell:
@@ -233,6 +236,23 @@ def inspect_binder_ping(log,trace,original,*,shell=False,interface=False):
             result.update(shell_interface_results=descriptor_codes,
                           shell_interface_descriptor_verified=success and
                           descriptor_codes=={"before":1,"during":0,"after":1})
+            if list_services:
+                listed=[(i,re.fullmatch(rb"r800-sm-shell-list: (before|during|after)=([0-5]|6[0-4])",l))
+                        for i,l in enumerate(lines) if l.startswith(b"r800-sm-shell-list:")]
+                if len(listed)!=len(descriptor) or any(not m for _,m in listed):
+                    raise ValueError("Incomplete independent list probe")
+                if [m[1] for _,m in listed]!=[m[1] for _,m in descriptor]:
+                    raise ValueError("Mismatched list probe phases")
+                if any(not a[0]<b[0]<bound for a,b,bound in zip(descriptor,listed,bounds)):
+                    raise ValueError("Invalid independent list probe ordering")
+                list_codes={m[1].decode("ascii"):int(m[2]) for _,m in listed}
+                ordinal={0:4,5:5}.get(list_codes.get("during"))
+                passed=(result["shell_interface_descriptor_verified"] and ordinal is not None
+                        and list_codes.get("before")==list_codes.get("after")==1)
+                result.update(shell_list_results=list_codes,shell_list_services_verified=passed,
+                              shell_list_transaction_code=ordinal if passed else None,
+                              shell_list_self_registration_verified=passed,
+                              shell_list_zero_priority_verified=passed)
     return result
 
 def shell_client_context(permissions,raw,context_file):
@@ -582,7 +602,7 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,ori
                         result["original_entropy_failure_reobserved"]=entropy_failure(result["syscall_trace"]) if result["syscall_trace"]["trace_complete_window"] else None
                         result["original_timerfd_enosys_observed"]=b"servicemanager: Failed to timerfd_create: fd: -1 err: 38" in data
                         result["status"]="VIRT_WEAR51_ORIGINAL_SM_TIMERFD_COMPARISON_ONLY"
-                        result.update(inspect_binder_ping(data,result["syscall_trace"],result,shell=shell_context is not None,interface=shell_context is not None))
+                        result.update(inspect_binder_ping(data,result["syscall_trace"],result,shell=shell_context is not None,interface=shell_context is not None,list_services=shell_context is not None))
                         if result["binder_ping_verified"]:
                             result["status"]="VIRT_WEAR51_ORIGINAL_SM_BINDER_PING_ONLY"
                 elif result["original_executable_launched"]:

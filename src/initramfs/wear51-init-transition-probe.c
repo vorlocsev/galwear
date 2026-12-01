@@ -450,9 +450,35 @@ static int sm_interface_reply(const struct binder_transaction_data *tx,const voi
     return 1;
 }
 
+/* Native AIDL String[] reply: exception status, vector length, UTF-16
+ * strings. The isolated stock manager should expose only its own name.
+ * A zero-priority request must return a distinct empty vector. */
+static int sm_list_reply(const struct binder_transaction_data *tx,const void *map,uint32_t priority)
+{
+    static const char name[]="manager";
+    size_t bytes=priority?8+4+2*sizeof(name):8;
+    uintptr_t start=(uintptr_t)map,ptr=(uintptr_t)tx->data.ptr.buffer;
+    if (tx->data_size!=bytes || tx->offsets_size || ptr<start ||
+        ptr-start>MAP_BYTES-bytes) return 0;
+    const unsigned char *raw=(const unsigned char *)ptr;
+    int32_t status,count,length;
+    memcpy(&status,raw,4);
+    memcpy(&count,raw+4,4);
+    if (status || count!=(priority?1:0)) return 0;
+    if (!priority) return 1;
+    memcpy(&length,raw+8,4);
+    if (length!=(int32_t)sizeof(name)-1) return 0;
+    for (size_t i=0;i<sizeof(name);++i) {
+        uint16_t unit;
+        memcpy(&unit,raw+12+2*i,2);
+        if (unit!=(unsigned char)name[i]) return 0;
+    }
+    return 1;
+}
+
 /* Return only independently observed kernel outcomes. Never register or
  * imitate a context manager. A bounded parent watchdog handles blocking. */
-static int sm_ping_diagnostic(int shell)
+static int sm_binder_exchange(int shell,uint32_t code,uint32_t priority)
 {
     uid_t uid=shell?2000:1000;
     const char *domain=shell?"u:r:shell:s0":"u:r:servicemanager:s0";
@@ -466,7 +492,25 @@ static int sm_ping_diagnostic(int shell)
     void *map=mmap(NULL,MAP_BYTES,PROT_READ,MAP_PRIVATE,fd,0);
     if(map==MAP_FAILED)
         return 3;
-    struct binder_transaction_data tx={.target.handle=0,.code=shell==2?INTERFACE_CODE:PING_CODE};
+    struct binder_transaction_data tx={.target.handle=0,.code=code};
+    /* AOSP Parcel token: strict mode, unset work source, SYST, String16.
+     * Only one scalar argument is supplied; neither candidate ordinal
+     * has enough data or object offsets to register a service/callback. */
+    unsigned char parcel[128]={0};
+    int list=code==4 || code==5;
+    if (list) {
+        static const char descriptor[]="android.os.IServiceManager";
+        uint32_t header[]={0x80000000U,0xffffffffU,0x53595354U,sizeof(descriptor)-1};
+        memcpy(parcel,header,sizeof(header));
+        for (size_t i=0;i<sizeof(descriptor);++i) {
+            uint16_t unit=(unsigned char)descriptor[i];
+            memcpy(parcel+sizeof(header)+2*i,&unit,2);
+        }
+        size_t end=(sizeof(header)+2*sizeof(descriptor)+3)&~(size_t)3;
+        memcpy(parcel+end,&priority,4);
+        tx.data_size=end+4;
+        tx.data.ptr.buffer=(uintptr_t)parcel;
+    }
     uint32_t cmd=BC_TRANSACTION;
     unsigned char data[4+sizeof(tx)];
     memcpy(data,&cmd,4);
@@ -499,7 +543,8 @@ static int sm_ping_diagnostic(int shell)
                 memcpy(&tx,buf+p,sizeof(tx));
                 /* Closing the fd releases outstanding buffers. */
                 if (!(tx.flags&(TF_STATUS_CODE|TF_ONE_WAY)) &&
-                    (shell==2 ? sm_interface_reply(&tx,map) :
+                    (list ? sm_list_reply(&tx,map,priority) :
+                     code==INTERFACE_CODE ? sm_interface_reply(&tx,map) :
                      tx.data_size==0 && tx.offsets_size==0))
                     result=0;
                 goto done;
@@ -511,6 +556,24 @@ done:
     munmap(map,MAP_BYTES);
     close(fd);
     return result;
+}
+
+static int sm_ping_diagnostic(int shell)
+{
+    return sm_binder_exchange(shell,shell==2?INTERFACE_CODE:PING_CODE,0);
+}
+
+static int sm_list_diagnostic(void)
+{
+    /* Android 15 AIDL revisions differ by getService2 insertion. Require
+     * both all-priority and zero-priority replies from the same ordinal. */
+    for (uint32_t code=4;code<=5;++code) {
+        int result=sm_binder_exchange(1,code,15);
+        if (result==1) return 1;
+        if (!result && !sm_binder_exchange(1,code,0))
+            return code==4?0:5;
+    }
+    return 3;
 }
 
 static int launch_sm_diagnostic(int kmsg_probe);
@@ -527,6 +590,9 @@ static int ping_marker(int logfd,const char *phase)
         if (emit(logfd,msg)) return 1;
         result=launch_sm_diagnostic(7);
         snprintf(msg,sizeof(msg),"r800-sm-shell-interface: %s=%d",phase,result);
+        if (emit(logfd,msg)) return 1;
+        result=launch_sm_diagnostic(8);
+        snprintf(msg,sizeof(msg),"r800-sm-shell-list: %s=%d",phase,result);
         if (emit(logfd,msg)) return 1;
     }
     return 0;
@@ -686,7 +752,7 @@ static int launch_sm_diagnostic(int kmsg_probe)
 {
     char actual[128];
     struct stat st;
-    int shell=kmsg_probe==6 || kmsg_probe==7;
+    int shell=kmsg_probe>=6 && kmsg_probe<=8;
     const char *expected=shell?"u:object_r:shell_exec:s0":"u:object_r:servicemanager_exec:s0";
     const char *path=shell?SHELL_DIAGNOSTIC:SM_DIAGNOSTIC;
     ssize_t n=lgetxattr(path,"security.selinux",actual,sizeof(actual));
@@ -700,7 +766,7 @@ static int launch_sm_diagnostic(int kmsg_probe)
         if (shell && (setgroups(0,NULL) || write_context("/proc/self/attr/exec","u:r:shell:s0"))) _exit(62);
         uid_t uid=shell?2000:1000;
         if (setgid(uid) || setuid(uid)) _exit(62);
-        char *const args[]={(char *)path,shell?(kmsg_probe==7?"--diagnostic-shell-interface":"--diagnostic-shell-ping"):kmsg_probe==5?"--diagnostic-sm-ping":kmsg_probe==4?"--diagnostic-sm-timerfd":kmsg_probe==3?"--diagnostic-sm-urandom":kmsg_probe==2?"--diagnostic-sm-null":kmsg_probe==1?"--diagnostic-sm-kmsg":"--diagnostic-sm-domain",NULL};
+        char *const args[]={(char *)path,shell?(kmsg_probe==8?"--diagnostic-shell-list":kmsg_probe==7?"--diagnostic-shell-interface":"--diagnostic-shell-ping"):kmsg_probe==5?"--diagnostic-sm-ping":kmsg_probe==4?"--diagnostic-sm-timerfd":kmsg_probe==3?"--diagnostic-sm-urandom":kmsg_probe==2?"--diagnostic-sm-null":kmsg_probe==1?"--diagnostic-sm-kmsg":"--diagnostic-sm-domain",NULL};
         char *const env[]={NULL};
         execve(path,args,env);
         _exit(63);
@@ -851,6 +917,7 @@ int main(int argc, char **argv)
     if (argc==2 && !strcmp(argv[1],"--diagnostic-sm-ping")) return sm_ping_diagnostic(0);
     if (argc==2 && !strcmp(argv[1],"--diagnostic-shell-ping")) return sm_ping_diagnostic(1);
     if (argc==2 && !strcmp(argv[1],"--diagnostic-shell-interface")) return sm_ping_diagnostic(2);
+    if (argc==2 && !strcmp(argv[1],"--diagnostic-shell-list")) return sm_list_diagnostic();
 #endif
 #ifdef GALWEAR_WEAR51_UEVENTD_BINDER
     if (argc==3 && !strcmp(argv[1],"--diagnostic-ueventd")) return ueventd_create(argv[2]);
