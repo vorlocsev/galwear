@@ -28,6 +28,14 @@ class TraceTests(unittest.TestCase):
         report=m.inspect(b"\n".join(rows),{322:"openat",363:"rt_tgsigqueueinfo"})
         self.assertEqual(report["self_abort_signal_requests"][0]["name"],"rt_tgsigqueueinfo")
 
+    def test_capture_context_manager_ioctl(self):
+        rows=self.fixture()
+        rows[2]=rows[2].replace(b"nr=322",b"nr=54").replace(b"a1=00000001",b"a1=4018620d")
+        rows[3]=rows[3].replace(b"ret=-2",b"ret=0")
+        report=m.inspect(b"\n".join(rows),{54:"ioctl",268:"tgkill"})
+        self.assertEqual(len(report["binder_context_manager_ioctls"]),1)
+        self.assertEqual(report["binder_context_manager_ioctls"][0]["return"],0)
+
     def test_invalid_trace(self):
         rows=self.fixture()
         for bad in (rows[:2]+rows[3:],rows[:3]+[rows[3].replace(b"pid=32",b"pid=33")]+rows[4:],

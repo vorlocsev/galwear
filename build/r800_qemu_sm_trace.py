@@ -209,9 +209,13 @@ def inspect(log,names):
         (r["name"] in ("tgkill","rt_tgsigqueueinfo") and r["args"][2]=="00000006" and int(r["args"][1],16)==r["pid"]) or
         (r["name"] in ("kill","tkill") and r["args"][1]=="00000006" and int(r["args"][0],16)==r["pid"])]
     failures=[r for r in ordered if "errno" in r]
+    registrations=[r for r in ordered if r["name"]=="ioctl" and r["args"][1] in ("40046207","4018620d")]
+    loops=[r for r in ordered if r["name"] in ("epoll_wait","epoll_pwait") and r["return"] is not None]
     return {"status":"VIRT_ORIGINAL_SM_SYSCALL_TRACE_ONLY",
             "syscall_count":len(ordered),"syscall_return_count":sum(r["return"] is not None for r in ordered),
             "trace_capped":capped,"trace_complete_window":not capped,
+            "binder_context_manager_ioctls":registrations[-16:],
+            "event_loop_calls_tail":loops[-16:],
             "self_abort_signal_requests":aborts[-8:],"failed_syscalls_count":len(failures),
             "failed_syscalls_tail":failures[-32:],"syscalls_tail":ordered[-64:],
             "syscalls_sha256":sha(json.dumps(ordered,sort_keys=True,separators=(",",":")).encode()),

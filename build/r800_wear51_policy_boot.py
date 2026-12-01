@@ -493,6 +493,9 @@ TRANSITION_ALLOW_CHECKS=(
     ("servicemanager","random_device","chr_file","getattr"),
     ("servicemanager","random_device","chr_file","open"),
     ("servicemanager","random_device","chr_file","read"),
+    ("servicemanager","servicemanager","binder","call"),
+    ("servicemanager","servicemanager","binder","transfer"),
+    ("servicemanager","binder_device","chr_file","map"),
 )
 
 def unconditional_allow(lines,klass,permission):

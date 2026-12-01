@@ -23,6 +23,7 @@
 #include <sys/resource.h>
 #ifdef GALWEAR_WEAR51_DISK_POLICY
 #include "virt-block-uapi.h"
+#include "binder-userspace-uapi.h"
 #if !defined(GALWEAR_WEAR51_DEV_ROOT_LABEL) || !defined(GALWEAR_WEAR51_UEVENTD_BINDER) || !defined(GALWEAR_WEAR51_SM_PREREQUISITES)
 #error "Disk policy comparison requires the verified Binder prerequisites"
 #endif
@@ -422,12 +423,88 @@ static int sm_diagnostic(void)
     return (int)(128U+mask);
 }
 
-static int observe_stock_sm(int logfd,int null_mode)
+enum { MAP_BYTES=65536, PING_CODE=0x5f504e47 };
+_Static_assert(sizeof(struct binder_transaction_data)==64,"Binder v8 ABI");
+_Static_assert(sizeof(struct binder_write_read)==48,"Binder v8 ABI");
+
+/* Return only independently observed kernel outcomes. Never register or
+ * imitate a context manager. A bounded parent watchdog handles blocking. */
+static int sm_ping_diagnostic(void)
+{
+    if (getppid()!=1 || getuid()!=1000 || getgid()!=1000 ||
+        !read_equals("/proc/self/attr/current","u:r:servicemanager:s0") ||
+        !read_equals("/sys/fs/selinux/enforce","1")) return 3;
+    int fd=open("/dev/binder",O_RDWR|O_CLOEXEC|O_NOFOLLOW);
+    struct binder_version v={-1};
+    if(fd<0 || ioctl(fd,BINDER_VERSION,&v) || v.protocol_version!=8)
+        return 3;
+    void *map=mmap(NULL,MAP_BYTES,PROT_READ,MAP_PRIVATE,fd,0);
+    if(map==MAP_FAILED)
+        return 3;
+    struct binder_transaction_data tx={.target.handle=0,.code=PING_CODE};
+    uint32_t cmd=BC_TRANSACTION;
+    unsigned char data[4+sizeof(tx)];
+    memcpy(data,&cmd,4);
+    memcpy(data+4,&tx,sizeof(tx));
+    struct binder_write_read wr={.write_size=sizeof(data),.write_buffer=(uintptr_t)data};
+    int result=3;
+    if(ioctl(fd,BINDER_WRITE_READ,&wr) || wr.write_consumed!=sizeof(data))
+        goto done;
+    for(unsigned int i=0;i<32;i++){
+        unsigned char buf[512];
+        wr=(struct binder_write_read){.read_size=sizeof(buf),.read_buffer=(uintptr_t)buf};
+        if(ioctl(fd,BINDER_WRITE_READ,&wr)||!wr.read_consumed||wr.read_consumed>sizeof(buf))
+            goto done;
+        for(size_t p=0;p<wr.read_consumed;){
+            if(wr.read_consumed-p<4)
+                goto done;
+            memcpy(&cmd,buf+p,4);
+            p+=4;
+            if(cmd==BR_NOOP||cmd==BR_TRANSACTION_COMPLETE||cmd==BR_OK)
+                continue;
+            if(cmd==BR_FAILED_REPLY){
+                result=4;
+                goto done;
+            }
+            if(cmd==BR_DEAD_REPLY){
+                result=1;
+                goto done;
+            }
+            if(cmd==BR_REPLY && wr.read_consumed-p>=sizeof(tx)){
+                memcpy(&tx,buf+p,sizeof(tx));
+                /* BBinder PING returns an empty reply with no status flag.
+                 * Closing the fd releases all outstanding buffers. */
+                if(!(tx.flags&(TF_STATUS_CODE|TF_ONE_WAY)) && tx.data_size==0 &&
+                   tx.offsets_size==0)
+                    result=0;
+                goto done;
+            }
+            goto done;
+        }
+    }
+done:
+    munmap(map,MAP_BYTES);
+    close(fd);
+    return result;
+}
+
+static int launch_sm_diagnostic(int kmsg_probe);
+
+static int ping_marker(int logfd,const char *phase)
+{
+    int code=launch_sm_diagnostic(5);
+    char msg[100];
+    snprintf(msg,sizeof(msg),"r800-sm-binder-ping: %s=%d",phase,code);
+    return emit(logfd,msg);
+}
+
+static int observe_stock_sm(int logfd,int null_mode,int ping_mode)
 {
     struct stat expected,actual;
     if (lstat(STOCK_SM,&expected) || !S_ISREG(expected.st_mode) ||
         expected.st_uid!=0 || expected.st_gid!=0 || (expected.st_mode&07777)!=0555)
         return emit(logfd,"r800-sm-original: preflight=FAIL");
+    if (ping_mode && ping_marker(logfd,"before")) return 1;
     struct rlimit core={0,0};
     pid_t pid=fork();
     if (pid<0) return emit(logfd,"r800-sm-original: fork=FAIL");
@@ -459,6 +536,11 @@ static int observe_stock_sm(int logfd,int null_mode)
         }
     }
     if (emit(logfd,"r800-sm-original: fork=PASS direct-pt-interp=1")) return 1;
+    if (ping_mode) {
+        char msg[100];
+        snprintf(msg,sizeof(msg),"r800-sm-binder-pid: pid=%ld",(long)pid);
+        if (emit(logfd,msg)) return 1;
+    }
     const struct timespec delay={0,250000000};
     int status=0;
     for (unsigned i=0;i<16;++i) {
@@ -475,6 +557,7 @@ static int observe_stock_sm(int logfd,int null_mode)
         }
         if (r<0) return emit(logfd,"r800-sm-original: wait=FAIL");
     }
+    if (ping_mode && ping_marker(logfd,"during")) return 1;
     char proc[128],msg[160];
     snprintf(proc,sizeof(proc),"/proc/%ld/exe",(long)pid);
     int exact=!stat(proc,&actual) && actual.st_dev==expected.st_dev && actual.st_ino==expected.st_ino;
@@ -485,7 +568,10 @@ static int observe_stock_sm(int logfd,int null_mode)
     if (kill(pid,SIGKILL)) return emit(logfd,"r800-sm-original: cleanup=FAIL");
     for (unsigned i=0;i<8;++i) {
         pid_t r=waitpid(pid,&status,WNOHANG);
-        if (r==pid) return emit(logfd,"r800-sm-original: cleanup=PASS");
+        if (r==pid) {
+            if (emit(logfd,"r800-sm-original: cleanup=PASS")) return 1;
+            return ping_mode ? ping_marker(logfd,"after") : 0;
+        }
         if (r<0) break;
         nanosleep(&delay,NULL);
     }
@@ -576,12 +662,23 @@ static int launch_sm_diagnostic(int kmsg_probe)
     if (pid<0) return 61;
     if (!pid) {
         if (setgid(1000) || setuid(1000)) _exit(62);
-        char *const args[]={SM_DIAGNOSTIC,kmsg_probe==4?"--diagnostic-sm-timerfd":kmsg_probe==3?"--diagnostic-sm-urandom":kmsg_probe==2?"--diagnostic-sm-null":kmsg_probe==1?"--diagnostic-sm-kmsg":"--diagnostic-sm-domain",NULL};
+        char *const args[]={SM_DIAGNOSTIC,kmsg_probe==5?"--diagnostic-sm-ping":kmsg_probe==4?"--diagnostic-sm-timerfd":kmsg_probe==3?"--diagnostic-sm-urandom":kmsg_probe==2?"--diagnostic-sm-null":kmsg_probe==1?"--diagnostic-sm-kmsg":"--diagnostic-sm-domain",NULL};
         char *const env[]={NULL};
         execve(SM_DIAGNOSTIC,args,env);
         _exit(63);
     }
     int status;
+    if (kmsg_probe==5) {
+        const struct timespec pause={0,50000000};
+        for (unsigned i=0;i<20;++i) {
+            pid_t r=waitpid(pid,&status,WNOHANG);
+            if (r==pid) return WIFEXITED(status)?WEXITSTATUS(status):64;
+            if (r<0) return 64;
+            nanosleep(&pause,NULL);
+        }
+        if (kill(pid,SIGKILL) || waitpid(pid,&status,0)!=pid) return 64;
+        return 2;
+    }
     if (waitpid(pid,&status,0)!=pid || !WIFEXITED(status)) return 64;
     return WEXITSTATUS(status);
 }
@@ -688,7 +785,7 @@ static int second_stage(const char *minor_arg,char *labels)
                 if (emit(fd,msg)) return 51;
                 timer_ready=!checked;
             }
-            if (null_ready && random_ready && timer_ready && observe_stock_sm(fd,null_mode)) return 47;
+            if (null_ready && random_ready && timer_ready && observe_stock_sm(fd,null_mode,random_mode)) return 47;
         }
     }
 #endif
@@ -713,6 +810,7 @@ int main(int argc, char **argv)
     if (argc==2 && !strcmp(argv[1],"--diagnostic-sm-null")) return sm_null_diagnostic();
     if (argc==2 && !strcmp(argv[1],"--diagnostic-sm-urandom")) return sm_urandom_diagnostic();
     if (argc==2 && !strcmp(argv[1],"--diagnostic-sm-timerfd")) return sm_timerfd_diagnostic();
+    if (argc==2 && !strcmp(argv[1],"--diagnostic-sm-ping")) return sm_ping_diagnostic();
 #endif
 #ifdef GALWEAR_WEAR51_UEVENTD_BINDER
     if (argc==3 && !strcmp(argv[1],"--diagnostic-ueventd")) return ueventd_create(argv[2]);

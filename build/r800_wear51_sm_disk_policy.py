@@ -160,6 +160,44 @@ def inspect_original(log):
             "service_manager_started":False,"context_manager_registered":False,
             "binder_ping_verified":False,"original_child_cleanup_verified":True}
 
+PING_PREFIX=b"r800-sm-binder-ping:"
+PID_PREFIX=b"r800-sm-binder-pid:"
+
+def inspect_binder_ping(log,trace,original):
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    markers=[(i,re.fullmatch(rb"r800-sm-binder-ping: (before|during|after)=(0|1|2|3|4|6[0-4])",l))
+             for i,l in enumerate(lines) if l.startswith(PING_PREFIX)]
+    pidrows=[(i,re.fullmatch(rb"r800-sm-binder-pid: pid=([1-9][0-9]{0,7})",l))
+             for i,l in enumerate(lines) if l.startswith(PID_PREFIX)]
+    if not markers or any(not m for _,m in markers) or len(pidrows)!=1 or not pidrows[0][1]:
+        raise ValueError("Incomplete Binder probe markers")
+    pid=int(pidrows[0][1][1])
+    terminal=original["original_child_observation"].encode("ascii")
+    fork=lines.index(STOCK_FORK)
+    end=lines.index(terminal)
+    alive=original["original_child_alive_observed"]
+    phases=[m[1].decode("ascii") for _,m in markers]
+    if phases!=(["before","during","after"] if alive else ["before"]):
+        raise ValueError("Invalid Binder probe phases")
+    if not markers[0][0]<fork<pidrows[0][0]<end:
+        raise ValueError("Invalid Binder prelaunch sequence")
+    if alive and not pidrows[0][0]<markers[1][0]<end<lines.index(STOCK_PREFIX+b" cleanup=PASS")<markers[2][0]:
+        raise ValueError("Invalid Binder live and cleanup sequence")
+    codes={m[1].decode("ascii"):int(m[2]) for _,m in markers}
+    registered=[r for r in trace.get("binder_context_manager_ioctls",[]) if
+                r.get("pid")==pid and r.get("return")==0]
+    loops=[r for r in trace.get("event_loop_calls_tail",[]) if r.get("pid")==pid]
+    proof=(alive and trace.get("trace_complete_window") is True and bool(registered) and
+           any(r.get("seq",0)>registered[0]["seq"] for r in loops) and
+           codes=={"before":1,"during":0,"after":1})
+    return {"original_stock_pid":pid,"binder_ping_results":codes,
+            "original_context_manager_ioctl_verified":bool(registered),
+            "original_event_loop_after_registration_verified":bool(registered) and any(
+                r.get("seq",0)>registered[0]["seq"] for r in loops),
+            "context_manager_registered":proof,"binder_ping_verified":proof,
+            "service_manager_started":proof,
+            "property_service_ready_verified":False}
+
 def verify_stock_payload(image,original,work):
     # Re-read the exact original native binary and PT_INTERP from the
     # already audited immutable disk. No host mount or binary execution.
@@ -480,6 +518,9 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,ori
                         result["original_entropy_failure_reobserved"]=entropy_failure(result["syscall_trace"]) if result["syscall_trace"]["trace_complete_window"] else None
                         result["original_timerfd_enosys_observed"]=b"servicemanager: Failed to timerfd_create: fd: -1 err: 38" in data
                         result["status"]="VIRT_WEAR51_ORIGINAL_SM_TIMERFD_COMPARISON_ONLY"
+                        result.update(inspect_binder_ping(data,result["syscall_trace"],result))
+                        if result["binder_ping_verified"]:
+                            result["status"]="VIRT_WEAR51_ORIGINAL_SM_BINDER_PING_ONLY"
                 elif result["original_executable_launched"]:
                     result["status"]="VIRT_WEAR51_ORIGINAL_SM_PROCESS_OBSERVED_ONLY"
     except (OSError,ValueError,TypeError,KeyError,IndexError,RuntimeError,subprocess.SubprocessError) as exc:

@@ -128,6 +128,23 @@ class DiskPolicyTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 m.inspect_timerfd(b"\n".join(bad))
 
+    def test_binder_ping_requires_registration_and_negative_controls(self):
+        terminal=m.STOCK_PREFIX+b" child=alive exe-inode=0 domain=0"
+        lines=[m.PING_PREFIX+b" before=1",m.STOCK_FORK,m.PID_PREFIX+b" pid=37",
+               m.PING_PREFIX+b" during=0",terminal,m.STOCK_PREFIX+b" cleanup=PASS",
+               m.PING_PREFIX+b" after=1"]
+        original={"original_child_observation":terminal.decode(),"original_child_alive_observed":True}
+        trace={"trace_complete_window":True,"binder_context_manager_ioctls":[{"pid":37,"return":0,"seq":12}],
+               "event_loop_calls_tail":[{"pid":37,"seq":20}]}
+        report=m.inspect_binder_ping(b"\n".join(lines),trace,original)
+        self.assertTrue(report["binder_ping_verified"])
+        self.assertFalse(report["property_service_ready_verified"])
+        for bad in ([lines[0].replace(b"=1",b"=0")]+lines[1:],lines[:-1]+[m.PING_PREFIX+b" after=0"]):
+            self.assertFalse(m.inspect_binder_ping(b"\n".join(bad),trace,original)["binder_ping_verified"])
+        self.assertFalse(m.inspect_binder_ping(b"\n".join(lines),{**trace,"binder_context_manager_ioctls":[{"pid":38,"return":0,"seq":12}]},original)["binder_ping_verified"])
+        with self.assertRaises(ValueError):
+            m.inspect_binder_ping(b"\n".join(lines[:-1]),trace,original)
+
     def test_real_private_diagnostic_disk(self):
         import os
         import shutil
