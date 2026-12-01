@@ -245,7 +245,14 @@ class DiskPolicyTests(unittest.TestCase):
         report=inspect(lines)
         self.assertTrue(report["shell_check_service_verified"])
         self.assertTrue(report["shell_returned_handle_ping_verified"])
+        self.assertIsNone(report["shell_lookup_failure_stage"])
         self.assertFalse(report["property_service_ready_verified"])
+        for code,stage in ((12,"missing_union_header"),(25,"manager_object_offsets"),(30,"returned_handle_interface"),(31,"returned_handle_ping")):
+            failed=list(lines)
+            failed[11]=lookup+b" during="+str(code).encode()
+            report=inspect(failed)
+            self.assertFalse(report["shell_check_service_verified"])
+            self.assertEqual(report["shell_lookup_failure_stage"],stage)
         for index,replacement in ((4,b" before=0"),(10,b" during=0"),(11,b" during=3"),(18,b" after=0")):
             bad=list(lines)
             bad[index]=bad[index].split(b":")[0]+b":"+replacement

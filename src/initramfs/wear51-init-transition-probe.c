@@ -484,42 +484,47 @@ static int sm_lookup_reply(const struct binder_transaction_data *tx,const void *
 {
     uintptr_t start=(uintptr_t)map,ptr=(uintptr_t)tx->data.ptr.buffer;
     size_t size=tx->data_size;
-    if (size>64 || size<36 || ptr<start || ptr-start>MAP_BYTES-size) return 0;
+    /* Bounded, stage-specific failures 10..19; success is zero. */
+    if (size>64 || size<40 || ptr<start || ptr-start>MAP_BYTES-size) return 10;
     const unsigned char *raw=(const unsigned char *)ptr;
-    int32_t status,tag;
+    int32_t status,present,tag;
     memcpy(&status,raw,4);
-    memcpy(&tag,raw+4,4);
-    if (status || tag) return 0;
-    size_t offset=8;
-    if (size==44 || size==48) {
-        size_t prefix=size==48?12:8;
+    memcpy(&present,raw+4,4);
+    memcpy(&tag,raw+8,4);
+    /* C++ Parcel::writeParcelable writes a non-null presence marker
+     * before the Service union's discriminator. */
+    if (status) return 11;
+    if (present!=1 || tag!=0) return 12;
+    size_t offset=12;
+    if (size==48 || size==52) {
+        size_t prefix=size==52?16:12;
         int32_t parcel_size,lazy;
-        if (size==48) {
-            int32_t present;
-            memcpy(&present,raw+8,4);
-            if (present!=1) return 0;
+        if (size==52) {
+            int32_t inner_present;
+            memcpy(&inner_present,raw+12,4);
+            if (inner_present!=1) return 13;
         }
         memcpy(&parcel_size,raw+prefix,4);
         memcpy(&lazy,raw+size-4,4);
-        if (parcel_size!=(int32_t)(size-prefix) || lazy!=0) return 0;
+        if (parcel_size!=(int32_t)(size-prefix) || lazy!=0) return 14;
         offset=prefix+4;
-    } else if (size!=36) return 0;
+    } else if (size!=40) return 13;
     struct flat_binder_object obj;
     _Static_assert(sizeof(obj)==24,"Binder flat object ABI");
     memcpy(&obj,raw+offset,sizeof(obj));
     if (tx->offsets_size==sizeof(binder_size_t)) {
         uintptr_t offsets=(uintptr_t)tx->data.ptr.offsets;
         binder_size_t actual;
-        if (offsets<start || offsets-start>MAP_BYTES-sizeof(actual)) return 0;
+        if (offsets<start || offsets-start>MAP_BYTES-sizeof(actual)) return 15;
         memcpy(&actual,(const void *)offsets,sizeof(actual));
-        if (actual!=offset) return 0;
-    } else if (tx->offsets_size || !missing) return 0;
+        if (actual!=offset) return 15;
+    } else if (tx->offsets_size || !missing) return 15;
     if (missing)
-        return obj.hdr.type==BINDER_TYPE_BINDER && !obj.binder && !obj.cookie;
+        return obj.hdr.type==BINDER_TYPE_BINDER && !obj.binder && !obj.cookie ? 0 : 16;
     if (obj.hdr.type!=BINDER_TYPE_HANDLE || obj.cookie || obj.binder!=(binder_uintptr_t)obj.handle)
-        return 0;
+        return 16;
     *handle=obj.handle;
-    return 1;
+    return 0;
 }
 
 /* Return only independently observed kernel outcomes. Never register or
@@ -607,12 +612,15 @@ static int sm_binder_exchange(int shell,uint32_t code,uint32_t priority,
             if(cmd==BR_REPLY && wr.read_consumed-p>=sizeof(tx)){
                 memcpy(&tx,buf+p,sizeof(tx));
                 /* Closing the fd releases outstanding buffers. */
-                if (!(tx.flags&(TF_STATUS_CODE|TF_ONE_WAY)) &&
-                    (name ? sm_lookup_reply(&tx,map,missing,handle) :
-                     list ? sm_list_reply(&tx,map,priority) :
-                     code==INTERFACE_CODE ? sm_interface_reply(&tx,map) :
-                     tx.data_size==0 && tx.offsets_size==0))
+                if (tx.flags&(TF_STATUS_CODE|TF_ONE_WAY)) {
+                    if (name) result=17;
+                } else if (name) {
+                    result=sm_lookup_reply(&tx,map,missing,handle);
+                } else if (list ? sm_list_reply(&tx,map,priority) :
+                           code==INTERFACE_CODE ? sm_interface_reply(&tx,map) :
+                           tx.data_size==0 && tx.offsets_size==0) {
                     result=0;
+                }
                 goto done;
             }
             goto done;
@@ -661,12 +669,14 @@ static int sm_lookup_diagnostic(void)
     int result=sm_binder_exchange(1,3,0,fd,map,0,"activity",1,&handle);
     if (!result) {
         result=sm_binder_exchange(1,3,0,fd,map,0,"manager",0,&handle);
-        if (!result) {
+        if (result) {
+            result=result>=10 && result<=17 ? result+10 : 28;
+        } else {
             result=sm_binder_exchange(1,INTERFACE_CODE,0,fd,map,handle,NULL,0,NULL);
-            if (!result)
-                result=sm_binder_exchange(1,PING_CODE,0,fd,map,handle,NULL,0,NULL);
+            if (result) result=30;
+            else if (sm_binder_exchange(1,PING_CODE,0,fd,map,handle,NULL,0,NULL))
+                result=31;
         }
-        if (result) result=3; /* Only a first-call DEAD_REPLY is a control. */
     }
     munmap(map,MAP_BYTES);
     close(fd);

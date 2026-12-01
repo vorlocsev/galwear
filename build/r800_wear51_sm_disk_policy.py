@@ -257,7 +257,7 @@ def inspect_binder_ping(log,trace,original,*,shell=False,interface=False,list_se
                               shell_list_self_registration_verified=passed,
                               shell_list_zero_priority_verified=passed)
                 if lookup:
-                    looked=[(i,re.fullmatch(rb"r800-sm-shell-lookup: (before|during|after)=([0-4]|6[0-4])",l))
+                    looked=[(i,re.fullmatch(rb"r800-sm-shell-lookup: (before|during|after)=([0-4]|1[0-7]|2[0-8]|3[01]|6[0-4])",l))
                             for i,l in enumerate(lines) if l.startswith(b"r800-sm-shell-lookup:")]
                     if len(looked)!=len(listed) or any(not m for _,m in looked):
                         raise ValueError("Incomplete independent lookup probe")
@@ -267,7 +267,15 @@ def inspect_binder_ping(log,trace,original,*,shell=False,interface=False,list_se
                         raise ValueError("Invalid independent lookup probe ordering")
                     lookup_codes={m[1].decode("ascii"):int(m[2]) for _,m in looked}
                     lookup_pass=(passed and ordinal==5 and lookup_codes=={"before":1,"during":0,"after":1})
+                    failure_codes={10:"missing_reply_bounds",11:"missing_status",12:"missing_union_header",
+                                   13:"missing_parcel_layout",14:"missing_metadata",15:"missing_object_offsets",
+                                   16:"missing_not_null",17:"missing_transaction_flags",
+                                   20:"manager_reply_bounds",21:"manager_status",22:"manager_union_header",
+                                   23:"manager_parcel_layout",24:"manager_metadata",25:"manager_object_offsets",
+                                   26:"manager_handle_type",27:"manager_transaction_flags",28:"manager_transport",
+                                   30:"returned_handle_interface",31:"returned_handle_ping"}
                     result.update(shell_lookup_results=lookup_codes,
+                                  shell_lookup_failure_stage=failure_codes.get(lookup_codes.get("during")),
                                   shell_check_service_verified=lookup_pass,
                                   shell_missing_service_null_verified=lookup_pass,
                                   shell_returned_handle_interface_verified=lookup_pass,
