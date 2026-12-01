@@ -164,7 +164,7 @@ def inspect_original(log):
 PING_PREFIX=b"r800-sm-binder-ping:"
 PID_PREFIX=b"r800-sm-binder-pid:"
 
-def inspect_binder_ping(log,trace,original,*,shell=False):
+def inspect_binder_ping(log,trace,original,*,shell=False,interface=False):
     lines=log.replace(b"\r\n",b"\n").splitlines()
     markers=[(i,re.fullmatch(rb"r800-sm-binder-ping: (before|during|after)=(0|1|2|3|4|6[0-4])",l))
              for i,l in enumerate(lines) if l.startswith(PING_PREFIX)]
@@ -197,7 +197,10 @@ def inspect_binder_ping(log,trace,original,*,shell=False):
                 r.get("seq",0)>registered[0]["seq"] for r in loops),
             "context_manager_registered":proof,"binder_ping_verified":proof,
             "service_manager_started":proof,
-            "property_service_ready_verified":False}
+            "property_service_ready_verified":False,
+            "shell_interface_descriptor_verified":False}
+    if interface and not shell:
+        raise ValueError("Interface probe requires independent shell client")
     if shell:
         client=[(i,re.fullmatch(rb"r800-sm-shell-ping: (before|during|after)=(0|1|2|3|4|6[0-4])",l))
                 for i,l in enumerate(lines) if l.startswith(b"r800-sm-shell-ping:")]
@@ -217,6 +220,19 @@ def inspect_binder_ping(log,trace,original,*,shell=False):
                       same_domain_negative_control_verified=codes=={"before":1,"during":4,"after":1},
                       shell_binder_ping_verified=success,context_manager_registered=success,
                       binder_ping_verified=success,service_manager_started=success)
+        if interface:
+            descriptor=[(i,re.fullmatch(rb"r800-sm-shell-interface: (before|during|after)=(0|1|2|3|4|6[0-4])",l))
+                        for i,l in enumerate(lines) if l.startswith(b"r800-sm-shell-interface:")]
+            if len(descriptor)!=len(client) or any(not m for _,m in descriptor):
+                raise ValueError("Incomplete independent interface probe")
+            if [m[1] for _,m in descriptor]!=[m[1] for _,m in client]:
+                raise ValueError("Mismatched interface probe phases")
+            if any(not a[0]<b[0]<bound for a,b,bound in zip(client,descriptor,bounds)):
+                raise ValueError("Invalid independent interface probe ordering")
+            descriptor_codes={m[1].decode("ascii"):int(m[2]) for _,m in descriptor}
+            result.update(shell_interface_results=descriptor_codes,
+                          shell_interface_descriptor_verified=success and
+                          descriptor_codes=={"before":1,"during":0,"after":1})
     return result
 
 def shell_client_context(permissions,raw,context_file):
@@ -566,7 +582,7 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,ori
                         result["original_entropy_failure_reobserved"]=entropy_failure(result["syscall_trace"]) if result["syscall_trace"]["trace_complete_window"] else None
                         result["original_timerfd_enosys_observed"]=b"servicemanager: Failed to timerfd_create: fd: -1 err: 38" in data
                         result["status"]="VIRT_WEAR51_ORIGINAL_SM_TIMERFD_COMPARISON_ONLY"
-                        result.update(inspect_binder_ping(data,result["syscall_trace"],result,shell=shell_context is not None))
+                        result.update(inspect_binder_ping(data,result["syscall_trace"],result,shell=shell_context is not None,interface=shell_context is not None))
                         if result["binder_ping_verified"]:
                             result["status"]="VIRT_WEAR51_ORIGINAL_SM_BINDER_PING_ONLY"
                 elif result["original_executable_launched"]:

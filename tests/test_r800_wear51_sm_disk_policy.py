@@ -165,6 +165,32 @@ class DiskPolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             m.inspect_binder_ping(b"\n".join(lines[:-1]),trace,original,shell=True)
 
+    def test_shell_interface_requires_exact_phases_and_ping(self):
+        terminal=m.STOCK_PREFIX+b" child=alive exe-inode=0 domain=0"
+        shell=b"r800-sm-shell-ping:"
+        desc=b"r800-sm-shell-interface:"
+        lines=[m.PING_PREFIX+b" before=1",shell+b" before=1",desc+b" before=1",
+               m.STOCK_FORK,m.PID_PREFIX+b" pid=37",
+               m.PING_PREFIX+b" during=4",shell+b" during=0",desc+b" during=0",
+               terminal,m.STOCK_PREFIX+b" cleanup=PASS",
+               m.PING_PREFIX+b" after=1",shell+b" after=1",desc+b" after=1"]
+        original={"original_child_observation":terminal.decode(),"original_child_alive_observed":True}
+        trace={"trace_complete_window":True,"binder_context_manager_ioctls":[{"pid":37,"return":0,"seq":12}],
+               "event_loop_calls_tail":[{"pid":37,"seq":20}]}
+        report=m.inspect_binder_ping(b"\n".join(lines),trace,original,shell=True,interface=True)
+        self.assertTrue(report["shell_interface_descriptor_verified"])
+        self.assertFalse(report["property_service_ready_verified"])
+        for index,replacement in ((2,b" before=0"),(7,b" during=3"),(12,b" after=0"),(5,b" during=0")):
+            bad=list(lines)
+            bad[index]=bad[index].split(b":")[0]+b":"+replacement
+            self.assertFalse(m.inspect_binder_ping(b"\n".join(bad),trace,original,shell=True,interface=True)["shell_interface_descriptor_verified"])
+        with self.assertRaises(ValueError):
+            m.inspect_binder_ping(b"\n".join(lines[:-1]),trace,original,shell=True,interface=True)
+        bad=list(lines)
+        bad[6],bad[7]=bad[7],bad[6]
+        with self.assertRaises(ValueError):
+            m.inspect_binder_ping(b"\n".join(bad),trace,original,shell=True,interface=True)
+
     def test_real_private_diagnostic_disk(self):
         import os
         import shutil

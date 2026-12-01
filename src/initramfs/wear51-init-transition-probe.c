@@ -424,9 +424,31 @@ static int sm_diagnostic(void)
     return (int)(128U+mask);
 }
 
-enum { MAP_BYTES=65536, PING_CODE=0x5f504e47 };
+enum { MAP_BYTES=65536, PING_CODE=0x5f504e47, INTERFACE_CODE=0x5f4e5446 };
 _Static_assert(sizeof(struct binder_transaction_data)==64,"Binder v8 ABI");
 _Static_assert(sizeof(struct binder_write_read)==48,"Binder v8 ABI");
+
+/* INTERFACE_TRANSACTION returns a UTF-16 Parcel string, not an empty
+ * PING reply. Validate the complete bounded buffer before reading it. */
+static int sm_interface_reply(const struct binder_transaction_data *tx,const void *map)
+{
+    static const char descriptor[]="android.os.IServiceManager";
+    const size_t count=sizeof(descriptor)-1;
+    const size_t bytes=(4+2*sizeof(descriptor)+3)&~(size_t)3;
+    uintptr_t start=(uintptr_t)map,ptr=(uintptr_t)tx->data.ptr.buffer;
+    if (tx->data_size!=bytes || tx->offsets_size || ptr<start ||
+        ptr-start>MAP_BYTES-bytes) return 0;
+    const unsigned char *raw=(const unsigned char *)ptr;
+    int32_t length;
+    memcpy(&length,raw,sizeof(length));
+    if (length!=(int32_t)count) return 0;
+    for (size_t i=0;i<sizeof(descriptor);++i) {
+        uint16_t unit;
+        memcpy(&unit,raw+4+2*i,sizeof(unit));
+        if (unit!=(unsigned char)descriptor[i]) return 0;
+    }
+    return 1;
+}
 
 /* Return only independently observed kernel outcomes. Never register or
  * imitate a context manager. A bounded parent watchdog handles blocking. */
@@ -444,7 +466,7 @@ static int sm_ping_diagnostic(int shell)
     void *map=mmap(NULL,MAP_BYTES,PROT_READ,MAP_PRIVATE,fd,0);
     if(map==MAP_FAILED)
         return 3;
-    struct binder_transaction_data tx={.target.handle=0,.code=PING_CODE};
+    struct binder_transaction_data tx={.target.handle=0,.code=shell==2?INTERFACE_CODE:PING_CODE};
     uint32_t cmd=BC_TRANSACTION;
     unsigned char data[4+sizeof(tx)];
     memcpy(data,&cmd,4);
@@ -475,10 +497,10 @@ static int sm_ping_diagnostic(int shell)
             }
             if(cmd==BR_REPLY && wr.read_consumed-p>=sizeof(tx)){
                 memcpy(&tx,buf+p,sizeof(tx));
-                /* BBinder PING returns an empty reply with no status flag.
-                 * Closing the fd releases all outstanding buffers. */
-                if(!(tx.flags&(TF_STATUS_CODE|TF_ONE_WAY)) && tx.data_size==0 &&
-                   tx.offsets_size==0)
+                /* Closing the fd releases outstanding buffers. */
+                if (!(tx.flags&(TF_STATUS_CODE|TF_ONE_WAY)) &&
+                    (shell==2 ? sm_interface_reply(&tx,map) :
+                     tx.data_size==0 && tx.offsets_size==0))
                     result=0;
                 goto done;
             }
@@ -502,6 +524,9 @@ static int ping_marker(int logfd,const char *phase)
     if (read_equals("/galwear-sm-shell-client","enabled")) {
         int result=launch_sm_diagnostic(6);
         snprintf(msg,sizeof(msg),"r800-sm-shell-ping: %s=%d",phase,result);
+        if (emit(logfd,msg)) return 1;
+        result=launch_sm_diagnostic(7);
+        snprintf(msg,sizeof(msg),"r800-sm-shell-interface: %s=%d",phase,result);
         if (emit(logfd,msg)) return 1;
     }
     return 0;
@@ -661,7 +686,7 @@ static int launch_sm_diagnostic(int kmsg_probe)
 {
     char actual[128];
     struct stat st;
-    int shell=kmsg_probe==6;
+    int shell=kmsg_probe==6 || kmsg_probe==7;
     const char *expected=shell?"u:object_r:shell_exec:s0":"u:object_r:servicemanager_exec:s0";
     const char *path=shell?SHELL_DIAGNOSTIC:SM_DIAGNOSTIC;
     ssize_t n=lgetxattr(path,"security.selinux",actual,sizeof(actual));
@@ -675,7 +700,7 @@ static int launch_sm_diagnostic(int kmsg_probe)
         if (shell && (setgroups(0,NULL) || write_context("/proc/self/attr/exec","u:r:shell:s0"))) _exit(62);
         uid_t uid=shell?2000:1000;
         if (setgid(uid) || setuid(uid)) _exit(62);
-        char *const args[]={(char *)path,shell?"--diagnostic-shell-ping":kmsg_probe==5?"--diagnostic-sm-ping":kmsg_probe==4?"--diagnostic-sm-timerfd":kmsg_probe==3?"--diagnostic-sm-urandom":kmsg_probe==2?"--diagnostic-sm-null":kmsg_probe==1?"--diagnostic-sm-kmsg":"--diagnostic-sm-domain",NULL};
+        char *const args[]={(char *)path,shell?(kmsg_probe==7?"--diagnostic-shell-interface":"--diagnostic-shell-ping"):kmsg_probe==5?"--diagnostic-sm-ping":kmsg_probe==4?"--diagnostic-sm-timerfd":kmsg_probe==3?"--diagnostic-sm-urandom":kmsg_probe==2?"--diagnostic-sm-null":kmsg_probe==1?"--diagnostic-sm-kmsg":"--diagnostic-sm-domain",NULL};
         char *const env[]={NULL};
         execve(path,args,env);
         _exit(63);
@@ -825,6 +850,7 @@ int main(int argc, char **argv)
     if (argc==2 && !strcmp(argv[1],"--diagnostic-sm-timerfd")) return sm_timerfd_diagnostic();
     if (argc==2 && !strcmp(argv[1],"--diagnostic-sm-ping")) return sm_ping_diagnostic(0);
     if (argc==2 && !strcmp(argv[1],"--diagnostic-shell-ping")) return sm_ping_diagnostic(1);
+    if (argc==2 && !strcmp(argv[1],"--diagnostic-shell-interface")) return sm_ping_diagnostic(2);
 #endif
 #ifdef GALWEAR_WEAR51_UEVENTD_BINDER
     if (argc==3 && !strcmp(argv[1],"--diagnostic-ueventd")) return ueventd_create(argv[2]);
