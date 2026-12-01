@@ -15,6 +15,8 @@ on:
       - build/r800_wear51_apex_runtime.py
       - build/r800_wear51_service_manager.py
       - build/r800_wear51_selinux_intake.py
+      - build/r800_wear51_property_intake.py
+      - tests/test_r800_wear51_property_intake.py
       - build/r800_wear51_selinux_compile.py
       - build/r800_wear51_policy_boot.py
       - tests/test_r800_wear51_policy_boot.py
@@ -116,6 +118,8 @@ jobs:
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_java_fixture.py' -v
       - name: Verify original split SELinux inventory contract
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_selinux_intake.py' -v
+      - name: Verify Wear OS 5.1 init and property input contract
+        run: python3 -m unittest discover -s tests -p 'test_r800_wear51_property_intake.py' -v
       - name: Verify original selected CIL compile contract
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_selinux_compile.py' -v
       - name: Verify original policy boot contract
@@ -303,6 +307,8 @@ jobs:
           import shutil
           cil_root=root/"private-cil"
           cil_root.mkdir(mode=0o700)
+          from r800_wear51_property_intake import inspect_init, summarize as summarize_property
+          init_observation={}
           policy_parts={}
           cil_rows=[]
           cil_errors=[]
@@ -339,6 +345,7 @@ jobs:
                       tool=shutil.which("debugfs")
                       readelf=shutil.which("readelf")
                       assert tool and readelf
+                      init_observation.update(inspect_init(tool,private,scratch))
                       for member in ("/system/lib/libc++.so","/system/lib/libhidlbase.so","/system/lib/libutils.so"):
                           raw=ext4_member(tool,private,member,MAX_MEMBER,scratch)
                           if raw is None:
@@ -518,6 +525,9 @@ jobs:
           policy=summarize_policy(policy_parts,source,FACTORY_SHA256)
           (evidence/"selinux-intake.json").write_text(json.dumps(policy,indent=2,sort_keys=True)+"\n")
           print("WEAR51_SELINUX_INTAKE",json.dumps(policy,sort_keys=True))
+          property_inputs=summarize_property(policy,init_observation,source,FACTORY_SHA256)
+          (evidence/"wear51-property-intake.json").write_text(json.dumps(property_inputs,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_PROPERTY_INTAKE",json.dumps(property_inputs,sort_keys=True))
           try:
               compiled=compile_selected(policy,cil_rows,cil_root,shutil.which("secilc"))
               compiled["stage_errors"]=cil_errors
@@ -928,6 +938,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/service-manager-linker.json
             ${{ runner.temp }}/wear51-evidence/service-manager-system.json
             ${{ runner.temp }}/wear51-evidence/selinux-intake.json
+            ${{ runner.temp }}/wear51-evidence/wear51-property-intake.json
             ${{ runner.temp }}/wear51-evidence/selinux-compile.json
             ${{ runner.temp }}/wear51-evidence/selinux-init-permissions.json
             ${{ runner.temp }}/wear51-evidence/selinux-boot.json

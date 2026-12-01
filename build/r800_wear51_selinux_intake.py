@@ -80,6 +80,12 @@ def observe(source,base):
                     magic,length=struct.unpack_from("<II",raw)
                     if magic==0xf97cff8c and 1<=length<=64 and len(raw)>=12+length:
                         row["binary_policy_version"]=struct.unpack_from("<I",raw,8+length)[0]
+            elif name.endswith("_property_contexts"):
+                from r800_wear51_property_intake import property_text
+                try:
+                    row["property_text"]=property_text(raw)
+                except (ValueError,UnicodeError) as exc:
+                    row["property_text_error"]=str(exc)
             elif name.endswith(".cil"):
                 try:
                     raw.decode("utf-8")

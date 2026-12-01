@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Wear OS 5.1 stock init/property provenance only. No guest or host execution."""
+import re
+from r800_extract_ext4 import locate
+from r800_framework_inventory import ext4_member, classify
+from r800_wear51_selinux_intake import original_member, sha
+
+MAX_INIT=16*1024**2
+CONTEXT_NAMES={"system":"plat_property_contexts","vendor":"vendor_property_contexts",
+               "product":"product_property_contexts","system_ext":"system_ext_property_contexts",
+               "odm":"odm_property_contexts"}
+
+def property_text(raw):
+    """Observe bounded text grammar, not Android trie serialization or label resolution."""
+    if not raw or len(raw)>4*1024**2 or b"\0" in raw:
+        raise ValueError("Invalid property context text")
+    rows=[]
+    for line in raw.decode("utf-8").splitlines():
+        fields=line.split("#",1)[0].split()
+        if not fields:
+            continue
+        if len(fields)<2 or not re.fullmatch(r"u:object_r:[A-Za-z0-9_]+:s0",fields[1]):
+            raise ValueError("Unrecognized property context row")
+        rows.append(fields)
+    if not rows or len(rows)>65536:
+        raise ValueError("Property context row count outside budget")
+    return {"entries":len(rows),"label_types":sorted({f[1].split(":")[2] for f in rows}),
+            "explicit_exact_entries":sum(len(f)>2 and f[2]=="exact" for f in rows),
+            "explicit_prefix_entries":sum(len(f)>2 and f[2]=="prefix" for f in rows),
+            "android_parser_verified":False}
+
+def inspect_init(tool,image,scratch):
+    result={"status":"REVIEW_REQUIRED","candidates":[],"android_init_started":False,
+            "property_service_ready_verified":False,"safe_to_flash":False}
+    try:
+        for path in ("/system/bin/init","/bin/init"):
+            found=locate(tool,image,path,MAX_INIT)
+            if found is None:
+                continue
+            inode,size=found
+            raw=ext4_member(tool,image,path,MAX_INIT,scratch)
+            if raw is None or len(raw)!=size:
+                raise ValueError("Original init readback mismatch")
+            row={"path":path,"inode":inode,"sha256":sha(raw),"bytes":size}
+            result["candidates"].append(row)
+        rows=result["candidates"]
+        if not rows or len({(r["inode"],r["sha256"]) for r in rows})!=1:
+            raise ValueError("Missing or ambiguous stock init")
+        selected=rows[0]
+        raw=ext4_member(tool,image,selected["path"],MAX_INIT,scratch)
+        if raw is None or sha(raw)!=selected["sha256"]:
+            raise ValueError("Original init identity changed")
+        elf=classify(selected["path"],raw)
+        from r800_wear51_sm_system import elf_interpreter
+        interp=elf_interpreter(raw)
+        result.update(elf=elf,pt_interp=interp,selected=selected)
+        if elf.get("abi") not in ("arm","aarch64","arm64") or elf.get("elf_type")!="ET_DYN":
+            raise ValueError("Unexpected original init ELF ABI/type")
+        result["status"]="ORIGINAL_INIT_ELF_STATIC_ONLY"
+    except (OSError,ValueError,RuntimeError,KeyError) as exc:
+        result["reason"]=str(exc)
+    return result
+
+def summarize(policy,init,source,factory):
+    report={"status":"REVIEW_REQUIRED","source_sha":source,"factory_sha256":factory,
+            "init":init,"property_contexts":{},"android_init_started":False,
+            "property_area_initialized":False,"property_service_ready_verified":False,
+            "android_property_parser_verified":False,"safe_to_flash":False}
+    try:
+        if policy.get("source_sha")!=source or policy.get("factory_sha256")!=factory:
+            raise ValueError("Policy provenance mismatch")
+        parts=policy["partitions"]
+        for part,name in CONTEXT_NAMES.items():
+            present=[r for k,r in parts.items() if re.sub(r"_[ab]$","",k)==part]
+            if not present and part=="odm":
+                continue
+            if len(present)!=1:
+                raise ValueError("Missing or ambiguous property partition: "+part)
+            try:
+                path,row=original_member(parts,part,name)
+                parsed=row.get("property_text")
+                if not parsed or not parsed["entries"]:
+                    raise ValueError("Property text not observed")
+                report["property_contexts"][part]={"path":path,"sha256":row["sha256"],
+                     "bytes":row["bytes"],"text":parsed}
+            except (ValueError,KeyError) as exc:
+                report["property_contexts"][part]={"status":"REVIEW_REQUIRED","reason":str(exc)}
+        if init.get("status")!="ORIGINAL_INIT_ELF_STATIC_ONLY":
+            raise ValueError("Original init ELF requires review")
+        if any("text" not in r for r in report["property_contexts"].values()):
+            raise ValueError("Split property context inventory incomplete")
+        if policy.get("precompiled_binding",{}).get("partition_ids_matched") is not True:
+            raise ValueError("Original policy partition binding not established")
+        report["status"]="ORIGINAL_INIT_PROPERTY_INPUTS_STATIC_ONLY"
+    except (ValueError,KeyError,TypeError) as exc:
+        report["reason"]=str(exc)
+    return report
