@@ -226,6 +226,37 @@ class DiskPolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             inspect(bad)
 
+    def test_shell_lookup_requires_exact_abi_and_controls(self):
+        terminal=m.STOCK_PREFIX+b" child=alive exe-inode=0 domain=0"
+        shell=b"r800-sm-shell-ping:"
+        desc=b"r800-sm-shell-interface:"
+        listed=b"r800-sm-shell-list:"
+        lookup=b"r800-sm-shell-lookup:"
+        lines=[m.PING_PREFIX+b" before=1",shell+b" before=1",desc+b" before=1",listed+b" before=1",lookup+b" before=1",
+               m.STOCK_FORK,m.PID_PREFIX+b" pid=37",
+               m.PING_PREFIX+b" during=4",shell+b" during=0",desc+b" during=0",listed+b" during=5",lookup+b" during=0",
+               terminal,m.STOCK_PREFIX+b" cleanup=PASS",
+               m.PING_PREFIX+b" after=1",shell+b" after=1",desc+b" after=1",listed+b" after=1",lookup+b" after=1"]
+        original={"original_child_observation":terminal.decode(),"original_child_alive_observed":True}
+        trace={"trace_complete_window":True,"binder_context_manager_ioctls":[{"pid":37,"return":0,"seq":12}],
+               "event_loop_calls_tail":[{"pid":37,"seq":20}]}
+        def inspect(rows):
+            return m.inspect_binder_ping(b"\n".join(rows),trace,original,shell=True,interface=True,list_services=True,lookup=True)
+        report=inspect(lines)
+        self.assertTrue(report["shell_check_service_verified"])
+        self.assertTrue(report["shell_returned_handle_ping_verified"])
+        self.assertFalse(report["property_service_ready_verified"])
+        for index,replacement in ((4,b" before=0"),(10,b" during=0"),(11,b" during=3"),(18,b" after=0")):
+            bad=list(lines)
+            bad[index]=bad[index].split(b":")[0]+b":"+replacement
+            self.assertFalse(inspect(bad)["shell_check_service_verified"])
+        with self.assertRaises(ValueError):
+            inspect(lines[:-1])
+        bad=list(lines)
+        bad[10],bad[11]=bad[11],bad[10]
+        with self.assertRaises(ValueError):
+            inspect(bad)
+
     def test_real_private_diagnostic_disk(self):
         import os
         import shutil
