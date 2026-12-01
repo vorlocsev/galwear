@@ -15,19 +15,66 @@ def property_text(raw):
     if not raw or len(raw)>4*1024**2 or b"\0" in raw:
         raise ValueError("Invalid property context text")
     rows=[]
+    comments=0
     for line in raw.decode("utf-8").splitlines():
+        if line.lstrip().startswith("#"):
+            comments+=1
         fields=line.split("#",1)[0].split()
         if not fields:
             continue
         if len(fields)<2 or not re.fullmatch(r"u:object_r:[A-Za-z0-9_]+:s0",fields[1]):
             raise ValueError("Unrecognized property context row")
         rows.append(fields)
-    if not rows or len(rows)>65536:
+    if len(rows)>65536 or (not rows and not comments):
         raise ValueError("Property context row count outside budget")
-    return {"entries":len(rows),"label_types":sorted({f[1].split(":")[2] for f in rows}),
+    return {"entries":len(rows),"comments_only":not rows,
+            "label_types":sorted({f[1].split(":")[2] for f in rows}),
             "explicit_exact_entries":sum(len(f)>2 and f[2]=="exact" for f in rows),
             "explicit_prefix_entries":sum(len(f)>2 and f[2]=="prefix" for f in rows),
             "android_parser_verified":False}
+
+def direct_dependencies(tool,image,scratch,needed):
+    """Bounded same-partition candidate inventory, not namespace resolution."""
+    from r800_pixel_runtime_layout import list_directory
+    if not isinstance(needed,list) or not 1<=len(needed)<=64 or len(set(needed))!=len(needed):
+        raise ValueError("Invalid init direct dependency list")
+    if any(not isinstance(n,str) or not re.fullmatch(r"[A-Za-z0-9_.+~@-]{1,255}[.]so",n) for n in needed):
+        raise ValueError("Invalid direct dependency basename")
+    directories=("/system/lib/bootstrap","/system/lib")
+    listings={d:list_directory(tool,image,d) for d in directories}
+    report={"status":"DIRECT_SYSTEM_CANDIDATES_ONLY","libraries":{},
+            "namespace_resolution_verified":False,"recursive_closure_verified":False,
+            "all_direct_regular_candidates_observed":False}
+    remaining=96*1024**2
+    for name in needed:
+        rows={}
+        for directory in directories:
+            entry=listings[directory]["entries"].get(name)
+            if entry is None:
+                continue
+            path=directory+"/"+name
+            row={"entry":entry,"status":"REVIEW_REQUIRED"}
+            rows[path]=row
+            if entry.get("type")!="regular":
+                row["reason"]="Nonregular candidate not followed"
+                continue
+            try:
+                raw=ext4_member(tool,image,path,min(MAX_INIT,remaining),scratch)
+                if raw is None:
+                    raise ValueError("Missing candidate bytes")
+                remaining-=len(raw)
+                elf=classify(path,raw)
+                row["elf"]=elf
+                if elf.get("abi")!="arm" or elf.get("elf_type")!="ET_DYN" or elf.get("soname")!=name:
+                    raise ValueError("Candidate ELF ABI/type/SONAME mismatch")
+                row["status"]="ORIGINAL_ARM32_CANDIDATE_ONLY"
+            except (OSError,ValueError,RuntimeError,KeyError) as exc:
+                row["reason"]=str(exc)
+        report["libraries"][name]=rows
+    report["all_direct_regular_candidates_observed"]=all(
+        any(r["status"]=="ORIGINAL_ARM32_CANDIDATE_ONLY" for r in rows.values())
+        for rows in report["libraries"].values())
+    return report
 
 def inspect_init(tool,image,scratch):
     result={"status":"REVIEW_REQUIRED","candidates":[],"android_init_started":False,
@@ -57,6 +104,11 @@ def inspect_init(tool,image,scratch):
         if elf.get("abi") not in ("arm","aarch64","arm64") or elf.get("elf_type")!="ET_DYN":
             raise ValueError("Unexpected original init ELF ABI/type")
         result["status"]="ORIGINAL_INIT_ELF_STATIC_ONLY"
+        try:
+            result["direct_dependencies"]=direct_dependencies(tool,image,scratch,elf["needed"])
+        except (OSError,ValueError,RuntimeError,KeyError) as exc:
+            result["direct_dependencies"]={"status":"REVIEW_REQUIRED","reason":str(exc),
+                                           "namespace_resolution_verified":False}
     except (OSError,ValueError,RuntimeError,KeyError) as exc:
         result["reason"]=str(exc)
     return result
@@ -79,8 +131,10 @@ def summarize(policy,init,source,factory):
             try:
                 path,row=original_member(parts,part,name)
                 parsed=row.get("property_text")
-                if not parsed or not parsed["entries"]:
+                if not parsed or type(parsed.get("entries")) is not int or parsed["entries"]<0:
                     raise ValueError("Property text not observed")
+                if parsed["entries"]==0 and (part=="system" or parsed.get("comments_only") is not True):
+                    raise ValueError("Empty mandatory platform or unverified comment-only context")
                 report["property_contexts"][part]={"path":path,"sha256":row["sha256"],
                      "bytes":row["bytes"],"text":parsed}
             except (ValueError,KeyError) as exc:
@@ -91,6 +145,9 @@ def summarize(policy,init,source,factory):
             raise ValueError("Split property context inventory incomplete")
         if policy.get("precompiled_binding",{}).get("partition_ids_matched") is not True:
             raise ValueError("Original policy partition binding not established")
+        report["active_property_context_entries"]=sum(r["text"]["entries"] for r in report["property_contexts"].values())
+        report["comment_only_partitions"]=sorted(k for k,r in report["property_contexts"].items()
+                                                if r["text"].get("comments_only") is True)
         report["status"]="ORIGINAL_INIT_PROPERTY_INPUTS_STATIC_ONLY"
     except (ValueError,KeyError,TypeError) as exc:
         report["reason"]=str(exc)
