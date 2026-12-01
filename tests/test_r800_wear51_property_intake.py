@@ -35,6 +35,43 @@ class TestPropertyIntake(unittest.TestCase):
         with self.assertRaises(ValueError):
             m.direct_dependencies(None,None,None,["../libc.so"])
 
+    def test_recursive_graph_preserves_missing_and_duplicate_candidates(self):
+        from unittest.mock import patch
+        root="/system/bin/init"
+        interp="/system/bin/bootstrap/linker"
+        boot="/system/lib/bootstrap"
+        system="/system/lib"
+        data={root:b"init",interp:b"linker",boot+"/liba.so":b"a1",
+              system+"/liba.so":b"a2",system+"/libb.so":b"b"}
+        needed={b"init":["liba.so"],b"linker":[],
+                b"a1":["ld-android.so"],b"a2":["libb.so"],b"b":["liba.so","libmissing.so"]}
+        soname={b"init":None,b"linker":"ld-android.so",b"a1":"liba.so",b"a2":"liba.so",b"b":"libb.so"}
+        def inspect(raw):
+            return {"abi":"arm","elf_type":"ET_DYN","has_dynamic":True,
+                    "custom_search_path":False,"soname":soname[raw],"needed":needed[raw]}
+        def listing(tool,image,directory):
+            return {"status":"DIRECTORY_OBSERVED","entries":{
+                p.rsplit("/",1)[1]:{"type":"regular"} for p in data
+                if p.rsplit("/",1)[0]==directory}}
+        selected={"path":root,"bytes":4,"sha256":m.sha(b"init")}
+        with patch("r800_pixel_runtime_layout.list_directory",side_effect=listing), \
+             patch.object(m,"locate",return_value=(7,6)), \
+             patch.object(m,"ext4_member",side_effect=lambda t,i,p,l,s:data.get(p)), \
+             patch("r800_wear51_art_dependencies.inspect",side_effect=inspect):
+            result=m.recursive_dependencies(None,None,None,selected,interp)
+            self.assertEqual(result["status"],"REVIEW_REQUIRED")
+            self.assertEqual(result["object_count"],5)
+            self.assertEqual([e["needed"] for e in result["unresolved"]],["libmissing.so"])
+            self.assertIn("liba.so",result["graph"]["ambiguous_names"])
+            self.assertFalse(result["namespace_resolution_verified"])
+            needed[b"b"]=["liba.so"]
+            result=m.recursive_dependencies(None,None,None,selected,interp)
+            self.assertEqual(result["status"],"ORIGINAL_INIT_RECURSIVE_CANDIDATES_ONLY")
+            self.assertTrue(result["all_static_edges_have_candidate"])
+            self.assertFalse(result["symbol_resolution_verified"])
+            with self.assertRaises(ValueError):
+                m.recursive_dependencies(None,None,None,{**selected,"sha256":"0"*64},interp)
+
     def test_split_inventory_and_provenance(self):
         parts={}
         for part,name in m.CONTEXT_NAMES.items():
