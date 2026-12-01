@@ -233,6 +233,7 @@ static int binder_version(void)
 #define DISK_ROOT "/mnt/sm_payload"
 #define DIAG_ROOT "/mnt/sm_diag"
 #define SM_DIAGNOSTIC DIAG_ROOT "/servicemanager"
+#define SHELL_DIAGNOSTIC DIAG_ROOT "/shell"
 #define SERVICE_CONTEXTS "/system/etc/selinux/plat_service_contexts"
 #define STOCK_SM "/system/bin/servicemanager"
 #define STOCK_INTERP "/system/bin/bootstrap/linker"
@@ -429,11 +430,13 @@ _Static_assert(sizeof(struct binder_write_read)==48,"Binder v8 ABI");
 
 /* Return only independently observed kernel outcomes. Never register or
  * imitate a context manager. A bounded parent watchdog handles blocking. */
-static int sm_ping_diagnostic(void)
+static int sm_ping_diagnostic(int shell)
 {
-    if (getppid()!=1 || getuid()!=1000 || getgid()!=1000 ||
-        !read_equals("/proc/self/attr/current","u:r:servicemanager:s0") ||
-        !read_equals("/sys/fs/selinux/enforce","1")) return 3;
+    uid_t uid=shell?2000:1000;
+    const char *domain=shell?"u:r:shell:s0":"u:r:servicemanager:s0";
+    if (getppid()!=1 || getuid()!=uid || getgid()!=uid ||
+        !read_equals("/proc/self/attr/current",domain) ||
+        (!shell && !read_equals("/sys/fs/selinux/enforce","1"))) return 3;
     int fd=open("/dev/binder",O_RDWR|O_CLOEXEC|O_NOFOLLOW);
     struct binder_version v={-1};
     if(fd<0 || ioctl(fd,BINDER_VERSION,&v) || v.protocol_version!=8)
@@ -495,7 +498,13 @@ static int ping_marker(int logfd,const char *phase)
     int code=launch_sm_diagnostic(5);
     char msg[100];
     snprintf(msg,sizeof(msg),"r800-sm-binder-ping: %s=%d",phase,code);
-    return emit(logfd,msg);
+    if (emit(logfd,msg)) return 1;
+    if (read_equals("/galwear-sm-shell-client","enabled")) {
+        int result=launch_sm_diagnostic(6);
+        snprintf(msg,sizeof(msg),"r800-sm-shell-ping: %s=%d",phase,result);
+        if (emit(logfd,msg)) return 1;
+    }
+    return 0;
 }
 
 static int observe_stock_sm(int logfd,int null_mode,int ping_mode)
@@ -652,23 +661,27 @@ static int launch_sm_diagnostic(int kmsg_probe)
 {
     char actual[128];
     struct stat st;
-    const char expected[]="u:object_r:servicemanager_exec:s0";
-    ssize_t n=lgetxattr(SM_DIAGNOSTIC,"security.selinux",actual,sizeof(actual));
+    int shell=kmsg_probe==6;
+    const char *expected=shell?"u:object_r:shell_exec:s0":"u:object_r:servicemanager_exec:s0";
+    const char *path=shell?SHELL_DIAGNOSTIC:SM_DIAGNOSTIC;
+    ssize_t n=lgetxattr(path,"security.selinux",actual,sizeof(actual));
     if (n>0 && actual[n-1]=='\0') --n;
-    if (n!=(ssize_t)(sizeof(expected)-1) || memcmp(actual,expected,sizeof(expected)-1) ||
-        lstat(SM_DIAGNOSTIC,&st) || !S_ISREG(st.st_mode) ||
+    if (n!=(ssize_t)strlen(expected) || memcmp(actual,expected,strlen(expected)) ||
+        lstat(path,&st) || !S_ISREG(st.st_mode) ||
         st.st_uid!=0 || st.st_gid!=0 || (st.st_mode&07777)!=0555) return 60;
     pid_t pid=fork();
     if (pid<0) return 61;
     if (!pid) {
-        if (setgid(1000) || setuid(1000)) _exit(62);
-        char *const args[]={SM_DIAGNOSTIC,kmsg_probe==5?"--diagnostic-sm-ping":kmsg_probe==4?"--diagnostic-sm-timerfd":kmsg_probe==3?"--diagnostic-sm-urandom":kmsg_probe==2?"--diagnostic-sm-null":kmsg_probe==1?"--diagnostic-sm-kmsg":"--diagnostic-sm-domain",NULL};
+        if (shell && (setgroups(0,NULL) || write_context("/proc/self/attr/exec","u:r:shell:s0"))) _exit(62);
+        uid_t uid=shell?2000:1000;
+        if (setgid(uid) || setuid(uid)) _exit(62);
+        char *const args[]={(char *)path,shell?"--diagnostic-shell-ping":kmsg_probe==5?"--diagnostic-sm-ping":kmsg_probe==4?"--diagnostic-sm-timerfd":kmsg_probe==3?"--diagnostic-sm-urandom":kmsg_probe==2?"--diagnostic-sm-null":kmsg_probe==1?"--diagnostic-sm-kmsg":"--diagnostic-sm-domain",NULL};
         char *const env[]={NULL};
-        execve(SM_DIAGNOSTIC,args,env);
+        execve(path,args,env);
         _exit(63);
     }
     int status;
-    if (kmsg_probe==5) {
+    if (kmsg_probe==5 || shell) {
         const struct timespec pause={0,50000000};
         for (unsigned i=0;i<20;++i) {
             pid_t r=waitpid(pid,&status,WNOHANG);
@@ -810,7 +823,8 @@ int main(int argc, char **argv)
     if (argc==2 && !strcmp(argv[1],"--diagnostic-sm-null")) return sm_null_diagnostic();
     if (argc==2 && !strcmp(argv[1],"--diagnostic-sm-urandom")) return sm_urandom_diagnostic();
     if (argc==2 && !strcmp(argv[1],"--diagnostic-sm-timerfd")) return sm_timerfd_diagnostic();
-    if (argc==2 && !strcmp(argv[1],"--diagnostic-sm-ping")) return sm_ping_diagnostic();
+    if (argc==2 && !strcmp(argv[1],"--diagnostic-sm-ping")) return sm_ping_diagnostic(0);
+    if (argc==2 && !strcmp(argv[1],"--diagnostic-shell-ping")) return sm_ping_diagnostic(1);
 #endif
 #ifdef GALWEAR_WEAR51_UEVENTD_BINDER
     if (argc==3 && !strcmp(argv[1],"--diagnostic-ueventd")) return ueventd_create(argv[2]);

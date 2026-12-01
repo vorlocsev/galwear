@@ -440,6 +440,19 @@ def inspect_devtmpfs_console(log):
 
 # Necessary (not sufficient) permissions for the next Android init experiment.
 # sesearch expands matching type attributes; conditional rules never count.
+SHELL_BINDER_REQUIRED=(
+    ("init","init","process","setexec"),
+    ("init","shell","process","transition"),
+    ("init","shell_exec","file","execute"),
+    ("shell","shell_exec","file","entrypoint"),
+    ("shell","servicemanager","binder","call"),
+    ("shell","binder_device","chr_file","open"),
+    ("shell","binder_device","chr_file","read"),
+    ("shell","binder_device","chr_file","write"),
+    ("shell","binder_device","chr_file","ioctl"),
+    ("shell","binder_device","chr_file","map"),
+)
+
 TRANSITION_ALLOW_CHECKS=(
     ("kernel","rootfs","file","relabelfrom"),
     ("kernel","init_exec","file","relabelto"),
@@ -496,7 +509,7 @@ TRANSITION_ALLOW_CHECKS=(
     ("servicemanager","servicemanager","binder","call"),
     ("servicemanager","servicemanager","binder","transfer"),
     ("servicemanager","binder_device","chr_file","map"),
-)
+)+tuple(rule for rule in SHELL_BINDER_REQUIRED if rule!=("init","init","process","setexec"))
 
 def unconditional_allow(lines,klass,permission):
     pattern=re.compile(r"allow\s+\w+\s+\w+:"+re.escape(klass)+r"\s+(\{[^}]+\}|\w+)\s*;")

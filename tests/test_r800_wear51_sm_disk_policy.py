@@ -145,6 +145,26 @@ class DiskPolicyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             m.inspect_binder_ping(b"\n".join(lines[:-1]),trace,original)
 
+    def test_shell_ping_requires_same_domain_negative_control(self):
+        terminal=m.STOCK_PREFIX+b" child=alive exe-inode=0 domain=0"
+        shell=b"r800-sm-shell-ping:"
+        lines=[m.PING_PREFIX+b" before=1",shell+b" before=1",m.STOCK_FORK,m.PID_PREFIX+b" pid=37",
+               m.PING_PREFIX+b" during=4",shell+b" during=0",terminal,m.STOCK_PREFIX+b" cleanup=PASS",
+               m.PING_PREFIX+b" after=1",shell+b" after=1"]
+        original={"original_child_observation":terminal.decode(),"original_child_alive_observed":True}
+        trace={"trace_complete_window":True,"binder_context_manager_ioctls":[{"pid":37,"return":0,"seq":12}],
+               "event_loop_calls_tail":[{"pid":37,"seq":20}]}
+        report=m.inspect_binder_ping(b"\n".join(lines),trace,original,shell=True)
+        self.assertTrue(report["shell_binder_ping_verified"])
+        self.assertTrue(report["same_domain_negative_control_verified"])
+        self.assertFalse(report["property_service_ready_verified"])
+        for index,replacement in ((4,b" during=0"),(5,b" during=4"),(9,b" after=0")):
+            bad=list(lines)
+            bad[index]=bad[index].split(b":")[0]+b":"+replacement
+            self.assertFalse(m.inspect_binder_ping(b"\n".join(bad),trace,original,shell=True)["binder_ping_verified"])
+        with self.assertRaises(ValueError):
+            m.inspect_binder_ping(b"\n".join(lines[:-1]),trace,original,shell=True)
+
     def test_real_private_diagnostic_disk(self):
         import os
         import shutil
@@ -162,6 +182,9 @@ class DiskPolicyTests(unittest.TestCase):
             self.assertTrue(report["offline_label_readback_verified"])
             self.assertFalse(report["original_service_manager_included"])
             verify_disk(image,report["image_sha256"])
+            shell_image,shell_report=build(Path(tmp)/"diag-shell",raw,m.sha(raw),labels,shell_context="u:object_r:shell_exec:s0")
+            self.assertEqual(shell_report["shell_diagnostic_context"],"u:object_r:shell_exec:s0")
+            verify_disk(shell_image,shell_report["image_sha256"])
             with self.assertRaises(ValueError):
                 verify_disk(image,"0"*64)
 

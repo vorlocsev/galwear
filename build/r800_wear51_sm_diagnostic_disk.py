@@ -20,7 +20,7 @@ def verify_disk(path,pin):
         if stream_sha256(stream)!=pin:
             raise ValueError("Diagnostic disk identity mismatch")
 
-def build(root,binary,pin,labels):
+def build(root,binary,pin,labels,*,shell_context=None):
     if not 0<len(binary)<=2*1024**2 or sha(binary)!=pin:
         raise ValueError("Diagnostic executable identity mismatch")
     if labels.get("/system/bin")!=ROOT_CONTEXT or labels.get("/system/bin/servicemanager")!=EXEC_CONTEXT:
@@ -36,6 +36,14 @@ def build(root,binary,pin,labels):
     executable=tree/"servicemanager"
     executable.write_bytes(binary)
     executable.chmod(0o555)
+    entries=[("/",ROOT_CONTEXT,0o755),(EXEC,EXEC_CONTEXT,0o555)]
+    if shell_context is not None:
+        if shell_context!="u:object_r:shell_exec:s0":
+            raise ValueError("Unverified shell executable context")
+        client=tree/"shell"
+        client.write_bytes(binary)
+        client.chmod(0o555)
+        entries.append(("/shell",shell_context,0o555))
     image=root/"diagnostic.ext4"
     with image.open("xb") as out:
         out.truncate(SIZE)
@@ -46,7 +54,7 @@ def build(root,binary,pin,labels):
     call("mke2fs","-q","-F","-t","ext4","-b","4096","-I","256","-m","0",
          "-O","none,extent,filetype,dir_index,ext_attr,sparse_super,large_file","-d",tree,image)
     features=inspect_ext4_features(call("dumpe2fs","-h",image).stdout.decode("ascii"))
-    for index,(path,context,mode) in enumerate((("/",ROOT_CONTEXT,0o755),(EXEC,EXEC_CONTEXT,0o555))):
+    for index,(path,context,mode) in enumerate(entries):
         source=root/("context-"+str(index))
         raw=context.encode("ascii")+b"\0"
         source.write_bytes(raw)
@@ -60,10 +68,13 @@ def build(root,binary,pin,labels):
         if (out.read_bytes()!=raw or not re.search(r"User:\s+0\s+Group:\s+0(?:\s|$)",info)
                 or not re.search(r"Mode:\s+0*"+format(mode,"o")+r"(?:\s|$)",info)):
             raise ValueError("Diagnostic inode label/metadata mismatch: "+path)
-    dumped=root/"readback-binary"
-    call("debugfs","-R",f"dump {EXEC} {dumped}",image)
-    if dumped.stat().st_size!=len(binary) or sha(dumped.read_bytes())!=pin:
-        raise ValueError("Diagnostic executable readback mismatch")
+    for index,(path,_,mode) in enumerate(entries):
+        if mode!=0o555:
+            continue
+        dumped=root/("readback-binary-"+str(index))
+        call("debugfs","-R",f"dump {path} {dumped}",image)
+        if dumped.stat().st_size!=len(binary) or sha(dumped.read_bytes())!=pin:
+            raise ValueError("Diagnostic executable readback mismatch")
     call("e2fsck","-f","-n",image)
     image.chmod(0o400)
     with image.open("rb") as stream:
@@ -72,5 +83,6 @@ def build(root,binary,pin,labels):
     return image,{"status":"PRIVATE_SYNTHETIC_SM_DIAGNOSTIC_DISK_ONLY","image_sha256":digest,
         "image_bytes":SIZE,"diagnostic_sha256":pin,"ext4_features":features,
         "root_context":ROOT_CONTEXT,"executable_context":EXEC_CONTEXT,
+        "shell_diagnostic_context":shell_context,
         "original_service_manager_included":False,"offline_label_readback_verified":True,
         "safe_to_flash":False}

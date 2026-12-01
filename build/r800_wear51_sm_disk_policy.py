@@ -5,6 +5,7 @@ import tempfile
 import re
 import subprocess
 import shutil
+import stat
 from r800_wear51_policy_boot import (verified_blob, verified_transition_contexts,
     inspect_init_transition, inspect_sm_prerequisites, inspect_ueventd_creation, inspect_dev_root_label)
 from r800_wear51_sm_disk_transport import verify_config,verify_image,SIZE
@@ -163,7 +164,7 @@ def inspect_original(log):
 PING_PREFIX=b"r800-sm-binder-ping:"
 PID_PREFIX=b"r800-sm-binder-pid:"
 
-def inspect_binder_ping(log,trace,original):
+def inspect_binder_ping(log,trace,original,*,shell=False):
     lines=log.replace(b"\r\n",b"\n").splitlines()
     markers=[(i,re.fullmatch(rb"r800-sm-binder-ping: (before|during|after)=(0|1|2|3|4|6[0-4])",l))
              for i,l in enumerate(lines) if l.startswith(PING_PREFIX)]
@@ -190,13 +191,49 @@ def inspect_binder_ping(log,trace,original):
     proof=(alive and trace.get("trace_complete_window") is True and bool(registered) and
            any(r.get("seq",0)>registered[0]["seq"] for r in loops) and
            codes=={"before":1,"during":0,"after":1})
-    return {"original_stock_pid":pid,"binder_ping_results":codes,
+    result={"original_stock_pid":pid,"binder_ping_results":codes,
             "original_context_manager_ioctl_verified":bool(registered),
             "original_event_loop_after_registration_verified":bool(registered) and any(
                 r.get("seq",0)>registered[0]["seq"] for r in loops),
             "context_manager_registered":proof,"binder_ping_verified":proof,
             "service_manager_started":proof,
             "property_service_ready_verified":False}
+    if shell:
+        client=[(i,re.fullmatch(rb"r800-sm-shell-ping: (before|during|after)=(0|1|2|3|4|6[0-4])",l))
+                for i,l in enumerate(lines) if l.startswith(b"r800-sm-shell-ping:")]
+        if len(client)!=len(markers) or any(not m for _,m in client):
+            raise ValueError("Incomplete independent shell probe")
+        if [m[1] for _,m in client]!=[m[1] for _,m in markers]:
+            raise ValueError("Mismatched shell probe phases")
+        bounds=[fork,end,len(lines)] if alive else [fork]
+        if any(not a[0]<b[0]<bound for a,b,bound in zip(markers,client,bounds)):
+            raise ValueError("Invalid independent shell probe ordering")
+        shell_codes={m[1].decode("ascii"):int(m[2]) for _,m in client}
+        registered_loop=result["original_event_loop_after_registration_verified"]
+        success=(alive and trace.get("trace_complete_window") is True and registered_loop and
+                 codes=={"before":1,"during":4,"after":1} and
+                 shell_codes=={"before":1,"during":0,"after":1})
+        result.update(shell_binder_ping_results=shell_codes,
+                      same_domain_negative_control_verified=codes=={"before":1,"during":4,"after":1},
+                      shell_binder_ping_verified=success,context_manager_registered=success,
+                      binder_ping_verified=success,service_manager_started=success)
+    return result
+
+def shell_client_context(permissions,raw,context_file):
+    from r800_wear51_policy_boot import SHELL_BINDER_REQUIRED
+    from r800_wear51_sm_labeled_image import resolve_labels
+    if permissions.get("status")!="ORIGINAL_INIT_POLICY_RULES_OBSERVED_ONLY" or permissions.get("policy_sha256")!=sha(raw):
+        raise ValueError("Missing original shell policy evidence")
+    allowed={(r["source"],r["target"],r["class"],r["permission"]) for r in permissions["checks"]
+             if r.get("unconditional_rule_observed") is True}
+    missing=sorted(set(SHELL_BINDER_REQUIRED)-allowed)
+    if missing:
+        return None,missing
+    contexts=resolve_labels(context_file,{"/system/bin/sh":stat.S_IFREG|0o555,
+                                          "/system/bin/servicemanager":stat.S_IFREG|0o555})
+    if contexts["/system/bin/sh"]!="u:object_r:shell_exec:s0":
+        raise ValueError("Unexpected original shell executable label")
+    return contexts["/system/bin/sh"],[]
 
 def verify_stock_payload(image,original,work):
     # Re-read the exact original native binary and PT_INTERP from the
@@ -318,7 +355,7 @@ def entropy_failure(trace):
                     b.get("errno")=="ENOENT" and b.get("pid")==a.get("pid") and
                     b.get("seq")==a.get("seq",-2)+1 for b in failures) for a in failures))
 
-def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,original=None,transition_control=None,kmsg_control=None,null_control=None,trace_control=None,urandom_control=None):
+def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,original=None,transition_control=None,kmsg_control=None,null_control=None,trace_control=None,urandom_control=None,shell_permissions=None):
     result={"status":"REVIEW_REQUIRED","guest_selinux_labels_verified":False,
             "policy_loaded":False,"service_manager_started":False,"safe_to_flash":False}
     result["diagnostic_disk_nosuid_requested"]=nosuid
@@ -398,6 +435,16 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,ori
                 prior["factory_sha256"]!=inventory["factory_sha256"] or
                 report["guest_transport"]["image_sha256"]!=pin):
             raise ValueError("Original policy and transport identities differ")
+        shell_context=None
+        if shell_permissions is not None:
+            if urandom_control is None:
+                raise ValueError("Shell client requires traced original ServiceManager comparison")
+            context_file=root/"original-plat-file-contexts"
+            if sha(context_file.read_bytes())!=contexts["platform_file_contexts_sha256"]:
+                raise ValueError("Original context identity mismatch")
+            shell_context,missing=shell_client_context(shell_permissions,raw,context_file)
+            result["shell_client_missing_policy_rules"]=missing
+            result["shell_client_requested"]=shell_context is not None
         labels=label_plan(report)
         manifest="".join(p+" "+v+"\n" for p,v in labels.items()).encode("ascii")
         if len(manifest)>=16384:
@@ -420,6 +467,7 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,ori
         diagnostic=(pid1/"init").read_bytes()
         archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",raw,
             {"galwear-sm-labels.list":manifest,
+             "galwear-sm-shell-client":b"enabled" if shell_context else b"disabled",
              "galwear-sm-mount-mode":b"original-service-urandom" if urandom_control is not None else
                  b"original-service-null" if null_control is not None else
                  b"original-service-kmsg" if kmsg_control is not None else
@@ -451,7 +499,7 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,ori
                     ("kernel_sha256",run_pin),("policy_sha256",sha(raw)),("init_sha256",init_sha),
                     ("original_elf_readback_sha256",result["original_elf_readback_sha256"]))):
                     raise ValueError("Urandom comparison inputs differ")
-            diag,diag_report=build_diagnostic_disk(work/"diagnostic-disk",diagnostic,init_sha,labels)
+            diag,diag_report=build_diagnostic_disk(work/"diagnostic-disk",diagnostic,init_sha,labels,shell_context=shell_context)
             result["diagnostic_disk"]=diag_report
             diag_pin=diag_report["image_sha256"]
             cpio,log=work/"initramfs.cpio",work/"console.log"
@@ -518,7 +566,7 @@ def experiment(inventory,root,inputs,report,prior,*,nosuid=True,control=None,ori
                         result["original_entropy_failure_reobserved"]=entropy_failure(result["syscall_trace"]) if result["syscall_trace"]["trace_complete_window"] else None
                         result["original_timerfd_enosys_observed"]=b"servicemanager: Failed to timerfd_create: fd: -1 err: 38" in data
                         result["status"]="VIRT_WEAR51_ORIGINAL_SM_TIMERFD_COMPARISON_ONLY"
-                        result.update(inspect_binder_ping(data,result["syscall_trace"],result))
+                        result.update(inspect_binder_ping(data,result["syscall_trace"],result,shell=shell_context is not None))
                         if result["binder_ping_verified"]:
                             result["status"]="VIRT_WEAR51_ORIGINAL_SM_BINDER_PING_ONLY"
                 elif result["original_executable_launched"]:
