@@ -33,6 +33,63 @@ def checkout(root,url,commit):
     if run(["git","-C",root,"status","--porcelain"],15).strip():
         raise ValueError("AOSP source checkout not clean")
 
+def build_and_control(work,result):
+    """Compile exactly the same host tool for both fixture and donor runs."""
+    compiler=shutil.which("clang++") or shutil.which("g++")
+    if not compiler:
+        raise ValueError("Host C++ compiler unavailable")
+    for label,url,commit in SOURCES:
+        checkout(work/label,url,commit)
+    serializer=work/"core/property_service/libpropertyinfoserializer"
+    parser=work/"core/property_service/libpropertyinfoparser"
+    base=work/"base"
+    driver=Path(__file__).resolve().parents[1]/"src/android/wear51-property-info.cpp"
+    exe=work/"property-info"
+    # AOSP host builds use libc++; Ubuntu clang defaults to libstdc++.
+    # Supply missing transitive standard includes without changing AOSP sources.
+    compat_flags=["-include","algorithm","-include","cstring","-include","utility"]
+    run([compiler,"-std=c++20",*compat_flags,"-O2","-ffunction-sections","-fdata-sections",
+         "-Wl,--gc-sections","-I"+str(serializer/"include"),"-I"+str(parser/"include"),
+         "-I"+str(base/"include"),driver,serializer/"property_info_file.cpp",
+         serializer/"property_info_serializer.cpp",serializer/"trie_builder.cpp",
+         serializer/"trie_serializer.cpp",parser/"property_info_parser.cpp",
+         base/"strings.cpp","-o",exe],120)
+    result.update(host_serializer_compiled=True,host_compatibility_flags=compat_flags,
+                  compiler_version=run([compiler,"--version"],15).splitlines()[0],
+                  serializer_sha256=sha(exe.read_bytes()))
+    for label,url,commit in SOURCES:
+        if run(["git","-C",work/label,"rev-parse","HEAD"],15).strip()!=commit or run(["git","-C",work/label,"status","--porcelain"],15).strip():
+            raise ValueError("AOSP source checkout changed during host build")
+    # Exercise the actual compiled serializer on known public test data
+    # before reading original donor contexts. Keep the two gates separate.
+    fixture=work/"fixture.contexts"
+    fixture.write_text("ro.galwear.fixture u:object_r:default_prop:s0 exact string\n")
+    fixture_out=work/"fixture.info"
+    fixture_marker=run([exe,fixture_out,"--strict",fixture],30).strip()
+    if not re.fullmatch(r"1 1 [0-9]+ [0-9]+ [0-9]+",fixture_marker) or not fixture_out.is_file() or not 0<fixture_out.stat().st_size<=MAX_BYTES:
+        raise ValueError("AOSP serializer positive control failed")
+    invalid=work/"invalid.contexts"
+    invalid.write_text("ro.galwear.fixture u:object_r:default_prop:s0 invalid string\n")
+    invalid_out=work/"invalid.info"
+    rejected=subprocess.run([str(exe),str(invalid_out),"--strict",str(invalid)],capture_output=True,text=True,timeout=30,check=False)
+    if rejected.returncode!=4 or invalid_out.exists():
+        raise ValueError("AOSP serializer invalid grammar control failed")
+    result.update(serializer_positive_control_verified=True,serializer_invalid_grammar_control_verified=True)
+    return exe,driver
+
+def self_test():
+    import json
+    if os.geteuid()==0:
+        raise ValueError("Non-root runner required")
+    result={"status":"REVIEW_REQUIRED","aosp_core_commit":CORE,
+            "aosp_libbase_commit":BASE,"donor_contexts_tested":False,
+            "property_area_initialized":False,"property_service_ready_verified":False,
+            "safe_to_flash":False}
+    with tempfile.TemporaryDirectory(prefix="wear51-property-host-test-") as tmp:
+        build_and_control(Path(tmp),result)
+    result["status"]="AOSP15_HOST_SERIALIZER_CONTROLS_PASS"
+    print("WEAR51_PROPERTY_HOST_SELFTEST",json.dumps(result,sort_keys=True))
+
 def serialize(report,root):
     result={"status":"REVIEW_REQUIRED","aosp_core_commit":CORE,"aosp_libbase_commit":BASE,
             "android_property_parser_verified":False,"property_area_initialized":False,
@@ -59,48 +116,9 @@ def serialize(report,root):
                 raise ValueError("Original context identity mismatch")
             hashes[part]=sha(raw)
             paths.append(path)
-        compiler=shutil.which("clang++") or shutil.which("g++")
-        if not compiler:
-            raise ValueError("Host C++ compiler unavailable")
         with tempfile.TemporaryDirectory(prefix="wear51-property-info-",dir=root) as tmp:
             work=Path(tmp)
-            for label,url,commit in SOURCES:
-                checkout(work/label,url,commit)
-            serializer=work/"core/property_service/libpropertyinfoserializer"
-            parser=work/"core/property_service/libpropertyinfoparser"
-            base=work/"base"
-            driver=Path(__file__).resolve().parents[1]/"src/android/wear51-property-info.cpp"
-            exe=work/"property-info"
-            # AOSP host builds use libc++; Ubuntu clang defaults to libstdc++.
-            # Supply missing transitive standard includes without changing AOSP sources.
-            compat_flags=["-include","algorithm","-include","cstring","-include","utility"]
-            run([compiler,"-std=c++20",*compat_flags,"-O2","-ffunction-sections","-fdata-sections",
-                 "-Wl,--gc-sections","-I"+str(serializer/"include"),"-I"+str(parser/"include"),
-                 "-I"+str(base/"include"),driver,serializer/"property_info_file.cpp",
-                 serializer/"property_info_serializer.cpp",serializer/"trie_builder.cpp",
-                 serializer/"trie_serializer.cpp",parser/"property_info_parser.cpp",
-                 base/"strings.cpp","-o",exe],120)
-            result.update(host_serializer_compiled=True,host_compatibility_flags=compat_flags,
-                          compiler_version=run([compiler,"--version"],15).splitlines()[0],
-                          serializer_sha256=sha(exe.read_bytes()))
-            for label,url,commit in SOURCES:
-                if run(["git","-C",work/label,"rev-parse","HEAD"],15).strip()!=commit or run(["git","-C",work/label,"status","--porcelain"],15).strip():
-                    raise ValueError("AOSP source checkout changed during host build")
-            # Exercise the actual compiled serializer on known public test data
-            # before reading original donor contexts. Keep the two gates separate.
-            fixture=work/"fixture.contexts"
-            fixture.write_text("ro.galwear.fixture u:object_r:default_prop:s0 exact string\n")
-            fixture_out=work/"fixture.info"
-            fixture_marker=run([exe,fixture_out,"--strict",fixture],30).strip()
-            if not re.fullmatch(r"1 1 [0-9]+ [0-9]+ [0-9]+",fixture_marker) or not fixture_out.is_file() or not 0<fixture_out.stat().st_size<=MAX_BYTES:
-                raise ValueError("AOSP serializer positive control failed")
-            invalid=work/"invalid.contexts"
-            invalid.write_text("ro.galwear.fixture u:object_r:default_prop:s0 invalid string\n")
-            invalid_out=work/"invalid.info"
-            rejected=subprocess.run([str(exe),str(invalid_out),"--strict",str(invalid)],capture_output=True,text=True,timeout=30,check=False)
-            if rejected.returncode!=4 or invalid_out.exists():
-                raise ValueError("AOSP serializer invalid grammar control failed")
-            result.update(serializer_positive_control_verified=True,serializer_invalid_grammar_control_verified=True)
+            exe,driver=build_and_control(work,result)
             output=work/"property_info"
             # One unused reserved argument keeps the input list unambiguous.
             stdout=run([exe,output,"--strict",*paths],30).strip()
@@ -132,3 +150,9 @@ def serialize(report,root):
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
     return result
+
+if __name__=="__main__":
+    import sys
+    if sys.argv[1:]!=["--self-test"]:
+        raise SystemExit("usage: r800_wear51_property_info.py --self-test")
+    self_test()

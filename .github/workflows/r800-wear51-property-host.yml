@@ -1,0 +1,29 @@
+name: SM-R800 Android 15 host property serializer controls (NON-RELEASE)
+on:
+  push:
+    branches:
+      - development/r800-integration-20261127
+    paths:
+      - .github/workflows/r800-wear51-property-host.yml
+      - build/r800_wear51_property_info.py
+      - build/r800_wear51_property_intake.py
+      - src/android/wear51-property-info.cpp
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host-property-serializer:
+    if: github.repository == 'vorlocsev/galwear' && github.ref_name == 'development/r800-integration-20261127'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Confirm exact source and compile host serializer
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -m py_compile build/r800_wear51_property_info.py
+          PYTHONPATH=build python3 build/r800_wear51_property_info.py --self-test
