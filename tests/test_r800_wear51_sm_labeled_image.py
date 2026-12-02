@@ -66,6 +66,28 @@ class LabeledImageTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 m.resolve_labels(path,{m.SERVICE:stat.S_IFREG,"/apex":stat.S_IFDIR})
 
+    def test_property_storage_original_type_contract(self):
+        paths={"/dev/__properties__":stat.S_IFDIR,
+               "/dev/__properties__/property_info":stat.S_IFREG}
+        raw=(b"/dev/__properties__ u:object_r:properties_device:s0\n"
+             b"/dev/__properties__/property_info u:object_r:property_info:s0\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"file_contexts"
+            path.write_bytes(raw)
+            self.assertEqual(m.resolve_labels(path,paths,property_storage=True),
+                             {"/dev/__properties__":"u:object_r:properties_device:s0",
+                              "/dev/__properties__/property_info":"u:object_r:property_info:s0"})
+            with self.assertRaises(ValueError):
+                m.resolve_labels(path,paths)
+            with self.assertRaises(ValueError):
+                m.resolve_labels(path,{"/dev/__properties__":stat.S_IFDIR},property_storage=True)
+            path.write_bytes(raw.replace(b"properties_device",b"property_data_file"))
+            with self.assertRaisesRegex(ValueError,"property_data_file"):
+                m.resolve_labels(path,paths,property_storage=True)
+            path.write_bytes(raw.replace(b"u:object_r:property_info:s0",b"u:object_r:property_data_file:s0"))
+            with self.assertRaises(ValueError):
+                m.resolve_labels(path,paths,property_storage=True)
+
     def test_payload_identity(self):
         raw=b"original"
         row={"bytes":len(raw),"sha256":m.sha(raw),"mode":0o555}

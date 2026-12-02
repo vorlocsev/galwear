@@ -74,10 +74,9 @@ def resolve_labels(context_file,paths,*,property_storage=False):
     finally:
         lib.selabel_close(handle)
     if property_storage:
-        if (labels["/dev/__properties__"]!="u:object_r:property_data_file:s0" or
-                labels["/dev/__properties__/property_info"] not in
-                ("u:object_r:property_info:s0","u:object_r:property_data_file:s0")):
-            raise ValueError("Unexpected original property storage labels")
+        if (labels["/dev/__properties__"]!="u:object_r:properties_device:s0" or
+                labels["/dev/__properties__/property_info"]!="u:object_r:property_info:s0"):
+            raise ValueError("Unexpected original property storage labels: "+str(labels))
     elif labels.get(SERVICE)!="u:object_r:servicemanager_exec:s0":
         raise ValueError("Original ServiceManager executable context not resolved")
     return labels

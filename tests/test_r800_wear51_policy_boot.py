@@ -8,6 +8,22 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"build"))
 import r800_wear51_policy_boot as p
 
 class PolicyBoot(unittest.TestCase):
+    def test_property_storage_requires_ordered_single_observation(self):
+        start=b"r800-sm-prereq: observation-complete\n"
+        marker=b"r800-property-storage: exit=0\n"
+        good=p.inspect_property_storage(start+marker)
+        self.assertTrue(good["property_storage_verified"])
+        self.assertFalse(good["property_area_initialized"])
+        self.assertFalse(good["property_service_ready_verified"])
+        failed=p.inspect_property_storage(start+marker.replace(b"=0",b"=3"))
+        self.assertFalse(failed["property_storage_verified"])
+        self.assertEqual(failed["property_storage_exit"],3)
+        for bad in (start,marker+start,start+marker+marker,
+                    start+marker.replace(b"=0",b"=99"),
+                    start+p.HEARTBEAT_PREFIX+b"00000001\n"+marker):
+            with self.assertRaises(ValueError):
+                p.inspect_property_storage(bad)
+
     def test_hash_and_binding_required_before_launch(self):
         raw=struct.pack("<II",0xf97cff8c,8)+b"SE Linux"+struct.pack("<IIII",30,1,8,7)
         inv={"source_sha":"s","factory_sha256":"f","safe_to_flash":False,

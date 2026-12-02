@@ -899,20 +899,27 @@ static int launch_sm_diagnostic(int kmsg_probe)
 #endif
 
 #if defined(GALWEAR_WEAR51_DEV_ROOT_LABEL) && !defined(GALWEAR_WEAR51_DISK_POLICY)
+static int property_label_matches(const char *path, const char *context)
+{
+    char buf[256];
+    ssize_t n=lgetxattr(path,"security.selinux",buf,sizeof(buf));
+    size_t size=strlen(context)+1;
+    return n==(ssize_t)size && !memcmp(buf,context,size);
+}
+
 static int property_storage(void)
 {
     const char *dir="/dev/__properties__";
     const char *dest="/dev/__properties__/property_info";
     struct stat st;
     struct statfs fs;
-    const char *context=NULL;
-    if (read_equals("/galwear-property-mode","u:object_r:property_info:s0"))
-        context="u:object_r:property_info:s0";
-    else if (read_equals("/galwear-property-mode","u:object_r:property_data_file:s0"))
-        context="u:object_r:property_data_file:s0";
-    if (!context) return 1;
+    const char *context="u:object_r:property_info:s0";
+    if (!read_equals("/galwear-property-mode",context)) return 1;
     if (mkdir(dir,0711)) return 2;
-    if (label(dir,"u:object_r:property_data_file:s0") ||
+    /* Require the stock named directory transition, not an arbitrary label. */
+    if (!property_label_matches(dir,"u:object_r:properties_device:s0") ||
+        lstat(dir,&st) || !S_ISDIR(st.st_mode) || st.st_uid!=0 || st.st_gid!=0 ||
+        (st.st_mode&0777)!=0711 ||
         statfs(dir,&fs) || (unsigned long)fs.f_type!=0x01021994UL) return 3;
     int src=open("/galwear-property-info",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
     if (src<0 || fstat(src,&st) || !S_ISREG(st.st_mode) ||
@@ -934,7 +941,8 @@ static int property_storage(void)
         if (n<=0) return 8;
         off+=(size_t)n;
     }
-    if (fchmod(fd,0444) || close(fd) || label(dest,context)) return 9;
+    if (fchmod(fd,0444) || close(fd) ||
+        (!property_label_matches(dest,context) && label(dest,context))) return 9;
     fd=open(dest,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
     if (fd<0 || fstat(fd,&st) || !S_ISREG(st.st_mode) ||
         st.st_uid!=0 || st.st_gid!=0 || (st.st_mode&0777)!=0444 ||
@@ -1007,8 +1015,7 @@ static int second_stage(const char *minor_arg,char *labels)
     if (emit(fd,binder_result) || emit(fd,"r800-sm-prereq: observation-complete")) return 28;
 #endif
 #if defined(GALWEAR_WEAR51_DEV_ROOT_LABEL) && !defined(GALWEAR_WEAR51_DISK_POLICY)
-    if (read_equals("/galwear-property-mode","u:object_r:property_info:s0") ||
-        read_equals("/galwear-property-mode","u:object_r:property_data_file:s0")) {
+    if (read_equals("/galwear-property-mode","u:object_r:property_info:s0")) {
         int result=dev_ready ? property_storage() : 14;
         char msg[100];
         snprintf(msg,sizeof(msg),"r800-property-storage: exit=%d",result);
