@@ -11,7 +11,7 @@
 
 int main(int argc, char** argv) {
     using namespace android::properties;
-    if (argc < 4 || argc > 8) return 2;
+    if (argc < 4 || argc > 8 || std::string(argv[2]) != "--strict") return 2;
     std::vector<PropertyInfoEntry> entries;
     std::vector<std::string> errors;
     for (int i = 3; i < argc; ++i) {
@@ -30,8 +30,14 @@ int main(int argc, char** argv) {
     std::string data, again, error;
     const std::string context = "u:object_r:default_prop:s0";
     if (!BuildTrie(entries, context, "string", &data, &error) ||
-        !BuildTrie(entries, context, "string", &again, &error) ||
-        data != again || data.size() < 24 || data.size() > 4 * 1024 * 1024) return 6;
+        !BuildTrie(entries, context, "string", &again, &error)) {
+        std::cerr << "AOSP BuildTrie rejected parsed entries\n";
+        return 6;
+    }
+    if (data != again || data.size() < 24 || data.size() > 4 * 1024 * 1024) {
+        std::cerr << "AOSP serialized output differs or exceeds bounds\n";
+        return 6;
+    }
     auto* area = reinterpret_cast<const PropertyInfoArea*>(data.data());
     if (area->size() != data.size() || area->current_version() != 1 ||
         area->minimum_supported_version() != 1) return 7;

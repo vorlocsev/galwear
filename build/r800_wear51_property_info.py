@@ -21,7 +21,7 @@ def run(args,timeout):
     if proc.returncode:
         # Keep compiler/network diagnostics bounded; do not dump original contexts.
         raise ValueError("Command failed: "+str(args[0])+" exit="+str(proc.returncode)
-                         +" stderr="+proc.stderr[-2048:])
+                         +" stderr="+proc.stderr[-8192:])
     return proc.stdout
 
 def checkout(root,url,commit):
@@ -71,12 +71,36 @@ def serialize(report,root):
             base=work/"base"
             driver=Path(__file__).resolve().parents[1]/"src/android/wear51-property-info.cpp"
             exe=work/"property-info"
-            run([compiler,"-std=c++20","-O2","-ffunction-sections","-fdata-sections",
+            # AOSP host builds use libc++; Ubuntu clang defaults to libstdc++.
+            # Supply missing transitive standard includes without changing AOSP sources.
+            compat_flags=["-include","algorithm","-include","cstring","-include","utility"]
+            run([compiler,"-std=c++20",*compat_flags,"-O2","-ffunction-sections","-fdata-sections",
                  "-Wl,--gc-sections","-I"+str(serializer/"include"),"-I"+str(parser/"include"),
                  "-I"+str(base/"include"),driver,serializer/"property_info_file.cpp",
                  serializer/"property_info_serializer.cpp",serializer/"trie_builder.cpp",
                  serializer/"trie_serializer.cpp",parser/"property_info_parser.cpp",
                  base/"strings.cpp","-o",exe],120)
+            result.update(host_serializer_compiled=True,host_compatibility_flags=compat_flags,
+                          compiler_version=run([compiler,"--version"],15).splitlines()[0],
+                          serializer_sha256=sha(exe.read_bytes()))
+            for label,url,commit in SOURCES:
+                if run(["git","-C",work/label,"rev-parse","HEAD"],15).strip()!=commit or run(["git","-C",work/label,"status","--porcelain"],15).strip():
+                    raise ValueError("AOSP source checkout changed during host build")
+            # Exercise the actual compiled serializer on known public test data
+            # before reading original donor contexts. Keep the two gates separate.
+            fixture=work/"fixture.contexts"
+            fixture.write_text("ro.galwear.fixture u:object_r:default_prop:s0 exact string\n")
+            fixture_out=work/"fixture.info"
+            fixture_marker=run([exe,fixture_out,"--strict",fixture],30).strip()
+            if not re.fullmatch(r"1 1 [0-9]+ [0-9]+ [0-9]+",fixture_marker) or not fixture_out.is_file() or not 0<fixture_out.stat().st_size<=MAX_BYTES:
+                raise ValueError("AOSP serializer positive control failed")
+            invalid=work/"invalid.contexts"
+            invalid.write_text("ro.galwear.fixture u:object_r:default_prop:s0 invalid string\n")
+            invalid_out=work/"invalid.info"
+            rejected=subprocess.run([str(exe),str(invalid_out),"--strict",str(invalid)],capture_output=True,text=True,timeout=30,check=False)
+            if rejected.returncode!=4 or invalid_out.exists():
+                raise ValueError("AOSP serializer invalid grammar control failed")
+            result.update(serializer_positive_control_verified=True,serializer_invalid_grammar_control_verified=True)
             output=work/"property_info"
             # One unused reserved argument keeps the input list unambiguous.
             stdout=run([exe,output,"--strict",*paths],30).strip()
