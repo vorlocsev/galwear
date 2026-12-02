@@ -229,6 +229,140 @@ def init_linker_probe(tool,image,scratch,observation,qemu_compare):
         result.update(status="REVIEW_REQUIRED",reason=str(exc))
     return result
 
+PROPERTY_AREA_APIS=("__system_property_area_init","__system_property_add",
+                    "__system_property_update","__system_property_find",
+                    "__system_property_read_callback","__system_property_wait")
+
+def property_symbol_contract(init,libc):
+    """Report actual dynamic imports/exports, not runtime symbol binding."""
+    if init.get("abi")!="arm" or libc.get("abi")!="arm" or libc.get("soname")!="libc.so":
+        raise ValueError("Expected original ARM32 init and bootstrap libc")
+    exports={r["name"] for r in libc["symbol_exports"]}
+    imports={r["name"] for r in init["symbol_imports"]}
+    found=sorted(set(PROPERTY_AREA_APIS)&exports)
+    return {"status":"ORIGINAL_PROPERTY_API_SYMBOLS_STATIC_ONLY",
+            "required_exports":list(PROPERTY_AREA_APIS),"observed_exports":found,
+            "missing_exports":sorted(set(PROPERTY_AREA_APIS)-exports),
+            "init_property_imports":sorted(n for n in imports if n.startswith("__system_property_")),
+            "all_required_exports_observed":set(PROPERTY_AREA_APIS)<=exports,
+            "symbol_binding_verified":False,"property_area_initialized":False,
+            "property_service_ready_verified":False,"safe_to_flash":False}
+
+def inspect_property_symbols(tool,image,scratch,observation):
+    from r800_android_linker_audit import inspect
+    objects=observation["recursive_dependencies"]["graph"]["objects"]
+    paths=(INIT_PATH,"/system/lib/bootstrap/libc.so")
+    infos=[]
+    hashes={}
+    for path in paths:
+        row=objects[path]
+        raw=ext4_member(tool,image,path,MAX_INIT,scratch)
+        if raw is None or len(raw)!=row["bytes"] or sha(raw)!=row["sha256"]:
+            raise ValueError("Property API input identity mismatch: "+path)
+        infos.append(inspect(raw))
+        hashes[path]=sha(raw)
+    report=property_symbol_contract(*infos)
+    report["input_sha256"]=hashes
+    return report
+
+def stage_property_context(image,pin,record,root):
+    """Read only one exact original context file and stage it privately."""
+    from pathlib import Path
+    import shutil
+    import tempfile
+    from r800_extract_ext4 import snapshot_image
+    from r800_donor_preflight import digest
+    part=re.sub(r"_[ab]$","",record["partition"])
+    if part not in CONTEXT_NAMES:
+        raise ValueError("Unexpected property partition")
+    if record["image_sha256"]!=pin:
+        raise ValueError("Property partition identity mismatch")
+    name=CONTEXT_NAMES[part]
+    path,row=original_member({record["partition"]:record},part,name)
+    tool=shutil.which("debugfs")
+    if not tool:
+        raise ValueError("debugfs unavailable")
+    root=Path(root)
+    with tempfile.TemporaryDirectory(prefix="wear51-property-read-",dir=root) as tmp:
+        work=Path(tmp)
+        private=work/"partition.img"
+        snapshot_image(image,private,pin)
+        raw=ext4_member(tool,private,path,4*1024**2,work)
+        if raw is None or len(raw)!=row["bytes"] or sha(raw)!=row["sha256"] or property_text(raw)!=row["property_text"]:
+            raise ValueError("Original property context readback mismatch")
+        if digest(private,4*1024**3)["sha256"]!=pin or digest(image,4*1024**3)["sha256"]!=pin:
+            raise ValueError("Property partition changed")
+        target=root/name
+        with target.open("xb") as out:
+            out.write(raw)
+        target.chmod(0o400)
+
+PROPERTY_RULES=(
+    ("init","property_data_file","dir","search"),
+    ("init","property_data_file","dir","write"),
+    ("init","property_data_file","dir","add_name"),
+    ("init","property_data_file","file","create"),
+    ("init","property_data_file","file","write"),
+    ("init","property_type","file","create"),
+    ("init","property_type","file","write"),
+    ("init","property_type","file","map"),
+    ("init","property_socket","sock_file","create"),
+    ("shell","property_socket","sock_file","write"),
+    ("shell","init","unix_stream_socket","connectto"),
+    ("shell","shell_prop","property_service","set"),
+)
+
+def property_policy_preflight(inventory,report,root,policy_root,tool=None):
+    """Bind staged context bytes to the donor and observe original policy rules."""
+    from pathlib import Path
+    import shutil
+    import subprocess
+    import tempfile
+    from r800_wear51_policy_boot import verified_blob, unconditional_allow
+    from r800_donor_preflight import digest
+    result={"status":"REVIEW_REQUIRED","context_sha256":{},"rules":[],
+            "property_area_initialized":False,"property_service_ready_verified":False,
+            "runtime_permissions_verified":False,"safe_to_flash":False}
+    try:
+        if report["status"]!="ORIGINAL_INIT_PROPERTY_INPUTS_STATIC_ONLY":
+            raise ValueError("Complete original split context inventory required")
+        if any(report[k]!=inventory[k] for k in ("source_sha","factory_sha256")):
+            raise ValueError("Property inventory source mismatch")
+        root=Path(root)
+        for part,row in sorted(report["property_contexts"].items()):
+            path=root/CONTEXT_NAMES[part]
+            if path.is_symlink() or not path.is_file() or path.stat().st_size!=row["bytes"]:
+                raise ValueError("Staged property context unavailable: "+part)
+            raw=path.read_bytes()
+            if sha(raw)!=row["sha256"] or property_text(raw)!=row["text"]:
+                raise ValueError("Staged property context changed: "+part)
+            result["context_sha256"][part]=sha(raw)
+        policy=verified_blob(inventory,policy_root)
+        result["policy_sha256"]=sha(policy)
+        tool=Path(tool or shutil.which("sesearch") or "").resolve(strict=True)
+        if not tool.is_file():
+            raise ValueError("sesearch unavailable")
+        tool_sha=digest(tool,64*1024**2)["sha256"]
+        result["sesearch_sha256"]=tool_sha
+        with tempfile.TemporaryDirectory(prefix="wear51-property-policy-",dir=root) as tmp:
+            binary=Path(tmp)/"policy"
+            binary.write_bytes(policy)
+            for source,target,klass,perm in PROPERTY_RULES:
+                proc=subprocess.run([str(tool),"--allow","-s",source,"-t",target,
+                    "-c",klass,"-p",perm,str(binary)],capture_output=True,text=True,timeout=30,check=True)
+                if len(proc.stdout)>1024*1024:
+                    raise ValueError("Property rule query exceeds budget")
+                matches=unconditional_allow(proc.stdout.splitlines(),klass,perm)
+                result["rules"].append({"source":source,"target":target,"class":klass,
+                    "permission":perm,"unconditional_rule_observed":bool(matches),
+                    "matching_rules":matches[:20]})
+            if binary.read_bytes()!=policy or verified_blob(inventory,policy_root)!=policy or digest(tool,64*1024**2)["sha256"]!=tool_sha:
+                raise ValueError("Property policy query inputs changed")
+        result["status"]="ORIGINAL_PROPERTY_POLICY_RULES_OBSERVED_ONLY"
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
+        result["reason"]=str(exc)
+    return result
+
 def inspect_init(tool,image,scratch):
     result={"status":"REVIEW_REQUIRED","candidates":[],"android_init_started":False,
             "property_service_ready_verified":False,"safe_to_flash":False}
@@ -267,6 +401,10 @@ def inspect_init(tool,image,scratch):
         except (OSError,ValueError,RuntimeError,KeyError,OverflowError) as exc:
             result["recursive_dependencies"]={"status":"REVIEW_REQUIRED","reason":str(exc),
                                                "namespace_resolution_verified":False}
+        try:
+            result["property_api_symbols"]=inspect_property_symbols(tool,image,scratch,result)
+        except (OSError,ValueError,RuntimeError,KeyError) as exc:
+            result["property_api_symbols"]={"status":"REVIEW_REQUIRED","reason":str(exc)}
     except (OSError,ValueError,RuntimeError,KeyError) as exc:
         result["reason"]=str(exc)
     return result

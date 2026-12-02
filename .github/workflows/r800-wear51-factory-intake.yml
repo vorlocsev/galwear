@@ -307,8 +307,12 @@ jobs:
           import shutil
           cil_root=root/"private-cil"
           cil_root.mkdir(mode=0o700)
-          from r800_wear51_property_intake import inspect_init, init_linker_probe, summarize as summarize_property
+          from r800_wear51_property_intake import (inspect_init, init_linker_probe, stage_property_context,
+              property_policy_preflight, summarize as summarize_property)
           init_observation={}
+          property_root=root/"private-property-contexts"
+          property_root.mkdir(mode=0o700)
+          property_stage_errors=[]
           policy_parts={}
           cil_rows=[]
           cil_errors=[]
@@ -317,6 +321,10 @@ jobs:
               identity=inspect_partition(path,pin,name,source)
               report["partitions"][name]=identity
               policy_parts[name]=inspect_policy(path,pin,name,root,identity["filesystem"]["kind"])
+              try:
+                  stage_property_context(path,pin,policy_parts[name],property_root)
+              except (OSError,ValueError,RuntimeError,KeyError) as exc:
+                  property_stage_errors.append({"partition":name,"reason":str(exc)})
               try:
                   cil_rows.extend(stage_cil(path,pin,policy_parts[name],cil_root))
               except (OSError,ValueError,RuntimeError,KeyError) as exc:
@@ -527,6 +535,10 @@ jobs:
           (evidence/"selinux-intake.json").write_text(json.dumps(policy,indent=2,sort_keys=True)+"\n")
           print("WEAR51_SELINUX_INTAKE",json.dumps(policy,sort_keys=True))
           property_inputs=summarize_property(policy,init_observation,source,FACTORY_SHA256)
+          property_inputs["property_policy_preflight"]=property_policy_preflight(
+              policy,property_inputs,property_root,cil_root)
+          property_inputs["property_context_stage_errors"]=property_stage_errors
+          shutil.rmtree(property_root)
           (evidence/"wear51-property-intake.json").write_text(json.dumps(property_inputs,indent=2,sort_keys=True)+"\n")
           print("WEAR51_PROPERTY_INTAKE",json.dumps(property_inputs,sort_keys=True))
           try:

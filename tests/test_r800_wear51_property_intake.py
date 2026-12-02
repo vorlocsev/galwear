@@ -81,6 +81,19 @@ class TestPropertyIntake(unittest.TestCase):
             self.assertEqual(m.evaluate_init_linker(0,bad,"",[],False,False,staged)[0],"REVIEW_REQUIRED")
         self.assertEqual(m.evaluate_init_linker(0,out,"",[],True,False,staged)[0],"REVIEW_REQUIRED")
 
+    def test_property_symbol_contract_does_not_claim_runtime(self):
+        init={"abi":"arm","symbol_imports":[{"name":"__system_property_area_init"},{"name":"unrelated"}]}
+        libc={"abi":"arm","soname":"libc.so","symbol_exports":[{"name":n} for n in m.PROPERTY_AREA_APIS]}
+        report=m.property_symbol_contract(init,libc)
+        self.assertTrue(report["all_required_exports_observed"])
+        self.assertEqual(report["init_property_imports"],["__system_property_area_init"])
+        self.assertFalse(report["property_area_initialized"])
+        self.assertFalse(report["symbol_binding_verified"])
+        libc["symbol_exports"].pop()
+        self.assertEqual(m.property_symbol_contract(init,libc)["missing_exports"],["__system_property_wait"])
+        with self.assertRaises(ValueError):
+            m.property_symbol_contract(init,{**libc,"abi":"aarch64"})
+
     def test_split_inventory_and_provenance(self):
         parts={}
         for part,name in m.CONTEXT_NAMES.items():
