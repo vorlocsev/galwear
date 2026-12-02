@@ -915,7 +915,20 @@ static int property_storage(int logfd)
     struct statfs fs;
     const char *context="u:object_r:property_info:s0";
     if (!read_equals("/galwear-property-mode",context)) return 1;
-    if (mkdir(dir,0711)) return 2;
+    /* A fresh child confines the requested creation context to one mkdir.
+     * The kernel still checks the original policy, including create and
+     * filesystem associate permissions. No relabel or policy modification. */
+    pid_t child=fork();
+    if (child<0) return 24;
+    if (!child) {
+        if (write_context("/proc/self/attr/fscreate","u:object_r:properties_device:s0")) _exit(25);
+        umask(0);
+        _exit(mkdir(dir,0711) ? 2 : 0);
+    }
+    int status;
+    if (waitpid(child,&status,0)!=child || !WIFEXITED(status)) return 26;
+    if (WEXITSTATUS(status)) return WEXITSTATUS(status);
+    if (emit(logfd,"r800-property-create: directory-fscreate=PASS child-exit=0")) return 27;
     if (lstat(dir,&st) || !S_ISDIR(st.st_mode)) return 15;
     char msg[256], actual[128]={0};
     ssize_t nlabel=lgetxattr(dir,"security.selinux",actual,sizeof(actual)-1);
@@ -932,15 +945,13 @@ static int property_storage(int logfd)
     if (st.st_uid!=0 || st.st_gid!=0) return 18;
     if (statfs(dir,&fs) || (unsigned long)fs.f_type!=0x01021994UL) return 19;
     if ((st.st_mode&0777)!=0711 && chmod(dir,0711)) return 20;
-    /* Restore only the exact validated stock pathname label, under the
-     * unchanged enforcing policy. Record whether a restore was necessary. */
-    int restore=!property_label_matches(dir,"u:object_r:properties_device:s0");
-    if (restore && label(dir,"u:object_r:properties_device:s0")) return 21;
+    /* Creation itself must provide the expected label. Do not repair it. */
+    if (!property_label_matches(dir,"u:object_r:properties_device:s0")) return 21;
     if (!property_label_matches(dir,"u:object_r:properties_device:s0") ||
         lstat(dir,&st) || !S_ISDIR(st.st_mode) || st.st_uid!=0 ||
         st.st_gid!=0 || (st.st_mode&0777)!=0711 ||
         !read_equals("/sys/fs/selinux/enforce","1")) return 22;
-    snprintf(msg,sizeof(msg),"r800-property-dir: final=properties_device restore=%d mode=0711",restore);
+    snprintf(msg,sizeof(msg),"r800-property-dir: final=properties_device restore=0 mode=0711");
     if (emit(logfd,msg)) return 23;
     int src=open("/galwear-property-info",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
     if (src<0 || fstat(src,&st) || !S_ISREG(st.st_mode) ||
@@ -954,17 +965,27 @@ static int property_storage(int logfd)
         off+=(size_t)n;
     }
     if (close(src)) return 6;
-    int fd=open(dest,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0444);
-    if (fd<0) return 7;
-    off=0;
-    while (off<size) {
-        ssize_t n=write(fd,data+off,size-off);
-        if (n<=0) return 8;
-        off+=(size_t)n;
+    child=fork();
+    if (child<0) return 24;
+    if (!child) {
+        if (write_context("/proc/self/attr/fscreate",context)) _exit(28);
+        umask(0);
+        int fd=open(dest,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0444);
+        if (fd<0) _exit(7);
+        off=0;
+        while (off<size) {
+            ssize_t n=write(fd,data+off,size-off);
+            if (n<=0) _exit(8);
+            off+=(size_t)n;
+        }
+        if (close(fd) || !property_label_matches(dest,context)) _exit(9);
+        _exit(0);
     }
-    if (fchmod(fd,0444) || close(fd) ||
-        (!property_label_matches(dest,context) && label(dest,context))) return 9;
-    fd=open(dest,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if (waitpid(child,&status,0)!=child || !WIFEXITED(status)) return 26;
+    if (WEXITSTATUS(status)) return WEXITSTATUS(status);
+    if (emit(logfd,"r800-property-create: file-fscreate=PASS child-exit=0")) return 27;
+    if (!property_label_matches(dest,context)) return 9;
+    int fd=open(dest,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
     if (fd<0 || fstat(fd,&st) || !S_ISREG(st.st_mode) ||
         st.st_uid!=0 || st.st_gid!=0 || (st.st_mode&0777)!=0444 ||
         st.st_size!=(off_t)size) return 10;

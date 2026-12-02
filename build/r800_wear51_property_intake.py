@@ -297,6 +297,19 @@ def stage_property_context(image,pin,record,root):
             out.write(raw)
         target.chmod(0o400)
 
+PROPERTY_STORAGE_CREATE_RULES=(
+    ("init","init","process","setfscreate"),
+    ("init","device","dir","add_name"),
+    ("init","properties_device","dir","create"),
+    ("init","properties_device","dir","search"),
+    ("init","properties_device","dir","write"),
+    ("init","properties_device","dir","add_name"),
+    ("init","property_info","file","create"),
+    ("init","property_info","file","open"),
+    ("init","property_info","file","write"),
+    ("init","property_info","file","read"),
+)
+
 PROPERTY_RULES=(
     ("init","property_data_file","dir","search"),
     ("init","property_data_file","dir","write"),
@@ -347,7 +360,7 @@ def property_policy_preflight(inventory,report,root,policy_root,tool=None):
         with tempfile.TemporaryDirectory(prefix="wear51-property-policy-",dir=root) as tmp:
             binary=Path(tmp)/"policy"
             binary.write_bytes(policy)
-            for source,target,klass,perm in PROPERTY_RULES:
+            for source,target,klass,perm in PROPERTY_RULES+PROPERTY_STORAGE_CREATE_RULES:
                 proc=subprocess.run([str(tool),"--allow","-s",source,"-t",target,
                     "-c",klass,"-p",perm,str(binary)],capture_output=True,text=True,timeout=30,check=True)
                 if len(proc.stdout)>1024*1024:
@@ -358,6 +371,10 @@ def property_policy_preflight(inventory,report,root,policy_root,tool=None):
                     "matching_rules":matches[:20]})
             if binary.read_bytes()!=policy or verified_blob(inventory,policy_root)!=policy or digest(tool,64*1024**2)["sha256"]!=tool_sha:
                 raise ValueError("Property policy query inputs changed")
+        result["storage_create_missing_rules"]=[
+            [r["source"],r["target"],r["class"],r["permission"]] for r in result["rules"]
+            if (r["source"],r["target"],r["class"],r["permission"]) in PROPERTY_STORAGE_CREATE_RULES
+            and not r["unconditional_rule_observed"]]
         result["status"]="ORIGINAL_PROPERTY_POLICY_RULES_OBSERVED_ONLY"
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
