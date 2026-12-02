@@ -16,6 +16,8 @@ on:
       - build/r800_wear51_service_manager.py
       - build/r800_wear51_selinux_intake.py
       - build/r800_wear51_property_intake.py
+      - build/r800_wear51_property_info.py
+      - src/android/wear51-property-info.cpp
       - tests/test_r800_wear51_property_intake.py
       - build/r800_wear51_selinux_compile.py
       - build/r800_wear51_policy_boot.py
@@ -538,6 +540,8 @@ jobs:
           property_inputs["property_policy_preflight"]=property_policy_preflight(
               policy,property_inputs,property_root,cil_root)
           property_inputs["property_context_stage_errors"]=property_stage_errors
+          from r800_wear51_property_info import serialize as serialize_property_info
+          property_inputs["property_info"]=serialize_property_info(property_inputs,property_root)
           shutil.rmtree(property_root)
           (evidence/"wear51-property-intake.json").write_text(json.dumps(property_inputs,indent=2,sort_keys=True)+"\n")
           print("WEAR51_PROPERTY_INTAKE",json.dumps(property_inputs,sort_keys=True))
