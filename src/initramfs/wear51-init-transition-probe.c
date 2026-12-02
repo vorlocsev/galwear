@@ -907,7 +907,7 @@ static int property_label_matches(const char *path, const char *context)
     return n==(ssize_t)size && !memcmp(buf,context,size);
 }
 
-static int property_storage(void)
+static int property_storage(int logfd)
 {
     const char *dir="/dev/__properties__";
     const char *dest="/dev/__properties__/property_info";
@@ -916,11 +916,32 @@ static int property_storage(void)
     const char *context="u:object_r:property_info:s0";
     if (!read_equals("/galwear-property-mode",context)) return 1;
     if (mkdir(dir,0711)) return 2;
-    /* Require the stock named directory transition, not an arbitrary label. */
+    if (lstat(dir,&st) || !S_ISDIR(st.st_mode)) return 15;
+    char msg[256], actual[128]={0};
+    ssize_t nlabel=lgetxattr(dir,"security.selinux",actual,sizeof(actual)-1);
+    if (nlabel<=0 || nlabel>=(ssize_t)sizeof(actual)) return 16;
+    actual[nlabel]=0;
+    for (size_t j=0;actual[j];++j) {
+        char ch=actual[j];
+        if (!((ch>='a'&&ch<='z')||(ch>='A'&&ch<='Z')||
+              (ch>='0'&&ch<='9')||ch=='_'||ch==':')) return 16;
+    }
+    snprintf(msg,sizeof(msg),"r800-property-dir: initial=%s uid=%u gid=%u mode=%04o",
+             actual,(unsigned)st.st_uid,(unsigned)st.st_gid,(unsigned)(st.st_mode&0777));
+    if (emit(logfd,msg)) return 17;
+    if (st.st_uid!=0 || st.st_gid!=0) return 18;
+    if (statfs(dir,&fs) || (unsigned long)fs.f_type!=0x01021994UL) return 19;
+    if ((st.st_mode&0777)!=0711 && chmod(dir,0711)) return 20;
+    /* Restore only the exact validated stock pathname label, under the
+     * unchanged enforcing policy. Record whether a restore was necessary. */
+    int restore=!property_label_matches(dir,"u:object_r:properties_device:s0");
+    if (restore && label(dir,"u:object_r:properties_device:s0")) return 21;
     if (!property_label_matches(dir,"u:object_r:properties_device:s0") ||
-        lstat(dir,&st) || !S_ISDIR(st.st_mode) || st.st_uid!=0 || st.st_gid!=0 ||
-        (st.st_mode&0777)!=0711 ||
-        statfs(dir,&fs) || (unsigned long)fs.f_type!=0x01021994UL) return 3;
+        lstat(dir,&st) || !S_ISDIR(st.st_mode) || st.st_uid!=0 ||
+        st.st_gid!=0 || (st.st_mode&0777)!=0711 ||
+        !read_equals("/sys/fs/selinux/enforce","1")) return 22;
+    snprintf(msg,sizeof(msg),"r800-property-dir: final=properties_device restore=%d mode=0711",restore);
+    if (emit(logfd,msg)) return 23;
     int src=open("/galwear-property-info",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
     if (src<0 || fstat(src,&st) || !S_ISREG(st.st_mode) ||
         st.st_size<24 || st.st_size>4*1024*1024) return 4;
@@ -1016,7 +1037,7 @@ static int second_stage(const char *minor_arg,char *labels)
 #endif
 #if defined(GALWEAR_WEAR51_DEV_ROOT_LABEL) && !defined(GALWEAR_WEAR51_DISK_POLICY)
     if (read_equals("/galwear-property-mode","u:object_r:property_info:s0")) {
-        int result=dev_ready ? property_storage() : 14;
+        int result=dev_ready ? property_storage(fd) : 14;
         char msg[100];
         snprintf(msg,sizeof(msg),"r800-property-storage: exit=%d",result);
         if (emit(fd,msg)) return 52;

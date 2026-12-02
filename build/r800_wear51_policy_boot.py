@@ -240,7 +240,7 @@ def inspect_sm_prerequisites(log):
 def inspect_property_storage(log):
     lines=log.replace(b"\r\n",b"\n").splitlines()
     markers=[line for line in lines if line.startswith(b"r800-property-storage:")]
-    if len(markers)!=1 or not re.fullmatch(rb"r800-property-storage: exit=(?:[0-9]|1[0-4])",markers[0]):
+    if len(markers)!=1 or not re.fullmatch(rb"r800-property-storage: exit=(?:[0-9]|1[0-9]|2[0-3])",markers[0]):
         raise ValueError("Invalid property storage observation")
     start=b"r800-sm-prereq: observation-complete"
     if lines.count(start)!=1 or lines.index(start)>=lines.index(markers[0]):
@@ -248,7 +248,29 @@ def inspect_property_storage(log):
     if any(line.startswith(HEARTBEAT_PREFIX) for line in lines[:lines.index(markers[0])]):
         raise ValueError("Property storage after heartbeat")
     code=int(markers[0].rsplit(b"=",1)[1])
+    directory=[line for line in lines if line.startswith(b"r800-property-dir:")]
+    initial=final=None
+    if directory:
+        initial=re.fullmatch(rb"r800-property-dir: initial=(u:[A-Za-z0-9_:]+) uid=([0-9]+) gid=([0-9]+) mode=([0-7]{4})",directory[0])
+        if not initial or len(directory)>2 or not lines.index(start)<lines.index(directory[0])<lines.index(markers[0]):
+            raise ValueError("Invalid property directory initial observation")
+        if len(directory)==2:
+            final=re.fullmatch(rb"r800-property-dir: final=properties_device restore=([01]) mode=0711",directory[1])
+            if not final or not lines.index(directory[0])<lines.index(directory[1])<lines.index(markers[0]):
+                raise ValueError("Invalid property directory final observation")
+            if initial[2]!=b"0" or initial[3]!=b"0":
+                raise ValueError("Property directory ownership inconsistent")
+            if final[1]==b"0" and initial[1]!=b"u:object_r:properties_device:s0":
+                raise ValueError("Unexpected unmodified directory label")
+    if code==0 and not final:
+        raise ValueError("Successful property storage requires final directory evidence")
     return {"property_storage_verified":code==0,"property_storage_exit":code,
+            "property_directory_initial_context":initial[1].decode("ascii") if initial else None,
+            "property_directory_initial_mode":initial[4].decode("ascii") if initial else None,
+            "property_directory_initial_uid":int(initial[2]) if initial else None,
+            "property_directory_initial_gid":int(initial[3]) if initial else None,
+            "property_directory_label_verified":final is not None,
+            "property_directory_restore_performed":bool(int(final[1])) if final else None,
             "property_area_initialized":False,"property_service_ready_verified":False}
 
 def experiment_init_transition(inventory,root,inputs,permissions,*,profile="property",sm_prerequisites=False,ueventd_creation=False,dev_root_label=False,property_input=None):

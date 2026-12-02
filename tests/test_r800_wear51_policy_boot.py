@@ -11,14 +11,24 @@ class PolicyBoot(unittest.TestCase):
     def test_property_storage_requires_ordered_single_observation(self):
         start=b"r800-sm-prereq: observation-complete\n"
         marker=b"r800-property-storage: exit=0\n"
-        good=p.inspect_property_storage(start+marker)
+        initial=b"r800-property-dir: initial=u:object_r:device:s0 uid=0 gid=0 mode=0711\n"
+        final=b"r800-property-dir: final=properties_device restore=1 mode=0711\n"
+        good=p.inspect_property_storage(start+initial+final+marker)
+        self.assertTrue(good["property_directory_restore_performed"])
+        self.assertEqual(good["property_directory_initial_context"],"u:object_r:device:s0")
+        self.assertTrue(good["property_directory_label_verified"])
+        denied=p.inspect_property_storage(start+initial+marker.replace(b"=0",b"=21"))
+        self.assertFalse(denied["property_directory_label_verified"])
+        self.assertEqual(denied["property_storage_exit"],21)
         self.assertTrue(good["property_storage_verified"])
         self.assertFalse(good["property_area_initialized"])
         self.assertFalse(good["property_service_ready_verified"])
         failed=p.inspect_property_storage(start+marker.replace(b"=0",b"=3"))
         self.assertFalse(failed["property_storage_verified"])
         self.assertEqual(failed["property_storage_exit"],3)
-        for bad in (start,marker+start,start+marker+marker,
+        for bad in (start,start+marker,marker+start,start+marker+marker,
+                    start+initial+final.replace(b"restore=1",b"restore=0")+marker,
+                    start+final+initial+marker,
                     start+marker.replace(b"=0",b"=99"),
                     start+p.HEARTBEAT_PREFIX+b"00000001\n"+marker):
             with self.assertRaises(ValueError):
