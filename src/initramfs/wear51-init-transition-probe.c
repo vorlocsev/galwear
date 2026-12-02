@@ -968,7 +968,8 @@ static int property_storage(int logfd)
     child=fork();
     if (child<0) return 24;
     if (!child) {
-        if (write_context("/proc/self/attr/fscreate",context)) _exit(28);
+        /* AOSP CreateSerializedPropertyInfo writes before restorecon.
+         * Leave the creation type to the unchanged kernel policy. */
         umask(0);
         int fd=open(dest,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0444);
         if (fd<0) _exit(7);
@@ -978,13 +979,30 @@ static int property_storage(int logfd)
             if (n<=0) _exit(8);
             off+=(size_t)n;
         }
-        if (close(fd) || !property_label_matches(dest,context)) _exit(9);
+        if (close(fd)) _exit(9);
         _exit(0);
     }
     if (waitpid(child,&status,0)!=child || !WIFEXITED(status)) return 26;
     if (WEXITSTATUS(status)) return WEXITSTATUS(status);
-    if (emit(logfd,"r800-property-create: file-fscreate=PASS child-exit=0")) return 27;
+    if (emit(logfd,"r800-property-create: file-default-create=PASS child-exit=0")) return 27;
+    memset(actual,0,sizeof(actual));
+    nlabel=lgetxattr(dest,"security.selinux",actual,sizeof(actual)-1);
+    if (nlabel<=0 || nlabel>=(ssize_t)sizeof(actual)) return 29;
+    actual[nlabel]=0;
+    for (size_t j=0;actual[j];++j) {
+        char ch=actual[j];
+        if (!((ch>='a'&&ch<='z')||(ch>='A'&&ch<='Z')||
+              (ch>='0'&&ch<='9')||ch=='_'||ch==':')) return 29;
+    }
+    snprintf(msg,sizeof(msg),"r800-property-file: initial=%s",actual);
+    if (emit(logfd,msg)) return 30;
+    /* Restore only the exact file context already validated from the donor.
+     * A denied restore remains a failure, never a reason to weaken policy. */
+    int restore=!property_label_matches(dest,context);
+    if (restore && label(dest,context)) return 31;
     if (!property_label_matches(dest,context)) return 9;
+    snprintf(msg,sizeof(msg),"r800-property-file: final=property_info restore=%d",restore);
+    if (emit(logfd,msg)) return 30;
     int fd=open(dest,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
     if (fd<0 || fstat(fd,&st) || !S_ISREG(st.st_mode) ||
         st.st_uid!=0 || st.st_gid!=0 || (st.st_mode&0777)!=0444 ||

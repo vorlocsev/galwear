@@ -240,7 +240,7 @@ def inspect_sm_prerequisites(log):
 def inspect_property_storage(log):
     lines=log.replace(b"\r\n",b"\n").splitlines()
     markers=[line for line in lines if line.startswith(b"r800-property-storage:")]
-    if len(markers)!=1 or not re.fullmatch(rb"r800-property-storage: exit=(?:[0-9]|1[0-9]|2[0-8])",markers[0]):
+    if len(markers)!=1 or not re.fullmatch(rb"r800-property-storage: exit=(?:[0-9]|1[0-9]|2[0-9]|3[01])",markers[0]):
         raise ValueError("Invalid property storage observation")
     start=b"r800-sm-prereq: observation-complete"
     if lines.count(start)!=1 or lines.index(start)>=lines.index(markers[0]):
@@ -264,7 +264,7 @@ def inspect_property_storage(log):
                 raise ValueError("Unexpected unmodified directory label")
     creation=[line for line in lines if line.startswith(b"r800-property-create:")]
     expected=[b"r800-property-create: directory-fscreate=PASS child-exit=0",
-              b"r800-property-create: file-fscreate=PASS child-exit=0"]
+              b"r800-property-create: file-default-create=PASS child-exit=0"]
     if creation!=expected[:len(creation)] or len(creation)>2:
         raise ValueError("Invalid property creation observations")
     if any(not lines.index(start)<lines.index(x)<lines.index(markers[0]) for x in creation):
@@ -273,8 +273,21 @@ def inspect_property_storage(log):
         raise ValueError("Missing prior directory creation evidence")
     if final and (final[1]!=b"0" or (len(creation)==2 and lines.index(directory[1])>=lines.index(creation[1]))):
         raise ValueError("Unexpected directory relabel or file creation order")
-    if code==0 and (not final or creation!=expected):
-        raise ValueError("Successful property storage requires both scoped creation observations")
+    files=[line for line in lines if line.startswith(b"r800-property-file:")]
+    file_initial=file_final=None
+    if files:
+        file_initial=re.fullmatch(rb"r800-property-file: initial=(u:[A-Za-z0-9_:]+)",files[0])
+        if (not file_initial or len(files)>2 or creation!=expected or not final or
+                not lines.index(creation[1])<lines.index(files[0])<lines.index(markers[0])):
+            raise ValueError("Invalid property file initial observation")
+        if len(files)==2:
+            file_final=re.fullmatch(rb"r800-property-file: final=property_info restore=([01])",files[1])
+            if not file_final or not lines.index(files[0])<lines.index(files[1])<lines.index(markers[0]):
+                raise ValueError("Invalid property file final observation")
+            if (file_initial[1]==b"u:object_r:property_info:s0")!=(file_final[1]==b"0"):
+                raise ValueError("Inconsistent property file restore evidence")
+    if code==0 and (not final or creation!=expected or not file_final):
+        raise ValueError("Successful property storage requires directory and final file evidence")
     return {"property_storage_verified":code==0,"property_storage_exit":code,
             "property_directory_initial_context":initial[1].decode("ascii") if initial else None,
             "property_directory_initial_mode":initial[4].decode("ascii") if initial else None,
@@ -283,7 +296,11 @@ def inspect_property_storage(log):
             "property_directory_label_verified":final is not None,
             "property_directory_restore_performed":bool(int(final[1])) if final else None,
             "property_directory_fscreate_verified":len(creation)>=1,
-            "property_file_fscreate_verified":len(creation)==2,
+            "property_file_fscreate_verified":False,
+            "property_file_default_create_verified":len(creation)==2,
+            "property_file_initial_context":file_initial[1].decode("ascii") if file_initial else None,
+            "property_file_label_verified":file_final is not None,
+            "property_file_restore_performed":bool(int(file_final[1])) if file_final else None,
             "property_area_initialized":False,"property_service_ready_verified":False}
 
 def experiment_init_transition(inventory,root,inputs,permissions,*,profile="property",sm_prerequisites=False,ueventd_creation=False,dev_root_label=False,property_input=None):
@@ -386,8 +403,19 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                           config_sha256=cfg["config_sha256"],init_sha256=init_sha,
                           archive_sha256=sha(archive),guest_launch_attempted=True)
             try:
-                live=observe_boot(command(image,cpio),log)
+                args=command(image,cpio)
+                if property_input is not None:
+                    # Preserve bounded host timeout/log cap. Avoid dropping the
+                    # final observation after an enforcing AVC audit message.
+                    from r800_wear51_sm_disk_policy import original_command, STOCK_KMSG_OPTION
+                    args=original_command(args)
+                live=observe_boot(args,log)
                 data=log.read_bytes()
+                if property_input is not None:
+                    cmdlines=[line for line in data.splitlines() if line.startswith(b"Kernel command line: ")]
+                    if len(cmdlines)!=1 or cmdlines[0].split().count(STOCK_KMSG_OPTION.encode())!=1:
+                        raise ValueError("Missing property diagnostic kmsg option")
+                    result["property_guest_unthrottled_kmsg_verified"]=True
                 markers=inspect_init_transition(data)
                 if profile=="compat-policy":
                     if b"CPU features: detected: 32-bit EL0 Support" not in data:

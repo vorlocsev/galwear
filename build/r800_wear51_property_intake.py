@@ -308,6 +308,10 @@ PROPERTY_STORAGE_CREATE_RULES=(
     ("init","property_info","file","open"),
     ("init","property_info","file","write"),
     ("init","property_info","file","read"),
+    ("init","properties_device","file","create"),
+    ("init","properties_device","file","write"),
+    ("init","properties_device","file","relabelfrom"),
+    ("init","property_info","file","relabelto"),
 )
 
 PROPERTY_RULES=(

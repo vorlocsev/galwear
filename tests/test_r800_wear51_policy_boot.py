@@ -13,12 +13,18 @@ class PolicyBoot(unittest.TestCase):
         mkdir=b"r800-property-create: directory-fscreate=PASS child-exit=0\n"
         initial=b"r800-property-dir: initial=u:object_r:properties_device:s0 uid=0 gid=0 mode=0711\n"
         final=b"r800-property-dir: final=properties_device restore=0 mode=0711\n"
-        file=b"r800-property-create: file-fscreate=PASS child-exit=0\n"
+        file=b"r800-property-create: file-default-create=PASS child-exit=0\n"
+        file_initial=b"r800-property-file: initial=u:object_r:properties_device:s0\n"
+        file_final=b"r800-property-file: final=property_info restore=1\n"
+        file_evidence=file+file_initial+file_final
         marker=b"r800-property-storage: exit=0\n"
-        good=p.inspect_property_storage(start+mkdir+initial+final+file+marker)
+        good=p.inspect_property_storage(start+mkdir+initial+final+file_evidence+marker)
         self.assertTrue(good["property_storage_verified"])
         self.assertTrue(good["property_directory_fscreate_verified"])
-        self.assertTrue(good["property_file_fscreate_verified"])
+        self.assertFalse(good["property_file_fscreate_verified"])
+        self.assertTrue(good["property_file_default_create_verified"])
+        self.assertTrue(good["property_file_restore_performed"])
+        self.assertTrue(good["property_file_label_verified"])
         self.assertFalse(good["property_directory_restore_performed"])
         self.assertFalse(good["property_area_initialized"])
         self.assertFalse(good["property_service_ready_verified"])
@@ -27,11 +33,16 @@ class PolicyBoot(unittest.TestCase):
         self.assertEqual(denied["property_storage_exit"],25)
         denied=p.inspect_property_storage(start+mkdir+initial+final+marker.replace(b"=0",b"=28"))
         self.assertTrue(denied["property_directory_fscreate_verified"])
-        self.assertFalse(denied["property_file_fscreate_verified"])
+        self.assertFalse(denied["property_file_default_create_verified"])
+        denied=p.inspect_property_storage(start+mkdir+initial+final+file+file_initial+marker.replace(b"=0",b"=31"))
+        self.assertTrue(denied["property_file_default_create_verified"])
+        self.assertFalse(denied["property_file_label_verified"])
         for bad in (start,start+marker,marker+start,start+mkdir+initial+final+marker,
                     start+mkdir+initial+final.replace(b"restore=0",b"restore=1")+file+marker,
                     start+mkdir+initial+file+final+marker,
-                    start+mkdir+initial+final+file+marker+marker,
+                    start+mkdir+initial+final+file+marker,
+                    start+mkdir+initial+final+file_evidence+marker+marker,
+                    start+mkdir+initial+final+file+file_initial+file_final.replace(b"restore=1",b"restore=0")+marker,
                     start+marker.replace(b"=0",b"=99"),
                     start+p.HEARTBEAT_PREFIX+b"00000001\n"+mkdir+initial+final+file+marker):
             with self.assertRaises(ValueError):
