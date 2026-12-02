@@ -898,6 +898,64 @@ static int launch_sm_diagnostic(int kmsg_probe)
 }
 #endif
 
+#if defined(GALWEAR_WEAR51_DEV_ROOT_LABEL) && !defined(GALWEAR_WEAR51_DISK_POLICY)
+static int property_storage(void)
+{
+    const char *dir="/dev/__properties__";
+    const char *dest="/dev/__properties__/property_info";
+    struct stat st;
+    struct statfs fs;
+    const char *context=NULL;
+    if (read_equals("/galwear-property-mode","u:object_r:property_info:s0"))
+        context="u:object_r:property_info:s0";
+    else if (read_equals("/galwear-property-mode","u:object_r:property_data_file:s0"))
+        context="u:object_r:property_data_file:s0";
+    if (!context) return 1;
+    if (mkdir(dir,0711)) return 2;
+    if (label(dir,"u:object_r:property_data_file:s0") ||
+        statfs(dir,&fs) || (unsigned long)fs.f_type!=0x01021994UL) return 3;
+    int src=open("/galwear-property-info",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if (src<0 || fstat(src,&st) || !S_ISREG(st.st_mode) ||
+        st.st_size<24 || st.st_size>4*1024*1024) return 4;
+    size_t size=(size_t)st.st_size, off=0;
+    unsigned char *data=malloc(size);
+    if (!data) return 5;
+    while (off<size) {
+        ssize_t n=read(src,data+off,size-off);
+        if (n<=0) return 6;
+        off+=(size_t)n;
+    }
+    if (close(src)) return 6;
+    int fd=open(dest,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0444);
+    if (fd<0) return 7;
+    off=0;
+    while (off<size) {
+        ssize_t n=write(fd,data+off,size-off);
+        if (n<=0) return 8;
+        off+=(size_t)n;
+    }
+    if (fchmod(fd,0444) || close(fd) || label(dest,context)) return 9;
+    fd=open(dest,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if (fd<0 || fstat(fd,&st) || !S_ISREG(st.st_mode) ||
+        st.st_uid!=0 || st.st_gid!=0 || (st.st_mode&0777)!=0444 ||
+        st.st_size!=(off_t)size) return 10;
+    off=0;
+    unsigned char buf[4096];
+    while (off<size) {
+        size_t remain=size-off;
+        ssize_t n=read(fd,buf,remain<sizeof(buf)?remain:sizeof(buf));
+        if (n<=0 || memcmp(buf,data+off,(size_t)n)) return 11;
+        off+=(size_t)n;
+    }
+    free(data);
+    if (close(fd) || !read_equals("/sys/fs/selinux/enforce","1") ||
+        !read_equals("/proc/self/attr/current","u:r:init:s0")) return 12;
+    if (lstat("/dev/__properties__/properties_serial",&st)!=-1 || errno!=ENOENT ||
+        lstat("/dev/socket/property_service",&st)!=-1 || errno!=ENOENT) return 13;
+    return 0;
+}
+#endif
+
 static int second_stage(const char *minor_arg,char *labels)
 {
 #ifndef GALWEAR_WEAR51_DISK_POLICY
@@ -947,6 +1005,15 @@ static int second_stage(const char *minor_arg,char *labels)
         binder==1 ? "r800-sm-prereq: binder=FAIL label" :
         binder==2 ? "r800-sm-prereq: binder=FAIL open" : "r800-sm-prereq: binder=FAIL ioctl";
     if (emit(fd,binder_result) || emit(fd,"r800-sm-prereq: observation-complete")) return 28;
+#endif
+#if defined(GALWEAR_WEAR51_DEV_ROOT_LABEL) && !defined(GALWEAR_WEAR51_DISK_POLICY)
+    if (read_equals("/galwear-property-mode","u:object_r:property_info:s0") ||
+        read_equals("/galwear-property-mode","u:object_r:property_data_file:s0")) {
+        int result=dev_ready ? property_storage() : 14;
+        char msg[100];
+        snprintf(msg,sizeof(msg),"r800-property-storage: exit=%d",result);
+        if (emit(fd,msg)) return 52;
+    }
 #endif
 #ifdef GALWEAR_WEAR51_DISK_POLICY
     int disk_labels=verify_disk_labels(fd,labels);

@@ -237,7 +237,21 @@ def inspect_sm_prerequisites(log):
             "service_manager_started":False,"context_manager_registered":False,
             "original_libselinux_executed":False}
 
-def experiment_init_transition(inventory,root,inputs,permissions,*,profile="property",sm_prerequisites=False,ueventd_creation=False,dev_root_label=False):
+def inspect_property_storage(log):
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    markers=[line for line in lines if line.startswith(b"r800-property-storage:")]
+    if len(markers)!=1 or not re.fullmatch(rb"r800-property-storage: exit=(?:[0-9]|1[0-4])",markers[0]):
+        raise ValueError("Invalid property storage observation")
+    start=b"r800-sm-prereq: observation-complete"
+    if lines.count(start)!=1 or lines.index(start)>=lines.index(markers[0]):
+        raise ValueError("Property storage outside prerequisite window")
+    if any(line.startswith(HEARTBEAT_PREFIX) for line in lines[:lines.index(markers[0])]):
+        raise ValueError("Property storage after heartbeat")
+    code=int(markers[0].rsplit(b"=",1)[1])
+    return {"property_storage_verified":code==0,"property_storage_exit":code,
+            "property_area_initialized":False,"property_service_ready_verified":False}
+
+def experiment_init_transition(inventory,root,inputs,permissions,*,profile="property",sm_prerequisites=False,ueventd_creation=False,dev_root_label=False,property_input=None):
     result={"status":"REVIEW_REQUIRED","source_sha":inventory["source_sha"],
             "factory_sha256":inventory["factory_sha256"],"init_domain_entered":False,
             "policy_loaded":False,"enforcing_verified":False,"android_init_started":False,
@@ -299,7 +313,32 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
         pid1=inputs/("policy-pid1-dev-root" if dev_root_label else
                      "policy-pid1-ueventd" if ueventd_creation else
                      "policy-pid1-sm-prereq" if sm_prerequisites else "policy-pid1-transition")
-        archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",raw,{})
+        extras={}
+        if property_input is not None:
+            import stat
+            from r800_wear51_sm_labeled_image import resolve_labels
+            if not dev_root_label:
+                raise ValueError("Property storage requires labeled /dev experiment")
+            property_report,property_file=property_input
+            info=property_report["property_info"]
+            if (info["status"]!="AOSP15_PROPERTY_INFO_SERIALIZED_ONLY" or
+                    property_report["source_sha"]!=inventory["source_sha"] or
+                    property_report["factory_sha256"]!=inventory["factory_sha256"] or
+                    property_report["property_policy_preflight"]["policy_sha256"]!=sha(raw)):
+                raise ValueError("Original property serializer/policy evidence mismatch")
+            if property_file.is_symlink() or not property_file.is_file() or not 24<=property_file.stat().st_size<=4*1024*1024:
+                raise ValueError("Invalid private property info file")
+            blob=property_file.read_bytes()
+            if len(blob)!=info["property_info_bytes"] or sha(blob)!=info["property_info_sha256"]:
+                raise ValueError("Private property info identity mismatch")
+            labels=resolve_labels(root/"original-plat-file-contexts",
+                {"/dev/__properties__":stat.S_IFDIR,"/dev/__properties__/property_info":stat.S_IFREG},
+                property_storage=True)
+            result.update(property_info_sha256=sha(blob),property_storage_labels=labels,
+                          property_area_initialized=False,property_service_ready_verified=False)
+            extras={"galwear-property-mode":labels["/dev/__properties__/property_info"].encode("ascii"),
+                    "galwear-property-info":blob}
+        archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",raw,extras)
         with tempfile.TemporaryDirectory(prefix="wear51-init-transition-",dir=root) as tmp:
             work=Path(tmp)
             image,cpio,log=work/"Image",work/"transition.cpio",work/"console.log"
@@ -325,6 +364,8 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                     markers.update(inspect_ueventd_creation(data,dev_root_label=dev_root_label))
                 if dev_root_label:
                     markers.update(inspect_dev_root_label(data))
+                if property_input is not None:
+                    markers.update(inspect_property_storage(data))
             finally:
                 if log.is_file() and log.stat().st_size<=MAX_LOG:
                     result["console_tail"]=log.read_bytes()[-8192:].decode("utf-8","replace")
@@ -356,6 +397,12 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                         markers["ueventd_diagnostic_creation_verified"] and
                         markers["selinux_status_page_verified"] and markers["init_binder_version_verified"]
                         else "REVIEW_REQUIRED")
+            if property_input is not None:
+                if property_file.read_bytes()!=blob:
+                    raise ValueError("Private property info changed")
+                status=("VIRT_WEAR51_PROPERTY_STORAGE_ONLY" if
+                        status=="VIRT_WEAR51_LABELED_DEV_BINDER_PREREQUISITES_ONLY" and
+                        markers["property_storage_verified"] else "REVIEW_REQUIRED")
             result.update(live,**markers,status=status,policy_loaded=True,enforcing_verified=True)
     except (OSError,ValueError,TypeError,KeyError,IndexError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)

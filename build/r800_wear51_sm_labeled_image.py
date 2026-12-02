@@ -41,8 +41,10 @@ def validate_path(path):
 class Option(ctypes.Structure):
     _fields_=[("type",ctypes.c_int),("value",ctypes.c_char_p)]
 
-def resolve_labels(context_file,paths):
+def resolve_labels(context_file,paths,*,property_storage=False):
     """Use libselinux file-label matching only, no host policy validation."""
+    if property_storage and set(paths)!={"/dev/__properties__","/dev/__properties__/property_info"}:
+        raise ValueError("Unexpected property storage label paths")
     lib=ctypes.CDLL("libselinux.so.1",use_errno=True)
     lib.selabel_open.argtypes=[ctypes.c_uint,ctypes.POINTER(Option),ctypes.c_uint]
     lib.selabel_open.restype=ctypes.c_void_p
@@ -57,7 +59,8 @@ def resolve_labels(context_file,paths):
     labels={}
     try:
         for path,mode in sorted(paths.items()):
-            validate_path(path)
+            if not property_storage:
+                validate_path(path)
             value=ctypes.c_char_p()
             if lib.selabel_lookup_raw(handle,ctypes.byref(value),path.encode("ascii"),mode):
                 raise ValueError("Unresolved platform file context: "+path)
@@ -70,7 +73,12 @@ def resolve_labels(context_file,paths):
                 lib.freecon(value)
     finally:
         lib.selabel_close(handle)
-    if labels.get(SERVICE)!="u:object_r:servicemanager_exec:s0":
+    if property_storage:
+        if (labels["/dev/__properties__"]!="u:object_r:property_data_file:s0" or
+                labels["/dev/__properties__/property_info"] not in
+                ("u:object_r:property_info:s0","u:object_r:property_data_file:s0")):
+            raise ValueError("Unexpected original property storage labels")
+    elif labels.get(SERVICE)!="u:object_r:servicemanager_exec:s0":
         raise ValueError("Original ServiceManager executable context not resolved")
     return labels
 

@@ -544,7 +544,6 @@ jobs:
           property_inputs["property_context_stage_errors"]=property_stage_errors
           from r800_wear51_property_info import serialize as serialize_property_info
           property_inputs["property_info"]=serialize_property_info(property_inputs,property_root)
-          shutil.rmtree(property_root)
           (evidence/"wear51-property-intake.json").write_text(json.dumps(property_inputs,indent=2,sort_keys=True)+"\n")
           print("WEAR51_PROPERTY_INTAKE",json.dumps(property_inputs,sort_keys=True))
           try:
@@ -579,6 +578,11 @@ jobs:
               booted["labeled_dev_root_comparison"]=experiment_init_transition(
                   policy,cil_root,root/"system-guest",permissions,profile="compat-policy",
                   sm_prerequisites=True,ueventd_creation=True,dev_root_label=True)
+              if property_inputs["property_info"]["status"]=="AOSP15_PROPERTY_INFO_SERIALIZED_ONLY":
+                  booted["property_storage_comparison"]=experiment_init_transition(
+                      policy,cil_root,root/"system-guest",permissions,profile="compat-policy",
+                      sm_prerequisites=True,ueventd_creation=True,dev_root_label=True,
+                      property_input=(property_inputs,property_root/"property_info"))
               from r800_wear51_sm_disk_policy import experiment as disk_policy
               sm_report=json.loads((evidence/"service-manager-system.json").read_text())
               booted["original_sm_disk_policy_comparison"]=disk_policy(
@@ -628,6 +632,7 @@ jobs:
               (evidence/"selinux-boot.json").write_text(json.dumps(booted,indent=2,sort_keys=True)+"\n")
               print("WEAR51_SELINUX_BOOT",json.dumps(booted,sort_keys=True))
           finally:
+              shutil.rmtree(property_root)
               shutil.rmtree(cil_root)
           print("WEAR51_PARTITIONS",json.dumps({n:{"filesystem":v["filesystem"],"image_sha256":v["image_sha256"],"properties":v["properties"]["unique_values"]} for n,v in report["partitions"].items()},sort_keys=True))
           PY
