@@ -16,6 +16,19 @@ SOURCES=(("core","https://github.com/aosp-mirror/platform_system_core.git",CORE)
 ORDER=("system","system_ext","vendor","product","odm")
 MAX_BYTES=4*1024**2
 
+PROBE_NAME="debug.galwear.property_probe"
+
+def parse_marker(stdout):
+    match=re.fullmatch(r"([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+)\n"
+                       r"debug\.galwear\.property_probe (u:object_r:[A-Za-z0-9_]+:s0) ([A-Za-z0-9_.+ -]{1,256})",
+                       stdout.strip())
+    if not match:
+        raise ValueError("Invalid serializer evidence marker")
+    count,exact,size,contexts,types=map(int,match.groups()[:5])
+    if not 0<exact<=count<=65536 or not 24<=size<=MAX_BYTES or not 0<contexts<=65536 or not 0<types<=65536:
+        raise ValueError("Serializer evidence values outside bounds")
+    return (count,exact,size,contexts,types),{"name":PROBE_NAME,"context":match[6],"type":match[7]}
+
 def run(args,timeout):
     proc=subprocess.run([str(x) for x in args],capture_output=True,text=True,timeout=timeout,check=False)
     if proc.returncode:
@@ -66,8 +79,17 @@ def build_and_control(work,result):
     fixture.write_text("ro.galwear.fixture u:object_r:default_prop:s0 exact string\n")
     fixture_out=work/"fixture.info"
     fixture_marker=run([exe,fixture_out,"--strict",fixture],30).strip()
-    if not re.fullmatch(r"1 1 [0-9]+ [0-9]+ [0-9]+",fixture_marker) or not fixture_out.is_file() or not 0<fixture_out.stat().st_size<=MAX_BYTES:
+    metrics,lookup=parse_marker(fixture_marker)
+    if metrics[:2]!=(1,1) or lookup!={"name":PROBE_NAME,"context":"u:object_r:default_prop:s0","type":"string"} or not fixture_out.is_file() or fixture_out.stat().st_size!=metrics[2]:
         raise ValueError("AOSP serializer positive control failed")
+    prefix=work/"prefix.contexts"
+    prefix.write_text("ro.galwear.fixture u:object_r:default_prop:s0 exact string\n"
+                      "debug.galwear. u:object_r:shell_prop:s0 prefix string\n")
+    prefix_out=work/"prefix.info"
+    prefix_metrics,prefix_lookup=parse_marker(run([exe,prefix_out,"--strict",prefix],30))
+    if prefix_metrics[:2]!=(2,1) or prefix_lookup!={"name":PROBE_NAME,"context":"u:object_r:shell_prop:s0","type":"string"}:
+        raise ValueError("AOSP serializer prefix lookup control failed")
+    result["serializer_prefix_lookup_control_verified"]=True
     invalid=work/"invalid.contexts"
     invalid.write_text("ro.galwear.fixture u:object_r:default_prop:s0 invalid string\n")
     invalid_out=work/"invalid.info"
@@ -122,10 +144,8 @@ def serialize(report,root):
             output=work/"property_info"
             # One unused reserved argument keeps the input list unambiguous.
             stdout=run([exe,output,"--strict",*paths],30).strip()
-            m=re.fullmatch(r"([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+) ([0-9]+)",stdout)
-            if not m:
-                raise ValueError("Invalid serializer evidence marker")
-            count,exact,size,contexts,types=map(int,m.groups())
+            metrics,probe_lookup=parse_marker(stdout)
+            count,exact,size,contexts,types=metrics
             if (count!=report["active_property_context_entries"] or
                     exact!=sum(row["text"]["explicit_exact_entries"] for row in report["property_contexts"].values())
                     or not 0<size<=MAX_BYTES or output.stat().st_size!=size):
@@ -146,6 +166,7 @@ def serialize(report,root):
                           exact_lookup_verified=exact,parsed_entries=count,
                           property_info_bytes=size,property_info_sha256=sha(raw),
                           context_count=contexts,type_count=types,context_sha256=hashes,
+                          probe_lookup=probe_lookup,
                           driver_sha256=sha(driver.read_bytes()))
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)

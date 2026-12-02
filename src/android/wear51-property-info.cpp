@@ -52,6 +52,10 @@ int main(int argc, char** argv) {
         ++exact;
     }
     if (!exact) return 9;
+    const char* probe_context = nullptr;
+    const char* probe_type = nullptr;
+    area->GetPropertyInfo("debug.galwear.property_probe", &probe_context, &probe_type);
+    if (!probe_context || !probe_type || !*probe_context || !*probe_type) return 11;
     // The runner supplies a fresh private destination.
     std::ofstream out(argv[1], std::ios::binary | std::ios::out);
     out.write(data.data(), data.size());
@@ -59,5 +63,6 @@ int main(int argc, char** argv) {
     if (!out) return 10;
     std::cout << entries.size() << " " << exact << " " << data.size() << " "
               << area->num_contexts() << " " << area->num_types() << "\n";
+    std::cout << "debug.galwear.property_probe " << probe_context << " " << probe_type << "\n";
     return 0;
 }

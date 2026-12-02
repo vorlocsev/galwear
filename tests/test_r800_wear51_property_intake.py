@@ -94,6 +94,26 @@ class TestPropertyIntake(unittest.TestCase):
         with self.assertRaises(ValueError):
             m.property_symbol_contract(init,{**libc,"abi":"aarch64"})
 
+    def test_probe_property_policy_concrete_context(self):
+        lookup={"name":"debug.galwear.property_probe","context":"u:object_r:debug_prop:s0","type":"string"}
+        rules=m.probe_policy_rules(lookup)
+        self.assertIn(("shell","debug_prop","file","map"),rules)
+        self.assertIn(("init","debug_prop","file","create"),rules)
+        self.assertNotIn(("shell","property_type","file","map"),rules)
+        for key,value in (("name","ro.foo"),("type","bool"),("context","invalid")):
+            with self.assertRaises(ValueError):
+                m.probe_policy_rules({**lookup,key:value})
+
+    def test_probe_serializer_marker(self):
+        from r800_wear51_property_info import parse_marker
+        marker="1424 1082 105468 393 26\ndebug.galwear.property_probe u:object_r:debug_prop:s0 string"
+        metrics,lookup=parse_marker(marker)
+        self.assertEqual(metrics,(1424,1082,105468,393,26))
+        self.assertEqual(lookup["context"],"u:object_r:debug_prop:s0")
+        for bad in (marker.replace("1424","0"),marker.replace("debug_prop","bad/label"),marker+"\nextra"):
+            with self.assertRaises(ValueError):
+                parse_marker(bad)
+
     def test_split_inventory_and_provenance(self):
         parts={}
         for part,name in m.CONTEXT_NAMES.items():

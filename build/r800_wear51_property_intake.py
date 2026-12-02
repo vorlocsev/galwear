@@ -363,6 +363,74 @@ def property_policy_preflight(inventory,report,root,policy_root,tool=None):
         result["reason"]=str(exc)
     return result
 
+def probe_policy_rules(lookup):
+    """Exact resolved property type; no generic attribute match is enough."""
+    if lookup.get("name")!="debug.galwear.property_probe" or lookup.get("type")!="string":
+        raise ValueError("Diagnostic property requires a string type")
+    match=re.fullmatch(r"u:object_r:([A-Za-z0-9_]+):s0",lookup.get("context",""))
+    if not match:
+        raise ValueError("Invalid diagnostic property context")
+    target=match[1]
+    return (("init","init","process","setfscreate"),)+tuple(
+        ("init",target,"file",perm) for perm in ("create","getattr","open","read","write","map")
+    )+tuple(("shell",target,"file",perm) for perm in ("getattr","open","read","map"))
+
+def property_probe_policy(inventory,report,root,policy_root,tool=None):
+    """Static rules for the serialized diagnostic property's concrete target."""
+    from pathlib import Path
+    import shutil
+    import subprocess
+    import tempfile
+    from r800_wear51_policy_boot import verified_blob, unconditional_allow
+    from r800_donor_preflight import digest
+    result={"status":"REVIEW_REQUIRED","rules":[],"missing_rules":[],
+            "runtime_permissions_verified":False,"property_area_initialized":False,
+            "safe_to_flash":False}
+    try:
+        info=report["property_info"]
+        if (info["status"]!="AOSP15_PROPERTY_INFO_SERIALIZED_ONLY" or
+                report["source_sha"]!=inventory["source_sha"] or
+                report["factory_sha256"]!=inventory["factory_sha256"]):
+            raise ValueError("Original serialized property evidence required")
+        root=Path(root)
+        file=root/"property_info"
+        if file.is_symlink() or not file.is_file() or not 24<=file.stat().st_size<=4*1024*1024:
+            raise ValueError("Invalid staged property_info")
+        blob=file.read_bytes()
+        if sha(blob)!=info["property_info_sha256"] or len(blob)!=info["property_info_bytes"]:
+            raise ValueError("Serialized property identity mismatch")
+        rules=probe_policy_rules(info["probe_lookup"])
+        policy=verified_blob(inventory,policy_root)
+        if sha(policy)!=report["property_policy_preflight"]["policy_sha256"]:
+            raise ValueError("Original property policy changed")
+        tool=Path(tool or shutil.which("sesearch") or "").resolve(strict=True)
+        if not tool.is_file():
+            raise ValueError("sesearch unavailable")
+        tool_sha=digest(tool,64*1024**2)["sha256"]
+        result.update(probe_lookup=info["probe_lookup"],property_info_sha256=sha(blob),
+                      policy_sha256=sha(policy),sesearch_sha256=tool_sha)
+        with tempfile.TemporaryDirectory(prefix="wear51-probe-policy-",dir=root) as tmp:
+            binary=Path(tmp)/"policy"
+            binary.write_bytes(policy)
+            for source,target,klass,perm in rules:
+                proc=subprocess.run([str(tool),"--allow","-s",source,"-t",target,
+                    "-c",klass,"-p",perm,str(binary)],capture_output=True,text=True,timeout=30,check=True)
+                if len(proc.stdout)>1024*1024:
+                    raise ValueError("Property rule query exceeds budget")
+                matches=unconditional_allow(proc.stdout.splitlines(),klass,perm)
+                result["rules"].append({"source":source,"target":target,"class":klass,
+                    "permission":perm,"unconditional_rule_observed":bool(matches),
+                    "matching_rules":matches[:20]})
+                if not matches:
+                    result["missing_rules"].append([source,target,klass,perm])
+            if binary.read_bytes()!=policy or verified_blob(inventory,policy_root)!=policy or digest(tool,64*1024**2)["sha256"]!=tool_sha or file.read_bytes()!=blob:
+                raise ValueError("Property probe policy inputs changed")
+        result["status"]="ORIGINAL_PROPERTY_PROBE_POLICY_RULES_OBSERVED_ONLY"
+        result["all_selected_rules_observed"]=not result["missing_rules"]
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
+        result["reason"]=str(exc)
+    return result
+
 def inspect_init(tool,image,scratch):
     result={"status":"REVIEW_REQUIRED","candidates":[],"android_init_started":False,
             "property_service_ready_verified":False,"safe_to_flash":False}

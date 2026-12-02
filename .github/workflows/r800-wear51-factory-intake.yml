@@ -544,6 +544,10 @@ jobs:
           property_inputs["property_context_stage_errors"]=property_stage_errors
           from r800_wear51_property_info import serialize as serialize_property_info
           property_inputs["property_info"]=serialize_property_info(property_inputs,property_root)
+          if property_inputs["property_info"]["status"]=="AOSP15_PROPERTY_INFO_SERIALIZED_ONLY":
+              from r800_wear51_property_intake import property_probe_policy
+              property_inputs["property_probe_policy"]=property_probe_policy(
+                  policy,property_inputs,property_root,cil_root)
           (evidence/"wear51-property-intake.json").write_text(json.dumps(property_inputs,indent=2,sort_keys=True)+"\n")
           print("WEAR51_PROPERTY_INTAKE",json.dumps(property_inputs,sort_keys=True))
           try:
