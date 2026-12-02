@@ -72,6 +72,15 @@ class TestPropertyIntake(unittest.TestCase):
             with self.assertRaises(ValueError):
                 m.recursive_dependencies(None,None,None,{**selected,"sha256":"0"*64},interp)
 
+    def test_init_linker_list_requires_original_paths(self):
+        staged={"/system/lib/bootstrap/libc.so":"a","/system/bin/bootstrap/linker":"b"}
+        out="libc.so => /system/lib/bootstrap/libc.so (0x1234)\nld-android.so => /system/bin/bootstrap/linker (0x2345)\n"
+        self.assertEqual(m.evaluate_init_linker(0,out,"",[],False,False,staged)[0],"MARKER_PASS")
+        for bad in ("",out.replace("/system/lib/bootstrap/libc.so","/host/libc.so"),
+                    out.replace("libc.so =>","libm.so =>"),out+"libx.so => not found\n"):
+            self.assertEqual(m.evaluate_init_linker(0,bad,"",[],False,False,staged)[0],"REVIEW_REQUIRED")
+        self.assertEqual(m.evaluate_init_linker(0,out,"",[],True,False,staged)[0],"REVIEW_REQUIRED")
+
     def test_split_inventory_and_provenance(self):
         parts={}
         for part,name in m.CONTEXT_NAMES.items():

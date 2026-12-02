@@ -307,7 +307,7 @@ jobs:
           import shutil
           cil_root=root/"private-cil"
           cil_root.mkdir(mode=0o700)
-          from r800_wear51_property_intake import inspect_init, summarize as summarize_property
+          from r800_wear51_property_intake import inspect_init, init_linker_probe, summarize as summarize_property
           init_observation={}
           policy_parts={}
           cil_rows=[]
@@ -346,6 +346,7 @@ jobs:
                       readelf=shutil.which("readelf")
                       assert tool and readelf
                       init_observation.update(inspect_init(tool,private,scratch))
+                      init_observation["bootstrap_linker_probe"]=init_linker_probe(tool,private,scratch,init_observation,root/"qemu-noble")
                       for member in ("/system/lib/libc++.so","/system/lib/libhidlbase.so","/system/lib/libutils.so"):
                           raw=ext4_member(tool,private,member,MAX_MEMBER,scratch)
                           if raw is None:

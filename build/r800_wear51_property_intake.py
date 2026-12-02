@@ -131,6 +131,104 @@ def recursive_dependencies(tool,image,scratch,selected,interp):
             "dynamic_loads_verified":False,"android_init_started":False,
             "safe_to_flash":False}
 
+INIT_LINKER="/system/bin/bootstrap/linker"
+INIT_PATH="/system/bin/init"
+
+def evaluate_init_linker(rc,out,err,records,timeout,capped,staged):
+    combined=out+"\n"+err+"\n"+"\n".join(r["message"] for r in records)
+    resolved=re.findall(r"(?m)^\s*(\S+)\s+=>\s+(/\S+)\s+\(",out)
+    paths={p for _,p in resolved}
+    valid=(rc==0 and bool(resolved) and paths<=set(staged)
+           and all(p.rsplit("/",1)[-1]==name or
+                   (name=="ld-android.so" and p==INIT_LINKER) for name,p in resolved)
+           and not timeout and not capped
+           and not re.search(r"CANNOT LINK EXECUTABLE|cannot locate symbol|uncaught target signal|fatal signal|=>\s*not found",combined,re.I))
+    return ("MARKER_PASS" if valid else "REVIEW_REQUIRED"),valid,sorted(paths)
+
+def init_linker_probe(tool,image,scratch,observation,qemu_compare):
+    """Fixed --list invocation only; never request Android init main or constructors."""
+    import os
+    import json
+    from pathlib import Path
+    import shutil
+    import subprocess
+    import tempfile
+    from r800_wear51_art_probe import run_case
+    from r800_wear51_art_dependencies import MAX_OBJECTS, MAX_BYTES
+    result={"status":"REVIEW_REQUIRED","android_init_started":False,
+            "property_service_ready_verified":False,"namespace_resolution_verified":False,
+            "synthetic_namespace":True,"safe_to_flash":False}
+    try:
+        closure=observation["recursive_dependencies"]
+        if os.geteuid()==0 or closure["status"]!="ORIGINAL_INIT_RECURSIVE_CANDIDATES_ONLY":
+            raise ValueError("Non-root runner and complete static candidates required")
+        graph=closure["graph"]
+        objects=graph["objects"]
+        if (graph["roots"]!=[INIT_PATH,INIT_LINKER] or graph["review"] or closure["unresolved"]
+                or not {INIT_PATH,INIT_LINKER}<=objects.keys() or len(objects)>MAX_OBJECTS):
+            raise ValueError("Incomplete original init graph")
+        work=Path(qemu_compare)
+        qemu=work/"extracted/usr/bin/qemu-arm-static"
+        meta=json.loads((work/"comparator.json").read_text())
+        if (qemu.is_symlink() or not qemu.is_file() or sha(qemu.read_bytes())!=meta["qemu_sha256"]
+                or meta["host_install_performed"] is not False):
+            raise ValueError("QEMU comparator provenance mismatch")
+        if (subprocess.check_output([str(qemu),"--version"],text=True,timeout=10).splitlines()[0]!=meta["qemu_version"]
+                or not meta["qemu_version"].startswith("qemu-arm version 8.2.2")):
+            raise ValueError("Unexpected QEMU comparator version")
+        bwrap=shutil.which("bwrap")
+        if not bwrap:
+            raise ValueError("Sandbox unavailable")
+        with tempfile.TemporaryDirectory(prefix="wear51-init-link-",dir=scratch) as tmp:
+            private=Path(tmp)
+            guest=private/"guest"
+            for path in ("system/bin/bootstrap","system/lib/bootstrap","dev","proc","tmp","data","linkerconfig"):
+                (guest/path).mkdir(parents=True,exist_ok=True)
+            (guest/"qemu").touch()
+            staged={}
+            total=0
+            for path,row in sorted(objects.items()):
+                if path not in (INIT_PATH,INIT_LINKER) and not re.fullmatch(
+                        r"/system/lib/(?:bootstrap/)?[A-Za-z0-9_.+~@-]+[.]so",path):
+                    raise ValueError("Unexpected init graph path")
+                raw=ext4_member(tool,image,path,MAX_INIT,scratch)
+                if raw is None or len(raw)!=row["bytes"] or sha(raw)!=row["sha256"]:
+                    raise ValueError("Init staged object identity mismatch: "+path)
+                total+=len(raw)
+                if total>MAX_BYTES:
+                    raise ValueError("Init staging budget exceeded")
+                target=guest/path.lstrip("/")
+                with target.open("xb") as stream:
+                    stream.write(raw)
+                target.chmod(0o555 if path in (INIT_PATH,INIT_LINKER) else 0o444)
+                staged[path]=row["sha256"]
+            cfg=("dir.system = /system/bin\n[system]\n"
+                 "namespace.default.isolated = true\n"
+                 "namespace.default.search.paths = /system/lib/bootstrap:/system/lib\n"
+                 "namespace.default.permitted.paths = /system/lib:/system/bin/bootstrap\n")
+            config=guest/"linkerconfig/ld.config.txt"
+            config.write_text(cfg)
+            args=[INIT_LINKER,"--list",INIT_PATH]
+            case=run_case(str(qemu),bwrap,guest,private,"init-bootstrap-linker-list",args,staged)
+            result.update(case=case,arguments=args,staged_sha256=staged,
+                          config_sha256=sha(cfg.encode()),synthetic_config=cfg,
+                          qemu_sha256=meta["qemu_sha256"])
+            if sha(qemu.read_bytes())!=meta["qemu_sha256"] or sha(config.read_bytes())!=result["config_sha256"]:
+                raise ValueError("Init comparator or configuration changed")
+            for path,digest in staged.items():
+                if sha((guest/path.lstrip("/")).read_bytes())!=digest:
+                    raise ValueError("Init staged file changed")
+            resolved=set(case["resolved_paths"])
+            names={objects[path]["soname"] for path in resolved}
+            result["missing_direct_sonames"]=sorted(set(objects[INIT_PATH]["needed"])-names)
+            result["ld_android_reported_paths"]=sorted(p for p in resolved if objects[p]["soname"]=="ld-android.so")
+            if case["status"]=="MARKER_PASS" and not result["missing_direct_sonames"]:
+                result["status"]="ORIGINAL_INIT_BOOTSTRAP_LINKER_LIST_ONLY"
+                result["diagnostic_direct_resolution_observed"]=True
+    except (OSError,ValueError,RuntimeError,KeyError,OverflowError,subprocess.SubprocessError) as exc:
+        result.update(status="REVIEW_REQUIRED",reason=str(exc))
+    return result
+
 def inspect_init(tool,image,scratch):
     result={"status":"REVIEW_REQUIRED","candidates":[],"android_init_started":False,
             "property_service_ready_verified":False,"safe_to_flash":False}
