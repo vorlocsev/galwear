@@ -13,8 +13,33 @@ from r800_android_userspace_preflight import read_regular
 from r800_graphics_donor_binding import checkout_sha
 from r800_hal_dlopen_probe import check, runtime_dependencies, RUNTIME, SYSTEM_RUNTIME_LIBS, sha
 from r800_wear51_sm_system import elf_interpreter
+from r800_wear51_apex_runtime import SYSTEM_PIN
 
 MARKER="r800-wear51-property-linkage: symbols=6 provider=original-libc"
+
+def runtime_binding(original,source):
+    """Project only the required fields from the same donor audit, not a second extract."""
+    if (original.get("source_sha")!=source or
+            original.get("system_sha256")!=SYSTEM_PIN or
+            original.get("status")!="WEAR51_MINIMAL_ARM32_RUNTIME_STATIC_ONLY"):
+        raise ValueError("Original ARM32 runtime provenance mismatch")
+    pins={k:v["sha256"] for k,v in original["minimal_runtime"]["files"].items()}
+    if set(pins)!=set(RUNTIME) or any(not re.fullmatch(r"[a-f0-9]{64}",v) for v in pins.values()):
+        raise ValueError("Invalid six-member runtime digest set")
+    return {"status":"WEAR51_PROPERTY_RUNTIME_BINDING_ONLY","source_sha":source,
+            "system_sha256":SYSTEM_PIN,"runtime_sha256":pins,"safe_to_flash":False}
+
+def evidence_json(path,limit):
+    try:
+        return json.loads(read_regular(path,limit))
+    except (OSError,ValueError) as exc:
+        # Report size and file type without weakening the bounded reader.
+        try:
+            st=path.lstat()
+            observed=" bytes="+str(st.st_size)+" mode="+oct(st.st_mode)
+        except OSError:
+            observed=" stat unavailable"
+        raise ValueError("Invalid evidence "+path.name+observed+" limit="+str(limit)) from exc
 
 def run(probe_dir,runtime,evidence,source):
     checkout_sha(source)
@@ -25,17 +50,18 @@ def run(probe_dir,runtime,evidence,source):
     if not qemu or not bwrap:
         raise ValueError("Isolated QEMU runtime required")
     probe_dir,runtime,evidence=map(Path,(probe_dir,runtime,evidence))
-    compiled=json.loads(read_regular(probe_dir/"property-area-compile.json",1024*1024))
-    pins=json.loads(read_regular(runtime/"runtime-manifest.json",1024*1024))
-    original=json.loads(read_regular(evidence/"apex-runtime.json",1024*1024))
-    intake=json.loads(read_regular(evidence/"wear51-property-intake.json",1024*1024))
-    boot=json.loads(read_regular(evidence/"selinux-boot.json",8*1024*1024))
+    compiled=evidence_json(probe_dir/"property-area-compile.json",1024*1024)
+    pins=evidence_json(runtime/"runtime-manifest.json",1024*1024)
+    original=evidence_json(evidence/"property-runtime-binding.json",16384)
+    intake=evidence_json(evidence/"wear51-property-intake.json",8*1024*1024)
+    boot=evidence_json(evidence/"selinux-boot.json",16*1024*1024)
     storage=boot.get("property_storage_device_comparison",{})
     if (compiled.get("status")!="WEAR51_PROPERTY_AREA_PROBE_COMPILED_ONLY" or
         compiled.get("source_sha")!=source or compiled.get("safe_to_flash") is not False or
-        original.get("source_sha")!=source or original.get("status")!="WEAR51_MINIMAL_ARM32_RUNTIME_STATIC_ONLY" or
+        original.get("source_sha")!=source or original.get("status")!="WEAR51_PROPERTY_RUNTIME_BINDING_ONLY" or
+        original.get("system_sha256")!=SYSTEM_PIN or original.get("safe_to_flash") is not False or
         set(pins)!=set(RUNTIME) or any(not re.fullmatch(r"[a-f0-9]{64}",v) for v in pins.values()) or
-        pins!={k:v["sha256"] for k,v in original["minimal_runtime"]["files"].items()}):
+        pins!=original.get("runtime_sha256")):
         raise ValueError("Original ARM32 runtime or compile provenance mismatch")
     if (storage.get("status")!="VIRT_WEAR51_PROPERTY_STORAGE_ONLY" or
         storage.get("source_sha")!=source or storage.get("property_storage_verified") is not True or
@@ -89,6 +115,7 @@ def run(probe_dir,runtime,evidence,source):
     checkout_sha(source)
     return {"status":"WEAR51_ORIGINAL_BIONIC_PROPERTY_LINKAGE_ONLY","source_sha":source,
             "probe_sha256":compiled["probe_sha256"],"runtime_sha256":pins,
+            "system_sha256":SYSTEM_PIN,
             "property_info_sha256":storage["property_info_sha256"],
             "symbols_resolved":6,"synthetic_linker_namespace":True,
             "property_area_initialized":False,"property_service_ready_verified":False,
