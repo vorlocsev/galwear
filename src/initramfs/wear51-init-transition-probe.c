@@ -21,8 +21,10 @@
 #include <grp.h>
 #include <signal.h>
 #include <sys/resource.h>
-#ifdef GALWEAR_WEAR51_DISK_POLICY
+#if defined(GALWEAR_WEAR51_DISK_POLICY) || defined(GALWEAR_WEAR51_PROPERTY_DISK)
 #include "virt-block-uapi.h"
+#endif
+#ifdef GALWEAR_WEAR51_DISK_POLICY
 #include "binder-userspace-uapi.h"
 #if !defined(GALWEAR_WEAR51_DEV_ROOT_LABEL) || !defined(GALWEAR_WEAR51_UEVENTD_BINDER) || !defined(GALWEAR_WEAR51_SM_PREREQUISITES)
 #error "Disk policy comparison requires the verified Binder prerequisites"
@@ -33,7 +35,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#ifdef GALWEAR_WEAR51_DISK_POLICY
+#if defined(GALWEAR_WEAR51_DISK_POLICY) || defined(GALWEAR_WEAR51_PROPERTY_DISK)
 #define TARGET "/galwear-diagnostic-init"
 #else
 #define TARGET "/system/bin/init"
@@ -155,7 +157,7 @@ static int write_context(const char *path,const char *context)
 
 static int ueventd_create(const char *arg)
 {
-#ifdef GALWEAR_WEAR51_DISK_POLICY
+#if defined(GALWEAR_WEAR51_DISK_POLICY) || defined(GALWEAR_WEAR51_PROPERTY_DISK)
     if (!strcmp(arg,"null") || !strcmp(arg,"urandom")) {
         int random=!strcmp(arg,"urandom");
         const char *path=random?"/dev/urandom":"/dev/null";
@@ -898,6 +900,61 @@ static int launch_sm_diagnostic(int kmsg_probe)
 }
 #endif
 
+#ifdef GALWEAR_WEAR51_PROPERTY_DISK
+#define PROP_ROOT "/mnt/property_payload"
+#define PROP_PROBE "/system/bin/property-area-probe"
+#define PROP_INTERP "/apex/com.android.runtime/bin/linker"
+
+static int property_disk_prepare(void)
+{
+    if (!read_equals("/galwear-property-guest-mode","linkage") ||
+        mount("devtmpfs","/dev","devtmpfs",MS_NOSUID|MS_NOEXEC,NULL) ||
+        mkdir("/mnt",0755) || mkdir(PROP_ROOT,0755)) return 1;
+    if (!read_equals("/sys/block/vda/serial","galwear-property_payload")) return 2;
+    struct stat st;
+    if (!lstat("/dev/vdb",&st) || errno!=ENOENT) return 2;
+    int fd=open("/dev/vda",O_RDONLY|O_NOFOLLOW|O_CLOEXEC),ro=0;
+    if (fd<0 || fstat(fd,&st) || !S_ISBLK(st.st_mode) ||
+        ioctl(fd,GALWEAR_BLKROGET,&ro) || ro!=1 || close(fd)) return 3;
+    unsigned long backing=MS_RDONLY|MS_NODEV|MS_NOSUID|MS_NOEXEC;
+    if (mount("/dev/vda",PROP_ROOT,"ext4",backing,"noload") || umount("/dev") ||
+        rename("/system/bin/init",TARGET) || mkdir("/apex",0755) ||
+        mkdir("/linkerconfig",0755)) return 4;
+    const char *names[]={"/system","/apex","/linkerconfig"};
+    for (unsigned j=0;j<3;++j) {
+        char path[128];
+        snprintf(path,sizeof(path),"%s%s",PROP_ROOT,names[j]);
+        if (mount(path,names[j],NULL,MS_BIND,NULL) ||
+            mount(NULL,names[j],NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NODEV|MS_NOSUID|
+                  (j==2?MS_NOEXEC:0),NULL)) return 5;
+    }
+    const char *mounts[]={PROP_ROOT,"/system","/apex","/linkerconfig"};
+    const unsigned long all=ST_RDONLY|ST_NODEV|ST_NOSUID|ST_NOEXEC;
+    for (unsigned j=0;j<4;++j) {
+        struct statvfs vfs;
+        struct statfs fs;
+        if (statfs(mounts[j],&fs) || (unsigned long)fs.f_type!=0xef53UL ||
+            statvfs(mounts[j],&vfs) ||
+            (vfs.f_flag&all)!=(j==0||j==3?all:all&~ST_NOEXEC)) return 6;
+    }
+    const char *files[]={PROP_PROBE,PROP_INTERP,
+        "/apex/com.android.runtime/lib/bionic/libc.so",
+        "/apex/com.android.runtime/lib/bionic/libdl.so",
+        "/apex/com.android.runtime/lib/bionic/libm.so",
+        "/system/lib/liblog.so","/system/lib/libc++.so","/linkerconfig/ld.config.txt"};
+    for (unsigned j=0;j<sizeof(files)/sizeof(files[0]);++j) {
+        struct stat a,b;
+        char path[256];
+        snprintf(path,sizeof(path),"%s%s",PROP_ROOT,files[j]);
+        if (lstat(path,&a) || lstat(files[j],&b) || !S_ISREG(b.st_mode) ||
+            a.st_dev!=b.st_dev || a.st_ino!=b.st_ino || b.st_uid!=0 || b.st_gid!=0 ||
+            (b.st_mode&07777)!=(j<2?0555:0444)) return 7;
+    }
+    puts("r800-property-disk: PASS block-ro=1 ext4-ro=1 same-inode=1 nosuid=1 nodev=1");
+    return 0;
+}
+#endif
+
 #if defined(GALWEAR_WEAR51_DEV_ROOT_LABEL) && !defined(GALWEAR_WEAR51_DISK_POLICY)
 static int property_label_matches(const char *path, const char *context)
 {
@@ -1028,6 +1085,53 @@ static int property_storage(int logfd)
         lstat("/dev/socket/property_service",&st)!=-1 || errno!=ENOENT) return 13;
     return 0;
 }
+#ifdef GALWEAR_WEAR51_PROPERTY_DISK
+static int property_guest_linkage(int logfd)
+{
+    if (!property_label_matches(PROP_PROBE,"u:object_r:init_exec:s0") ||
+        !property_label_matches(PROP_INTERP,"u:object_r:system_linker_exec:s0") ||
+        !property_label_matches("/apex/com.android.runtime/lib/bionic/libc.so","u:object_r:system_lib_file:s0") ||
+        !property_label_matches("/linkerconfig/ld.config.txt","u:object_r:linkerconfig_file:s0")) return 1;
+    if (launch_ueventd("null") || launch_ueventd("urandom")) return 2;
+    if (emit(logfd,"r800-property-guest: devices=PASS labels=PASS")) return 3;
+    int fds[2];
+    if (pipe2(fds,O_CLOEXEC)) return 4;
+    pid_t pid=fork();
+    if (pid<0) return 5;
+    if (!pid) {
+        close(fds[0]);
+        int input=open("/dev/null",O_RDONLY|O_CLOEXEC);
+        if (input<0 || dup2(input,0)<0 || dup2(fds[1],1)<0 || dup2(fds[1],2)<0) _exit(80);
+        if (input>2) close(input);
+        if (fds[1]>2) close(fds[1]);
+        char *const args[]={PROP_PROBE,"--guest-linkage",NULL};
+        char *const env[]={"ANDROID_ROOT=/system","ANDROID_RUNTIME_ROOT=/apex/com.android.runtime",NULL};
+        execve(PROP_PROBE,args,env);
+        _exit(81);
+    }
+    close(fds[1]);
+    int status;
+    if (waitpid(pid,&status,0)!=pid) return 6;
+    char output[256]={0};
+    ssize_t n=read(fds[0],output,sizeof(output)-1);
+    if (close(fds[0])) return 7;
+    if (!WIFEXITED(status) || WEXITSTATUS(status)) {
+        char msg[100];
+        snprintf(msg,sizeof(msg),"r800-property-guest: child=%s code=%d",
+            WIFEXITED(status)?"exit":"signal",WIFEXITED(status)?WEXITSTATUS(status):WTERMSIG(status));
+        if (emit(logfd,msg)) return 3;
+        return 8;
+    }
+    const char expected[]="r800-wear51-property-linkage: symbols=6 provider=original-libc\n";
+    if (n!=(ssize_t)(sizeof(expected)-1) || memcmp(output,expected,sizeof(expected)-1)) return 9;
+    if (!read_equals("/sys/fs/selinux/enforce","1") ||
+        !read_equals("/proc/self/attr/current","u:r:init:s0")) return 10;
+    struct stat st;
+    if (lstat("/dev/__properties__/properties_serial",&st)!=-1 || errno!=ENOENT ||
+        lstat("/dev/socket/property_service",&st)!=-1 || errno!=ENOENT) return 11;
+    return emit(logfd,"r800-property-guest: linkage=PASS symbols=6 child-exit=0") ? 3 : 0;
+}
+#endif
 #endif
 
 static int second_stage(const char *minor_arg,char *labels)
@@ -1086,6 +1190,13 @@ static int second_stage(const char *minor_arg,char *labels)
         char msg[100];
         snprintf(msg,sizeof(msg),"r800-property-storage: exit=%d",result);
         if (emit(fd,msg)) return 52;
+#ifdef GALWEAR_WEAR51_PROPERTY_DISK
+        if (!result) {
+            int linked=property_guest_linkage(fd);
+            snprintf(msg,sizeof(msg),"r800-property-guest: exit=%d",linked);
+            if (emit(fd,msg)) return 53;
+        }
+#endif
     }
 #endif
 #ifdef GALWEAR_WEAR51_DISK_POLICY
@@ -1188,6 +1299,10 @@ int main(int argc, char **argv)
     struct statfs fs;
     if (mount("proc","/proc","proc",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL) ||
         mount("sysfs","/sys","sysfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)) return 3;
+#ifdef GALWEAR_WEAR51_PROPERTY_DISK
+    int prop_disk=property_disk_prepare();
+    if (prop_disk) { printf("r800-property-disk: FAIL exit=%d\n",prop_disk); return 8; }
+#endif
 #ifdef GALWEAR_WEAR51_DISK_POLICY
     int disk=disk_prepare();
     if (disk) { printf("r800-sm-policy-disk: mount=FAIL exit=%d\n",disk); return 8; }

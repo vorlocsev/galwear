@@ -244,6 +244,9 @@ jobs:
           mkdir "$out/policy-pid1-dev-root"
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_SM_PREREQUISITES -DGALWEAR_WEAR51_UEVENTD_BINDER -DGALWEAR_WEAR51_DEV_ROOT_LABEL src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-dev-root/init"
           python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-dev-root/init" --list "$out/policy-pid1-dev-root/initramfs.list" --report "$out/policy-pid1-dev-root/initramfs-evidence.json"
+          mkdir "$out/policy-pid1-property-disk"
+          aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_SM_PREREQUISITES -DGALWEAR_WEAR51_UEVENTD_BINDER -DGALWEAR_WEAR51_DEV_ROOT_LABEL -DGALWEAR_WEAR51_PROPERTY_DISK src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-property-disk/init"
+          python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-property-disk/init" --list "$out/policy-pid1-property-disk/initramfs.list" --report "$out/policy-pid1-property-disk/initramfs-evidence.json"
           mkdir "$out/pid1"
           PYTHONPATH=build python3 build/r800_wear51_system_boot.py --header "$out/pid1/launch.h"
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -I"$out/pid1" src/initramfs/wear51-system-pid1.c -o "$out/pid1/init"
@@ -655,6 +658,14 @@ jobs:
               booted["stage_errors"]=policy_stage_errors
               (evidence/"selinux-boot.json").write_text(json.dumps(booted,indent=2,sort_keys=True)+"\n")
               print("WEAR51_SELINUX_BOOT",json.dumps(booted,sort_keys=True))
+              if booted.get("property_storage_device_comparison",{}).get("status")=="VIRT_WEAR51_PROPERTY_STORAGE_ONLY":
+                  private=root/"private-property-guest"
+                  private.mkdir(mode=0o700)
+                  for src in (cil_root/"original-policy",cil_root/"original-plat-file-contexts",property_root/"property_info"):
+                      target=private/src.name
+                      with src.open("rb") as inp,target.open("xb") as out:
+                          shutil.copyfileobj(inp,out,1024*1024)
+                      target.chmod(0o400)
           finally:
               shutil.rmtree(property_root)
               shutil.rmtree(cil_root)
@@ -971,6 +982,35 @@ jobs:
           root="$RUNNER_TEMP/wear51-intake"
           evidence="$RUNNER_TEMP/wear51-evidence"
           python3 build/r800_wear51_property_runtime_payload.py --probe-dir "$root/property-area-probe" --runtime "$root/wear51-bionic" --evidence "$evidence" --output "$root/property-runtime-payload" --source-sha "$GITHUB_SHA"
+      - name: Execute original ARM32 Bionic linkage in enforcing QEMU guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_policy_boot import experiment_init_transition
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          private=root/"private-property-guest"
+          def load(name):
+              return evidence_json(evidence/name,16*1024*1024)
+          inventory=load("selinux-intake.json")
+          boot=load("selinux-boot.json")
+          property_report=load("wear51-property-intake.json")
+          payload=load("property-runtime-payload.json")
+          result=experiment_init_transition(inventory,private,root/"system-guest",
+              load("selinux-init-permissions.json"),profile="compat-policy-block",
+              sm_prerequisites=True,ueventd_creation=True,dev_root_label=True,
+              property_input=(property_report,private/"property_info"),property_create_mode="device",
+              property_control=boot["property_storage_comparison"],
+              property_payload=(payload,root/"property-runtime-payload/property-runtime.ext4",
+                  boot["property_storage_device_comparison"]))
+          (evidence/"property-guest-linkage.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_PROPERTY_GUEST_LINKAGE",json.dumps(result,sort_keys=True))
+          assert result["status"]=="VIRT_WEAR51_ORIGINAL_BIONIC_GUEST_LINKAGE_ONLY",result.get("reason",result.get("property_guest_linkage_exit"))
+          PY
       - name: Remove original and extracted binary images
         if: always()
         shell: bash
@@ -1008,6 +1048,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json
             ${{ runner.temp }}/wear51-evidence/property-payload-labels.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-payload.json
+            ${{ runner.temp }}/wear51-evidence/property-guest-linkage.json
             ${{ runner.temp }}/wear51-evidence/selinux-compile.json
             ${{ runner.temp }}/wear51-evidence/selinux-init-permissions.json
             ${{ runner.temp }}/wear51-evidence/selinux-boot.json

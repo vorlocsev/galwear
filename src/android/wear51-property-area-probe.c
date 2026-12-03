@@ -123,6 +123,12 @@ static int linkage_only(void) {
 }
 int main(int argc,char **argv) {
     if (argc==2 && !strcmp(argv[1],"--linkage-only")) return linkage_only();
+    if (argc==2 && !strcmp(argv[1],"--guest-linkage")) {
+        if (getppid()!=1 || getuid()!=0 || getgid()!=0 || !virt_marker() ||
+            !exact_domain("u:r:init:s0") || !enforcing() || !safe_area() ||
+            !absent(serial_path)) return 32;
+        return linkage_only();
+    }
     if (argc!=2 || getppid()!=1 || !virt_marker() || !safe_area()) return 20;
     if (!strcmp(argv[1],"--initialize")) {
         if (getuid()!=0 || getgid()!=0 || !exact_domain("u:r:init:s0") ||

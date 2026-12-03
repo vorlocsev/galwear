@@ -310,7 +310,40 @@ def inspect_property_storage(log,create_mode="default"):
             "property_file_restore_performed":bool(int(file_final[1])) if file_final else None,
             "property_area_initialized":False,"property_service_ready_verified":False}
 
-def experiment_init_transition(inventory,root,inputs,permissions,*,profile="property",sm_prerequisites=False,ueventd_creation=False,dev_root_label=False,property_input=None,property_create_mode="default",property_control=None):
+def inspect_property_guest_linkage(log):
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    disk=b"r800-property-disk: PASS block-ro=1 ext4-ro=1 same-inode=1 nosuid=1 nodev=1"
+    storage=b"r800-property-storage: exit=0"
+    if lines.count(disk)!=1 or lines.index(disk)>=lines.index(TRANSITION_MARKERS[0]):
+        raise ValueError("Missing ordered property disk evidence")
+    rows=[line for line in lines if line.startswith(b"r800-property-guest:")]
+    result={"property_guest_disk_verified":True,"property_guest_linkage_verified":False,
+            "property_area_initialized":False,"property_service_ready_verified":False}
+    if not rows:
+        if storage in lines:
+            raise ValueError("Missing guest linkage observation after storage")
+        return result
+    if lines.count(storage)!=1 or not all(lines.index(storage)<lines.index(x) for x in rows) or any(
+            x.startswith(HEARTBEAT_PREFIX) for x in lines[:lines.index(rows[-1])]):
+        raise ValueError("Guest linkage outside storage observation window")
+    final=re.fullmatch(rb"r800-property-guest: exit=([0-9]|1[01])",rows[-1])
+    if not final:
+        raise ValueError("Invalid property guest final marker")
+    code=int(final[1])
+    devices=b"r800-property-guest: devices=PASS labels=PASS"
+    linked=b"r800-property-guest: linkage=PASS symbols=6 child-exit=0"
+    if code==0 and rows!=[devices,linked,rows[-1]]:
+        raise ValueError("Missing complete guest linkage evidence")
+    if code and linked in rows:
+        raise ValueError("Contradictory guest linkage evidence")
+    if len(rows)>3 or any(x!=devices and not re.fullmatch(rb"r800-property-guest: child=(?:exit|signal) code=[0-9]{1,3}",x)
+                             for x in rows[:-1] if x!=linked):
+        raise ValueError("Unexpected guest linkage marker")
+    result.update(property_guest_linkage_exit=code,property_guest_linkage_verified=code==0,
+                  property_guest_symbols_resolved=6 if code==0 else 0)
+    return result
+
+def experiment_init_transition(inventory,root,inputs,permissions,*,profile="property",sm_prerequisites=False,ueventd_creation=False,dev_root_label=False,property_input=None,property_create_mode="default",property_control=None,property_payload=None):
     result={"status":"REVIEW_REQUIRED","source_sha":inventory["source_sha"],
             "factory_sha256":inventory["factory_sha256"],"init_domain_entered":False,
             "policy_loaded":False,"enforcing_verified":False,"android_init_started":False,
@@ -325,10 +358,12 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
             raise ValueError("Device root label experiment requires ueventd")
         if ueventd_creation and not sm_prerequisites:
             raise ValueError("ueventd experiment requires ServiceManager prerequisites")
-        if sm_prerequisites and profile!="compat-policy":
+        if sm_prerequisites and profile not in ("compat-policy","compat-policy-block"):
             raise ValueError("ServiceManager prerequisites require compat-policy")
-        if profile not in ("property","compat-policy"):
+        if profile not in ("property","compat-policy","compat-policy-block"):
             raise ValueError("Unsupported transition kernel profile")
+        if (profile=="compat-policy-block")!=(property_payload is not None):
+            raise ValueError("Block profile reserved for verified property disk")
         raw=verified_blob(inventory,root)
         required=set(TRANSITION_ALLOW_CHECKS[:5])
         observed={(x["source"],x["target"],x["class"],x["permission"])
@@ -361,17 +396,26 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
             if dev_root_label:
                 contexts["dev_root_context"]=original_dev_root_context(data)
         result.update(contexts)
-        directory="compat-policy-kernel" if profile=="compat-policy" else "policy-kernel"
-        baseline="compat-policy-baseline.json" if profile=="compat-policy" else "policy-baseline.json"
+        directory=profile+"-kernel"
+        baseline=profile+"-baseline.json"
+        if profile=="property":
+            directory,baseline="policy-kernel","policy-baseline.json"
         kernel=inputs/directory/"arch/arm64/boot/Image"
         pin=verify_baseline(inputs/baseline,kernel)
         cfg_path=inputs/directory/"virt-config-evidence.json"
-        cfg=(verify_compat_policy_config(read_bounded_json(cfg_path),pin)
-             if profile=="compat-policy" else verify_config(cfg_path,pin))
+        if profile=="compat-policy-block":
+            from r800_wear51_sm_disk_transport import verify_config as verify_block
+            cfg=read_bounded_json(cfg_path)
+            verify_block(cfg,pin)
+        else:
+            cfg=(verify_compat_policy_config(read_bounded_json(cfg_path),pin)
+                 if profile=="compat-policy" else verify_config(cfg_path,pin))
         result["arm32_compat_configured"]=cfg.get("arm32_compat_configured") is True
         pid1=inputs/("policy-pid1-dev-root" if dev_root_label else
                      "policy-pid1-ueventd" if ueventd_creation else
                      "policy-pid1-sm-prereq" if sm_prerequisites else "policy-pid1-transition")
+        if property_payload is not None:
+            pid1=inputs/"policy-pid1-property-disk"
         extras={}
         if property_input is not None:
             import stat
@@ -418,6 +462,31 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
             extras={"galwear-property-mode":labels["/dev/__properties__/property_info"].encode("ascii"),
                     "galwear-property-create-mode":property_create_mode.encode("ascii"),
                     "galwear-property-info":blob}
+        if property_payload is not None:
+            from r800_wear51_property_runtime_payload import SIZE
+            from r800_wear51_sm_labeled_image import stream_sha256
+            payload,image_path,prior_storage=property_payload
+            if (property_input is None or property_create_mode!="device" or
+                    payload.get("status")!="PRIVATE_WEAR51_PROPERTY_RUNTIME_EXT4_READBACK_ONLY" or
+                    payload.get("source_sha")!=inventory["source_sha"] or payload.get("safe_to_flash") is not False or
+                    payload.get("policy_sha256")!=sha(raw) or payload.get("property_info_sha256")!=sha(blob) or
+                    payload.get("image_bytes")!=SIZE or
+                    not all(payload.get(k) is True for k in ("xattr_readback_verified","payload_readback_verified","ownership_readback_verified")) or
+                    prior_storage.get("status")!="VIRT_WEAR51_PROPERTY_STORAGE_ONLY" or
+                    prior_storage.get("source_sha")!=inventory["source_sha"] or
+                    prior_storage.get("enforcing_verified") is not True or
+                    prior_storage.get("property_info_sha256")!=sha(blob) or prior_storage.get("policy_sha256")!=sha(raw)):
+                raise ValueError("Same-head original storage and property payload evidence required")
+            def verify_payload():
+                if image_path.is_symlink() or not image_path.is_file() or image_path.resolve()!=image_path.absolute() or image_path.stat().st_size!=SIZE:
+                    raise ValueError("Invalid private property payload")
+                with image_path.open("rb") as stream:
+                    if stream_sha256(stream)!=payload["image_sha256"]:
+                        raise ValueError("Property payload changed")
+            verify_payload()
+            result.update(property_payload_sha256=payload["image_sha256"],property_probe_sha256=payload["probe_sha256"],
+                          property_guest_linkage_verified=False,property_area_initialized=False)
+            extras["galwear-property-guest-mode"]=b"linkage"
         archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",raw,extras)
         with tempfile.TemporaryDirectory(prefix="wear51-init-transition-",dir=root) as tmp:
             work=Path(tmp)
@@ -431,7 +500,12 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                           config_sha256=cfg["config_sha256"],init_sha256=init_sha,
                           archive_sha256=sha(archive),guest_launch_attempted=True)
             try:
-                args=command(image,cpio)
+                if property_payload is not None:
+                    from r800_qemu_readonly_disks import command as disk_command
+                    args=disk_command(image,cpio,[{"name":"property_payload","path":image_path}])
+                    args[args.index("-append")+1]+=" galwear.property_area=1"
+                else:
+                    args=command(image,cpio)
                 if property_input is not None:
                     # Preserve bounded host timeout/log cap. Avoid dropping the
                     # final observation after an enforcing AVC audit message.
@@ -445,7 +519,7 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                         raise ValueError("Missing property diagnostic kmsg option")
                     result["property_guest_unthrottled_kmsg_verified"]=True
                 markers=inspect_init_transition(data)
-                if profile=="compat-policy":
+                if profile in ("compat-policy","compat-policy-block"):
                     if b"CPU features: detected: 32-bit EL0 Support" not in data:
                         raise ValueError("Missing guest ARM32 EL0 capability evidence")
                     markers["arm32_el0_log_observed"]=True
@@ -457,6 +531,10 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                     markers.update(inspect_dev_root_label(data))
                 if property_input is not None:
                     markers.update(inspect_property_storage(data,property_create_mode))
+                if property_payload is not None:
+                    if cmdlines[0].split().count(b"galwear.property_area=1")!=1:
+                        raise ValueError("Missing isolated property guest token")
+                    markers.update(inspect_property_guest_linkage(data))
             finally:
                 if log.is_file() and log.stat().st_size<=MAX_LOG:
                     result["console_tail"]=log.read_bytes()[-8192:].decode("utf-8","replace")
@@ -494,6 +572,12 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                 status=("VIRT_WEAR51_PROPERTY_STORAGE_ONLY" if
                         status=="VIRT_WEAR51_LABELED_DEV_BINDER_PREREQUISITES_ONLY" and
                         markers["property_storage_verified"] else "REVIEW_REQUIRED")
+            if property_payload is not None:
+                verify_payload()
+                result["property_payload_hash_unchanged"]=True
+                status=("VIRT_WEAR51_ORIGINAL_BIONIC_GUEST_LINKAGE_ONLY" if
+                        status=="VIRT_WEAR51_PROPERTY_STORAGE_ONLY" and markers["property_guest_linkage_verified"]
+                        else "REVIEW_REQUIRED")
             result.update(live,**markers,status=status,policy_loaded=True,enforcing_verified=True)
     except (OSError,ValueError,TypeError,KeyError,IndexError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
