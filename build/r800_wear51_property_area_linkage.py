@@ -16,6 +16,18 @@ from r800_wear51_sm_system import elf_interpreter
 from r800_wear51_apex_runtime import SYSTEM_PIN
 
 MARKER="r800-wear51-property-linkage: symbols=6 provider=original-libc"
+GUEST_INTERP="/apex/com.android.runtime/bin/linker"
+PROBE_PATH="/system/bin/property-area-probe"
+CONFIG_PATH="/linkerconfig/ld.config.txt"
+CONFIG=("dir.fixture = /system/bin\n[fixture]\n"
+        "namespace.default.isolated = true\n"
+        "namespace.default.search.paths = /apex/com.android.runtime/lib/bionic:/system/lib\n"
+        "namespace.default.permitted.paths = /apex/com.android.runtime/lib/bionic:/system/lib\n")
+def runtime_path(name):
+    if name not in RUNTIME:
+        raise ValueError("Unexpected runtime member")
+    return (GUEST_INTERP if name=="linker" else "/system/lib/"+name
+            if name in SYSTEM_RUNTIME_LIBS else "/apex/com.android.runtime/lib/bionic/"+name)
 
 def runtime_binding(original,source):
     """Project only the required fields from the same donor audit, not a second extract."""
@@ -68,7 +80,7 @@ def run(probe_dir,runtime,evidence,source):
         storage.get("enforcing_verified") is not True or storage.get("property_info_sha256")!=intake["property_info"]["property_info_sha256"]):
         raise ValueError("Same-head live property storage prerequisite missing")
     probe,meta=check(probe_dir/"property-area-probe")
-    if sha(probe)!=compiled["probe_sha256"] or elf_interpreter(probe)!="/system/bin/linker":
+    if sha(probe)!=compiled["probe_sha256"] or elf_interpreter(probe)!=GUEST_INTERP:
         raise ValueError("Diagnostic ELF mismatch")
     linker,linker_meta=check(runtime/"linker")
     runtime_dependencies("property-area-probe",meta,linker_meta["soname"])
@@ -83,21 +95,14 @@ def run(probe_dir,runtime,evidence,source):
             if sha(blob)!=pins[name]:
                 raise ValueError("Runtime digest mismatch: "+name)
             runtime_dependencies(name,info,linker_meta["soname"])
-            rel=("apex/com.android.runtime/bin/linker" if name=="linker" else
-                 "system/lib/"+name if name in SYSTEM_RUNTIME_LIBS else
-                 "apex/com.android.runtime/lib/bionic/"+name)
+            rel=runtime_path(name).lstrip("/")
             target=root/rel
             target.write_bytes(blob)
             target.chmod(0o555 if name=="linker" else 0o444)
-        (root/"system/bin/linker").symlink_to("../../apex/com.android.runtime/bin/linker")
         target=root/"system/bin/property-area-probe"
         target.write_bytes(probe)
         target.chmod(0o555)
-        config=("dir.fixture = /system/bin\n[fixture]\n"
-                "namespace.default.isolated = true\n"
-                "namespace.default.search.paths = /apex/com.android.runtime/lib/bionic:/system/lib\n"
-                "namespace.default.permitted.paths = /apex/com.android.runtime/lib/bionic:/system/lib\n")
-        (root/"linkerconfig/ld.config.txt").write_text(config)
+        (root/CONFIG_PATH.lstrip("/")).write_text(CONFIG)
         def snapshot():
             return {p.relative_to(root).as_posix():("symlink:"+os.readlink(p) if p.is_symlink() else sha(p.read_bytes()))
                     for p in root.rglob("*") if p.is_file() or p.is_symlink()}

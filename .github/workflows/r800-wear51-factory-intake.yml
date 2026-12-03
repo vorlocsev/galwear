@@ -21,6 +21,8 @@ on:
       - src/android/wear51-property-area-probe.c
       - build/r800_wear51_property_area_compile.py
       - build/r800_wear51_property_area_linkage.py
+      - build/r800_wear51_property_runtime_payload.py
+      - tests/test_r800_wear51_property_runtime_payload.py
       - tests/test_r800_wear51_property_area_linkage.py
       - tests/test_r800_wear51_property_intake.py
       - build/r800_wear51_selinux_compile.py
@@ -128,6 +130,8 @@ jobs:
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_property_intake.py' -v
       - name: Verify bounded property linkage evidence
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_property_area_linkage.py' -v
+      - name: Verify property runtime payload label binding
+        run: python3 -m unittest discover -s tests -p 'test_r800_wear51_property_runtime_payload.py' -v
       - name: Verify original selected CIL compile contract
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_selinux_compile.py' -v
       - name: Verify original policy boot contract
@@ -396,6 +400,9 @@ jobs:
                   from r800_wear51_property_area_linkage import runtime_binding
                   (evidence/"property-runtime-binding.json").write_text(
                       json.dumps(runtime_binding(result,source),indent=2,sort_keys=True)+"\n")
+                  from r800_wear51_property_runtime_payload import label_binding
+                  (evidence/"property-payload-labels.json").write_text(
+                      json.dumps(label_binding(result,source),indent=2,sort_keys=True)+"\n")
                   sm=result["zygote_intake"]["service_manager_intake"]
                   (evidence/"service-manager-intake.json").write_text(json.dumps(sm,indent=2,sort_keys=True)+"\n")
                   print("WEAR51_SERVICE_MANAGER_INTAKE",json.dumps({k:v for k,v in sm.items() if k!="graph"},sort_keys=True))
@@ -957,6 +964,13 @@ jobs:
           root="$RUNNER_TEMP/wear51-intake"
           evidence="$RUNNER_TEMP/wear51-evidence"
           python3 build/r800_wear51_property_area_linkage.py --probe-dir "$root/property-area-probe" --runtime "$root/wear51-bionic" --evidence "$evidence" --source-sha "$GITHUB_SHA"
+      - name: Stage read-only original Bionic diagnostic disk
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/wear51-intake"
+          evidence="$RUNNER_TEMP/wear51-evidence"
+          python3 build/r800_wear51_property_runtime_payload.py --probe-dir "$root/property-area-probe" --runtime "$root/wear51-bionic" --evidence "$evidence" --output "$root/property-runtime-payload" --source-sha "$GITHUB_SHA"
       - name: Remove original and extracted binary images
         if: always()
         shell: bash
@@ -992,6 +1006,8 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json
+            ${{ runner.temp }}/wear51-evidence/property-payload-labels.json
+            ${{ runner.temp }}/wear51-evidence/property-runtime-payload.json
             ${{ runner.temp }}/wear51-evidence/selinux-compile.json
             ${{ runner.temp }}/wear51-evidence/selinux-init-permissions.json
             ${{ runner.temp }}/wear51-evidence/selinux-boot.json

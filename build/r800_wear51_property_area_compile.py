@@ -27,7 +27,9 @@ def compile_probe(ndk,output,source):
     output.mkdir()
     target=output/"property-area-probe"
     subprocess.run([str(cc),"-std=gnu11","-O2","-Wall","-Wextra","-Werror",
-                    "-fPIE","-pie","-Wl,--no-undefined",str(driver),"-ldl","-o",str(target)],
+                    "-fPIE","-pie","-Wl,--no-undefined",
+                    "-Wl,--dynamic-linker=/apex/com.android.runtime/bin/linker",
+                    str(driver),"-ldl","-o",str(target)],
                    check=True,timeout=60)
     if not 0<target.stat().st_size<=1024*1024:
         raise ValueError("Probe ELF exceeds bound")
@@ -35,7 +37,7 @@ def compile_probe(ndk,output,source):
     elf=inspect(raw)
     interp=elf_interpreter(raw)
     if (elf["abi"]!="arm" or elf["elf_type"]!="ET_DYN" or not elf["has_dynamic"] or
-            interp!="/system/bin/linker" or not set(elf["needed"])<= {"libc.so","libdl.so","libm.so"} or
+            interp!="/apex/com.android.runtime/bin/linker" or not set(elf["needed"])<= {"libc.so","libdl.so","libm.so"} or
             "libc.so" not in elf["needed"]):
         raise ValueError("Unexpected diagnostic ELF ABI/dependency contract")
     checkout_sha(source)
