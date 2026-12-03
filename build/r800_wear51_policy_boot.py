@@ -237,7 +237,9 @@ def inspect_sm_prerequisites(log):
             "service_manager_started":False,"context_manager_registered":False,
             "original_libselinux_executed":False}
 
-def inspect_property_storage(log):
+def inspect_property_storage(log,create_mode="default"):
+    if create_mode not in ("default","device"):
+        raise ValueError("Invalid property storage creation mode")
     lines=log.replace(b"\r\n",b"\n").splitlines()
     markers=[line for line in lines if line.startswith(b"r800-property-storage:")]
     if len(markers)!=1 or not re.fullmatch(rb"r800-property-storage: exit=(?:[0-9]|1[0-9]|2[0-9]|3[01])",markers[0]):
@@ -264,7 +266,8 @@ def inspect_property_storage(log):
                 raise ValueError("Unexpected unmodified directory label")
     creation=[line for line in lines if line.startswith(b"r800-property-create:")]
     expected=[b"r800-property-create: directory-fscreate=PASS child-exit=0",
-              b"r800-property-create: file-default-create=PASS child-exit=0"]
+              b"r800-property-create: file-device-fscreate=PASS child-exit=0" if create_mode=="device"
+              else b"r800-property-create: file-default-create=PASS child-exit=0"]
     if creation!=expected[:len(creation)] or len(creation)>2:
         raise ValueError("Invalid property creation observations")
     if any(not lines.index(start)<lines.index(x)<lines.index(markers[0]) for x in creation):
@@ -280,6 +283,9 @@ def inspect_property_storage(log):
         if (not file_initial or len(files)>2 or creation!=expected or not final or
                 not lines.index(creation[1])<lines.index(files[0])<lines.index(markers[0])):
             raise ValueError("Invalid property file initial observation")
+        if create_mode=="device" and file_initial[1]!=b"u:object_r:device:s0":
+            if code!=29 or len(files)!=1:
+                raise ValueError("Unexpected device creation context")
         if len(files)==2:
             file_final=re.fullmatch(rb"r800-property-file: final=property_info restore=([01])",files[1])
             if not file_final or not lines.index(files[0])<lines.index(files[1])<lines.index(markers[0]):
@@ -296,14 +302,15 @@ def inspect_property_storage(log):
             "property_directory_label_verified":final is not None,
             "property_directory_restore_performed":bool(int(final[1])) if final else None,
             "property_directory_fscreate_verified":len(creation)>=1,
-            "property_file_fscreate_verified":False,
-            "property_file_default_create_verified":len(creation)==2,
+            "property_file_fscreate_verified":create_mode=="device" and len(creation)==2 and file_initial is not None and file_initial[1]==b"u:object_r:device:s0",
+            "property_file_default_create_verified":create_mode=="default" and len(creation)==2,
+            "property_file_create_mode":create_mode,
             "property_file_initial_context":file_initial[1].decode("ascii") if file_initial else None,
             "property_file_label_verified":file_final is not None,
             "property_file_restore_performed":bool(int(file_final[1])) if file_final else None,
             "property_area_initialized":False,"property_service_ready_verified":False}
 
-def experiment_init_transition(inventory,root,inputs,permissions,*,profile="property",sm_prerequisites=False,ueventd_creation=False,dev_root_label=False,property_input=None):
+def experiment_init_transition(inventory,root,inputs,permissions,*,profile="property",sm_prerequisites=False,ueventd_creation=False,dev_root_label=False,property_input=None,property_create_mode="default",property_control=None):
     result={"status":"REVIEW_REQUIRED","source_sha":inventory["source_sha"],
             "factory_sha256":inventory["factory_sha256"],"init_domain_entered":False,
             "policy_loaded":False,"enforcing_verified":False,"android_init_started":False,
@@ -388,7 +395,28 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                 property_storage=True)
             result.update(property_info_sha256=sha(blob),property_storage_labels=labels,
                           property_area_initialized=False,property_service_ready_verified=False)
+            if property_create_mode not in ("default","device"):
+                raise ValueError("Unknown property creation mode")
+            if property_create_mode=="device":
+                from r800_wear51_property_intake import PROPERTY_DEVICE_FILE_RULES
+                preflight=property_report["property_policy_preflight"]
+                observed={(r["source"],r["target"],r["class"],r["permission"])
+                          for r in preflight["rules"] if r.get("unconditional_rule_observed") is True}
+                if not set(PROPERTY_DEVICE_FILE_RULES)<=observed:
+                    raise ValueError("Original policy does not confirm device file creation/restore permissions")
+                prior=property_control or {}
+                if (prior.get("status")!="REVIEW_REQUIRED" or prior.get("property_storage_exit")!=31 or
+                        prior.get("property_file_initial_context")!="u:object_r:properties_device:s0" or
+                        prior.get("property_file_default_create_verified") is not True or
+                        prior.get("enforcing_verified") is not True or
+                        prior.get("source_sha")!=inventory["source_sha"] or
+                        prior.get("policy_sha256")!=sha(raw) or prior.get("property_info_sha256")!=sha(blob)):
+                    raise ValueError("Matching live default-create denial control required")
+            elif property_control is not None:
+                raise ValueError("Unexpected property creation control")
+            result["property_file_create_mode"]=property_create_mode
             extras={"galwear-property-mode":labels["/dev/__properties__/property_info"].encode("ascii"),
+                    "galwear-property-create-mode":property_create_mode.encode("ascii"),
                     "galwear-property-info":blob}
         archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",raw,extras)
         with tempfile.TemporaryDirectory(prefix="wear51-init-transition-",dir=root) as tmp:
@@ -428,7 +456,7 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                 if dev_root_label:
                     markers.update(inspect_dev_root_label(data))
                 if property_input is not None:
-                    markers.update(inspect_property_storage(data))
+                    markers.update(inspect_property_storage(data,property_create_mode))
             finally:
                 if log.is_file() and log.stat().st_size<=MAX_LOG:
                     result["console_tail"]=log.read_bytes()[-8192:].decode("utf-8","replace")

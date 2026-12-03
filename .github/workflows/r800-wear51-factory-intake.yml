@@ -587,6 +587,12 @@ jobs:
                       policy,cil_root,root/"system-guest",permissions,profile="compat-policy",
                       sm_prerequisites=True,ueventd_creation=True,dev_root_label=True,
                       property_input=(property_inputs,property_root/"property_info"))
+                  if booted["property_storage_comparison"].get("property_storage_exit")==31:
+                      booted["property_storage_device_comparison"]=experiment_init_transition(
+                          policy,cil_root,root/"system-guest",permissions,profile="compat-policy",
+                          sm_prerequisites=True,ueventd_creation=True,dev_root_label=True,
+                          property_input=(property_inputs,property_root/"property_info"),
+                          property_create_mode="device",property_control=booted["property_storage_comparison"])
               from r800_wear51_sm_disk_policy import experiment as disk_policy
               sm_report=json.loads((evidence/"service-manager-system.json").read_text())
               booted["original_sm_disk_policy_comparison"]=disk_policy(

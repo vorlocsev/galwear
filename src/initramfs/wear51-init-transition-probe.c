@@ -915,6 +915,8 @@ static int property_storage(int logfd)
     struct statfs fs;
     const char *context="u:object_r:property_info:s0";
     if (!read_equals("/galwear-property-mode",context)) return 1;
+    int device_mode=read_equals("/galwear-property-create-mode","device");
+    if (!device_mode && !read_equals("/galwear-property-create-mode","default")) return 1;
     /* A fresh child confines the requested creation context to one mkdir.
      * The kernel still checks the original policy, including create and
      * filesystem associate permissions. No relabel or policy modification. */
@@ -968,8 +970,9 @@ static int property_storage(int logfd)
     child=fork();
     if (child<0) return 24;
     if (!child) {
-        /* AOSP CreateSerializedPropertyInfo writes before restorecon.
-         * Leave the creation type to the unchanged kernel policy. */
+        /* Separate diagnostic comparison: request only the audited device
+         * type for creation, then restore the stock pathname type. */
+        if (device_mode && write_context("/proc/self/attr/fscreate","u:object_r:device:s0")) _exit(28);
         umask(0);
         int fd=open(dest,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0444);
         if (fd<0) _exit(7);
@@ -984,7 +987,9 @@ static int property_storage(int logfd)
     }
     if (waitpid(child,&status,0)!=child || !WIFEXITED(status)) return 26;
     if (WEXITSTATUS(status)) return WEXITSTATUS(status);
-    if (emit(logfd,"r800-property-create: file-default-create=PASS child-exit=0")) return 27;
+    if (emit(logfd,device_mode ?
+        "r800-property-create: file-device-fscreate=PASS child-exit=0" :
+        "r800-property-create: file-default-create=PASS child-exit=0")) return 27;
     memset(actual,0,sizeof(actual));
     nlabel=lgetxattr(dest,"security.selinux",actual,sizeof(actual)-1);
     if (nlabel<=0 || nlabel>=(ssize_t)sizeof(actual)) return 29;
@@ -996,6 +1001,7 @@ static int property_storage(int logfd)
     }
     snprintf(msg,sizeof(msg),"r800-property-file: initial=%s",actual);
     if (emit(logfd,msg)) return 30;
+    if (device_mode && !property_label_matches(dest,"u:object_r:device:s0")) return 29;
     /* Restore only the exact file context already validated from the donor.
      * A denied restore remains a failure, never a reason to weaken policy. */
     int restore=!property_label_matches(dest,context);

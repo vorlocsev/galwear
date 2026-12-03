@@ -48,6 +48,27 @@ class PolicyBoot(unittest.TestCase):
             with self.assertRaises(ValueError):
                 p.inspect_property_storage(bad)
 
+    def test_property_device_creation_is_separate_from_default(self):
+        start=b"r800-sm-prereq: observation-complete\n"
+        directory=(b"r800-property-create: directory-fscreate=PASS child-exit=0\n"
+                   b"r800-property-dir: initial=u:object_r:properties_device:s0 uid=0 gid=0 mode=0711\n"
+                   b"r800-property-dir: final=properties_device restore=0 mode=0711\n")
+        file=(b"r800-property-create: file-device-fscreate=PASS child-exit=0\n"
+              b"r800-property-file: initial=u:object_r:device:s0\n"
+              b"r800-property-file: final=property_info restore=1\n")
+        marker=b"r800-property-storage: exit=0\n"
+        report=p.inspect_property_storage(start+directory+file+marker,"device")
+        self.assertTrue(report["property_storage_verified"])
+        self.assertTrue(report["property_file_fscreate_verified"])
+        self.assertFalse(report["property_file_default_create_verified"])
+        self.assertFalse(report["property_area_initialized"])
+        with self.assertRaises(ValueError):
+            p.inspect_property_storage(start+directory+file+marker)
+        with self.assertRaises(ValueError):
+            p.inspect_property_storage(start+directory+file.replace(b"initial=u:object_r:device:s0",b"initial=u:object_r:properties_device:s0")+marker,"device")
+        with self.assertRaises(ValueError):
+            p.inspect_property_storage(start+directory+file+marker,"arbitrary")
+
     def test_hash_and_binding_required_before_launch(self):
         raw=struct.pack("<II",0xf97cff8c,8)+b"SE Linux"+struct.pack("<IIII",30,1,8,7)
         inv={"source_sha":"s","factory_sha256":"f","safe_to_flash":False,
