@@ -1094,12 +1094,14 @@ static int property_guest_linkage(int logfd)
         !property_label_matches("/linkerconfig/ld.config.txt","u:object_r:linkerconfig_file:s0")) return 1;
     if (launch_ueventd("null") || launch_ueventd("urandom")) return 2;
     if (emit(logfd,"r800-property-guest: devices=PASS labels=PASS")) return 3;
-    int fds[2];
+    int fds[2],execerr[2];
     if (pipe2(fds,O_CLOEXEC)) return 4;
+    if (pipe2(execerr,O_CLOEXEC)) { close(fds[0]); close(fds[1]); return 4; }
     pid_t pid=fork();
-    if (pid<0) return 5;
+    if (pid<0) { close(fds[0]); close(fds[1]); close(execerr[0]); close(execerr[1]); return 5; }
     if (!pid) {
         close(fds[0]);
+        close(execerr[0]);
         int input=open("/dev/null",O_RDONLY|O_CLOEXEC);
         if (input<0 || dup2(input,0)<0 || dup2(fds[1],1)<0 || dup2(fds[1],2)<0) _exit(80);
         if (input>2) close(input);
@@ -1107,18 +1109,31 @@ static int property_guest_linkage(int logfd)
         char *const args[]={PROP_PROBE,"--guest-linkage",NULL};
         char *const env[]={"ANDROID_ROOT=/system","ANDROID_RUNTIME_ROOT=/apex/com.android.runtime",NULL};
         execve(PROP_PROBE,args,env);
+        int saved_errno=errno;
+        if (write(execerr[1],&saved_errno,sizeof(saved_errno))!=(ssize_t)sizeof(saved_errno)) _exit(82);
         _exit(81);
     }
     close(fds[1]);
+    close(execerr[1]);
     int status;
-    if (waitpid(pid,&status,0)!=pid) return 6;
+    if (waitpid(pid,&status,0)!=pid) { close(fds[0]); close(execerr[0]); return 6; }
+    int exec_errno=0;
+    ssize_t err_bytes=read(execerr[0],&exec_errno,sizeof(exec_errno));
+    int err_close=close(execerr[0]);
+    if (err_close || (err_bytes!=0 && (err_bytes!=(ssize_t)sizeof(exec_errno) ||
+        exec_errno<1 || exec_errno>4095 || !WIFEXITED(status) || WEXITSTATUS(status)!=81))) {
+        close(fds[0]); return 7;
+    }
     char output[256]={0};
     ssize_t n=read(fds[0],output,sizeof(output)-1);
     if (close(fds[0])) return 7;
     if (!WIFEXITED(status) || WEXITSTATUS(status)) {
         char msg[100];
-        snprintf(msg,sizeof(msg),"r800-property-guest: child=%s code=%d",
-            WIFEXITED(status)?"exit":"signal",WIFEXITED(status)?WEXITSTATUS(status):WTERMSIG(status));
+        if (err_bytes==(ssize_t)sizeof(exec_errno))
+            snprintf(msg,sizeof(msg),"r800-property-guest: child=exit code=81 errno=%d",exec_errno);
+        else
+            snprintf(msg,sizeof(msg),"r800-property-guest: child=%s code=%d",
+                WIFEXITED(status)?"exit":"signal",WIFEXITED(status)?WEXITSTATUS(status):WTERMSIG(status));
         if (emit(logfd,msg)) return 3;
         return 8;
     }

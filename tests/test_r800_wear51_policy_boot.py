@@ -89,6 +89,25 @@ class PolicyBoot(unittest.TestCase):
             with self.assertRaises(ValueError):
                 p.inspect_property_guest_linkage(bad)
 
+    def test_property_guest_exec_errno_is_failure_only(self):
+        prefix=(b"r800-property-disk: PASS block-ro=1 ext4-ro=1 same-inode=1 nosuid=1 nodev=1\n"+
+                p.TRANSITION_MARKERS[0]+b"\nr800-property-storage: exit=0\n")
+        devices=b"r800-property-guest: devices=PASS labels=PASS\n"
+        child=b"r800-property-guest: child=exit code=81 errno=13\n"
+        end=b"r800-property-guest: exit=8\n"
+        result=p.inspect_property_guest_linkage(prefix+devices+child+end)
+        self.assertEqual(result["property_guest_exec_errno"],13)
+        self.assertFalse(result["property_guest_linkage_verified"])
+        self.assertFalse(result["property_area_initialized"])
+        for bad in (child.replace(b"errno=13",b"errno=0"),
+                    child.replace(b"errno=13",b"errno=4096"),
+                    child.replace(b"code=81",b"code=32"),child+child):
+            with self.assertRaises(ValueError):
+                p.inspect_property_guest_linkage(prefix+devices+bad+end)
+        for bad in (prefix+child+end,prefix+devices+child+end.replace(b"=8",b"=0")):
+            with self.assertRaises(ValueError):
+                p.inspect_property_guest_linkage(bad)
+
     def test_hash_and_binding_required_before_launch(self):
         raw=struct.pack("<II",0xf97cff8c,8)+b"SE Linux"+struct.pack("<IIII",30,1,8,7)
         inv={"source_sha":"s","factory_sha256":"f","safe_to_flash":False,

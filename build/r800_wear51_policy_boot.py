@@ -336,8 +336,15 @@ def inspect_property_guest_linkage(log):
         raise ValueError("Missing complete guest linkage evidence")
     if code and linked in rows:
         raise ValueError("Contradictory guest linkage evidence")
-    if len(rows)>3 or any(x!=devices and not re.fullmatch(rb"r800-property-guest: child=(?:exit|signal) code=[0-9]{1,3}",x)
-                             for x in rows[:-1] if x!=linked):
+    errno_rows=[x for x in rows[:-1] if b" errno=" in x]
+    if errno_rows:
+        match=re.fullmatch(rb"r800-property-guest: child=exit code=81 errno=([1-9][0-9]{0,3})",errno_rows[0])
+        if (len(errno_rows)!=1 or not match or int(match[1])>4095 or code!=8 or
+                rows!=[devices,errno_rows[0],rows[-1]]):
+            raise ValueError("Invalid property guest exec errno evidence")
+        result["property_guest_exec_errno"]=int(match[1])
+    elif len(rows)>3 or any(x!=devices and not re.fullmatch(rb"r800-property-guest: child=(?:exit|signal) code=[0-9]{1,3}",x)
+                               for x in rows[:-1] if x!=linked):
         raise ValueError("Unexpected guest linkage marker")
     result.update(property_guest_linkage_exit=code,property_guest_linkage_verified=code==0,
                   property_guest_symbols_resolved=6 if code==0 else 0)
