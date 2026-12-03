@@ -910,7 +910,7 @@ static int property_disk_prepare(void)
     if (!read_equals("/galwear-property-guest-mode","linkage") ||
         mount("devtmpfs","/dev","devtmpfs",MS_NOSUID|MS_NOEXEC,NULL) ||
         mkdir("/mnt",0755) || mkdir(PROP_ROOT,0755)) return 1;
-    if (!read_equals("/sys/block/vda/serial","galwear-property_payload")) return 2;
+    if (!read_equals("/sys/block/vda/serial","galwear-property")) return 2;
     struct stat st;
     if (!lstat("/dev/vdb",&st) || errno!=ENOENT) return 2;
     int fd=open("/dev/vda",O_RDONLY|O_NOFOLLOW|O_CLOEXEC),ro=0;

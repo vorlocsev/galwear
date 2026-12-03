@@ -88,9 +88,13 @@ def command(image,archive,disks):
     for i,d in enumerate(disks):
         # JSON blockdev avoids comma-escaping and disallows arbitrary device arguments.
         node = "galwear"+str(i)
+        serial = "galwear-"+d["name"]
+        # VIRTIO_BLK_T_GET_ID can return only 20 bytes to the guest.
+        if not serial.isascii() or len(serial) > 20:
+            raise ValueError("Invalid virtio-blk serial length or encoding: "+serial)
         args += ["-blockdev",json.dumps({"driver":"raw","node-name":node,"read-only":True,
                   "file":{"driver":"file","filename":str(d["path"]),"read-only":True}}),
-                 "-device","virtio-blk-device,drive="+node+",serial=galwear-"+d["name"]]
+                 "-device","virtio-blk-device,drive="+node+",serial="+serial]
     return args
 
 

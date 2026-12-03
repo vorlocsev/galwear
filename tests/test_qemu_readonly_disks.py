@@ -27,6 +27,14 @@ class ReadOnlyDiskTests(unittest.TestCase):
             self.assertIs(block["file"]["read-only"],True)
         self.assertEqual(args.count("-blockdev"),2)
 
+    def test_virtio_serial_length(self):
+        for name in ("property", "x"*12):
+            args=a.command(Path("Image"),Path("initrd"),[{"name":name,"path":Path("/tmp/property.ext4")}])
+            self.assertIn("virtio-blk-device,drive=galwear0,serial=galwear-"+name,args)
+        for name in ("property_payload", "x"*13, "nonascii_\u00e9"):
+            with self.assertRaisesRegex(ValueError,"virtio-blk serial"):
+                a.command(Path("Image"),Path("initrd"),[{"name":name,"path":Path("/tmp/property.ext4")}])
+
     def test_exact_mount_evidence(self):
         r=a.inspect_console(LOG,DISKS)
         self.assertEqual(r["mounted_disk_count"],2)

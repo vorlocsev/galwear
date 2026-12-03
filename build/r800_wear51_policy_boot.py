@@ -502,7 +502,7 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
             try:
                 if property_payload is not None:
                     from r800_qemu_readonly_disks import command as disk_command
-                    args=disk_command(image,cpio,[{"name":"property_payload","path":image_path}])
+                    args=disk_command(image,cpio,[{"name":"property","path":image_path}])
                     args[args.index("-append")+1]+=" galwear.property_area=1"
                 else:
                     args=command(image,cpio)
