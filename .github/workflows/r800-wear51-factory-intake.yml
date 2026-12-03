@@ -27,6 +27,8 @@ on:
       - tests/test_r800_wear51_property_intake.py
       - build/r800_wear51_selinux_compile.py
       - build/r800_wear51_policy_boot.py
+      - build/r800_qemu_readonly_disks.py
+      - tests/test_qemu_readonly_disks.py
       - tests/test_r800_wear51_policy_boot.py
       - src/initramfs/android-stock-policy-probe.c
       - src/initramfs/wear51-init-transition-probe.c
@@ -86,11 +88,17 @@ jobs:
   factory-intake:
     if: github.repository == 'vorlocsev/galwear' && github.ref_name == 'development/r800-integration-20261127'
     runs-on: ubuntu-22.04
-    timeout-minutes: 80
+    # Cold kernel builds and original ART/SELinux diagnostics share this job.
+    # Keep a bounded budget with headroom for mandatory checks and cleanup.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Verify exact head and virtio disk contract before expensive work
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -m unittest discover -s tests -p 'test_qemu_readonly_disks.py' -v
       - name: Validate exact build archive selection
         run: python3 -m unittest discover -s tests -p 'test_r800_extract_wear51_factory.py' -v
       - name: Verify pure TBSS validation before inspecting original libraries
