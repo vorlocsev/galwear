@@ -20,6 +20,7 @@ on:
       - src/android/wear51-property-info.cpp
       - src/android/wear51-property-area-probe.c
       - build/r800_wear51_property_area_compile.py
+      - build/r800_wear51_property_area_linkage.py
       - tests/test_r800_wear51_property_intake.py
       - build/r800_wear51_selinux_compile.py
       - build/r800_wear51_policy_boot.py
@@ -661,6 +662,7 @@ jobs:
           rm -f "$archive"
           python3 build/r800_wear51_property_area_compile.py --ndk "$root/android-ndk-r27c" --source-sha "$GITHUB_SHA" --output "$root/property-area-probe"
           cp "$root/property-area-probe/property-area-compile.json" "$evidence/property-area-compile.json"
+          python3 build/r800_wear51_property_area_linkage.py --probe-dir "$root/property-area-probe" --runtime "$root/wear51-bionic" --evidence "$evidence" --source-sha "$GITHUB_SHA"
           git init "$root/tinyalsa"
           git -C "$root/tinyalsa" remote add origin https://github.com/tinyalsa/tinyalsa.git
           git -C "$root/tinyalsa" fetch --depth=1 origin 1c5fb68ced57d838f2b7ecd0c00bc1fefc9ab60d
@@ -976,6 +978,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/selinux-intake.json
             ${{ runner.temp }}/wear51-evidence/wear51-property-intake.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
+            ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/selinux-compile.json
             ${{ runner.temp }}/wear51-evidence/selinux-init-permissions.json
             ${{ runner.temp }}/wear51-evidence/selinux-boot.json

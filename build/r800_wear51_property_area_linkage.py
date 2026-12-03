@@ -1,0 +1,106 @@
+#!/usr/bin/env python3
+"""Read-only, isolated QEMU-user linkage check; not a Property Area runtime test."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+from r800_android_userspace_preflight import read_regular
+from r800_graphics_donor_binding import checkout_sha
+from r800_hal_dlopen_probe import check, runtime_dependencies, RUNTIME, SYSTEM_RUNTIME_LIBS, sha
+from r800_wear51_sm_system import elf_interpreter
+
+MARKER="r800-wear51-property-linkage: symbols=6 provider=original-libc"
+
+def run(probe_dir,runtime,evidence,source):
+    checkout_sha(source)
+    if os.geteuid()==0:
+        raise ValueError("Non-root execution required")
+    qemu=shutil.which("qemu-arm-static")
+    bwrap=shutil.which("bwrap")
+    if not qemu or not bwrap:
+        raise ValueError("Isolated QEMU runtime required")
+    probe_dir,runtime,evidence=map(Path,(probe_dir,runtime,evidence))
+    compiled=json.loads(read_regular(probe_dir/"property-area-compile.json",1024*1024))
+    pins=json.loads(read_regular(runtime/"runtime-manifest.json",1024*1024))
+    original=json.loads(read_regular(evidence/"apex-runtime.json",1024*1024))
+    intake=json.loads(read_regular(evidence/"wear51-property-intake.json",1024*1024))
+    boot=json.loads(read_regular(evidence/"selinux-boot.json",8*1024*1024))
+    storage=boot.get("property_storage_device_comparison",{})
+    if (compiled.get("status")!="WEAR51_PROPERTY_AREA_PROBE_COMPILED_ONLY" or
+        compiled.get("source_sha")!=source or compiled.get("safe_to_flash") is not False or
+        original.get("source_sha")!=source or original.get("status")!="WEAR51_MINIMAL_ARM32_RUNTIME_STATIC_ONLY" or
+        set(pins)!=set(RUNTIME) or any(not re.fullmatch(r"[a-f0-9]{64}",v) for v in pins.values()) or
+        pins!={k:v["sha256"] for k,v in original["minimal_runtime"]["files"].items()}):
+        raise ValueError("Original ARM32 runtime or compile provenance mismatch")
+    if (storage.get("status")!="VIRT_WEAR51_PROPERTY_STORAGE_ONLY" or
+        storage.get("source_sha")!=source or storage.get("property_storage_verified") is not True or
+        storage.get("enforcing_verified") is not True or storage.get("property_info_sha256")!=intake["property_info"]["property_info_sha256"]):
+        raise ValueError("Same-head live property storage prerequisite missing")
+    probe,meta=check(probe_dir/"property-area-probe")
+    if sha(probe)!=compiled["probe_sha256"] or elf_interpreter(probe)!="/system/bin/linker":
+        raise ValueError("Diagnostic ELF mismatch")
+    linker,linker_meta=check(runtime/"linker")
+    runtime_dependencies("property-area-probe",meta,linker_meta["soname"])
+    with tempfile.TemporaryDirectory(prefix="wear51-property-linkage-") as tmp:
+        root=Path(tmp)/"guest"
+        for name in ("system/bin","system/lib","dev","proc","linkerconfig",
+                     "apex/com.android.runtime/bin","apex/com.android.runtime/lib/bionic"):
+            (root/name).mkdir(parents=True,exist_ok=True)
+        (root/"qemu").touch()
+        for name in RUNTIME:
+            blob,info=check(runtime/name,name!="linker")
+            if sha(blob)!=pins[name]:
+                raise ValueError("Runtime digest mismatch: "+name)
+            runtime_dependencies(name,info,linker_meta["soname"])
+            rel=("apex/com.android.runtime/bin/linker" if name=="linker" else
+                 "system/lib/"+name if name in SYSTEM_RUNTIME_LIBS else
+                 "apex/com.android.runtime/lib/bionic/"+name)
+            target=root/rel
+            target.write_bytes(blob)
+            target.chmod(0o555 if name=="linker" else 0o444)
+        (root/"system/bin/linker").symlink_to("../../apex/com.android.runtime/bin/linker")
+        target=root/"system/bin/property-area-probe"
+        target.write_bytes(probe)
+        target.chmod(0o555)
+        config=("dir.fixture = /system/bin\n[fixture]\n"
+                "namespace.default.isolated = true\n"
+                "namespace.default.search.paths = /apex/com.android.runtime/lib/bionic:/system/lib\n"
+                "namespace.default.permitted.paths = /apex/com.android.runtime/lib/bionic:/system/lib\n")
+        (root/"linkerconfig/ld.config.txt").write_text(config)
+        def snapshot():
+            return {p.relative_to(root).as_posix():("symlink:"+os.readlink(p) if p.is_symlink() else sha(p.read_bytes()))
+                    for p in root.rglob("*") if p.is_file() or p.is_symlink()}
+        before=snapshot()
+        cmd=[bwrap,"--unshare-all","--die-with-parent","--new-session","--clearenv",
+             "--ro-bind",str(root),"/","--ro-bind",qemu,"/qemu","--dev","/dev",
+             "--proc","/proc","--chdir","/","/qemu","-cpu","max","-L","/",
+             "/system/bin/property-area-probe","--linkage-only"]
+        proc=subprocess.run(cmd,capture_output=True,text=True,timeout=30)
+        if snapshot()!=before:
+            raise ValueError("Read-only runtime changed")
+        if proc.returncode!=0 or proc.stdout.splitlines()!=[MARKER] or len(proc.stderr)>8192:
+            raise ValueError("Original Bionic linkage failed: exit="+str(proc.returncode)+
+                             " stderr="+proc.stderr[-2048:])
+    checkout_sha(source)
+    return {"status":"WEAR51_ORIGINAL_BIONIC_PROPERTY_LINKAGE_ONLY","source_sha":source,
+            "probe_sha256":compiled["probe_sha256"],"runtime_sha256":pins,
+            "property_info_sha256":storage["property_info_sha256"],
+            "symbols_resolved":6,"synthetic_linker_namespace":True,
+            "property_area_initialized":False,"property_service_ready_verified":False,
+            "android_init_started":False,"hardware_tested":False,"safe_to_flash":False}
+
+if __name__=="__main__":
+    p=argparse.ArgumentParser()
+    p.add_argument("--probe-dir",required=True)
+    p.add_argument("--runtime",required=True)
+    p.add_argument("--evidence",required=True)
+    p.add_argument("--source-sha",required=True)
+    a=p.parse_args()
+    result=run(a.probe_dir,a.runtime,a.evidence,a.source_sha)
+    print("WEAR51_PROPERTY_LINKAGE",json.dumps(result,sort_keys=True))
+    (Path(a.evidence)/"property-area-linkage.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")

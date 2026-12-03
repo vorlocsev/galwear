@@ -103,7 +103,26 @@ static int check(const prop_info *pi,const char *expected,uint32_t *serial) {
     *serial=o.serial;
     return o.calls==1 && o.match;
 }
+/* This mode only resolves symbols in the original runtime. It never calls
+ * any property writer and is deliberately separate from guest initialization. */
+static int linkage_only(void) {
+    const char *names[]={"__system_property_area_init","__system_property_add",
+        "__system_property_update","__system_property_find",
+        "__system_property_read_callback","__system_property_wait"};
+    for (size_t j=0;j<sizeof(names)/sizeof(names[0]);++j) {
+        void *address=dlsym(RTLD_DEFAULT,names[j]);
+        Dl_info info;
+        if (!address || !dladdr(address,&info) || !info.dli_fname ||
+            strcmp(info.dli_fname,"/apex/com.android.runtime/lib/bionic/libc.so")) {
+            fprintf(stderr,"property-linkage: unresolved index=%zu\n",j);
+            return 31;
+        }
+    }
+    puts("r800-wear51-property-linkage: symbols=6 provider=original-libc");
+    return 0;
+}
 int main(int argc,char **argv) {
+    if (argc==2 && !strcmp(argv[1],"--linkage-only")) return linkage_only();
     if (argc!=2 || getppid()!=1 || !virt_marker() || !safe_area()) return 20;
     if (!strcmp(argv[1],"--initialize")) {
         if (getuid()!=0 || getgid()!=0 || !exact_domain("u:r:init:s0") ||
