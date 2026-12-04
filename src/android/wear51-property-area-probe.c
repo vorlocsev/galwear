@@ -124,10 +124,15 @@ static int linkage_only(void) {
 int main(int argc,char **argv) {
     if (argc==2 && !strcmp(argv[1],"--linkage-only")) return linkage_only();
     if (argc==2 && !strcmp(argv[1],"--guest-linkage")) {
-        if (getppid()!=1 || getuid()!=0 || getgid()!=0 || !virt_marker() ||
-            !exact_domain("u:r:init:s0") || !enforcing() || !safe_area() ||
-            !absent(serial_path)) return 32;
-        return linkage_only();
+        /* Linkage is a read-only shell-domain test, not an init writer. */
+        if (getppid()!=1 || getuid()!=2000 || getgid()!=2000 ||
+            !exact_domain("u:r:shell:s0")) return 32;
+        if (!virt_marker()) return 33;
+        if (!enforcing()) return 34;
+        if (!safe_area() || !absent(serial_path)) return 35;
+        int rc=linkage_only();
+        if (!rc) puts("r800-wear51-property-domain: shell uid=2000");
+        return rc;
     }
     if (argc!=2 || getppid()!=1 || !virt_marker() || !safe_area()) return 20;
     if (!strcmp(argv[1],"--initialize")) {

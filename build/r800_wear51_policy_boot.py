@@ -312,7 +312,7 @@ def inspect_property_storage(log,create_mode="default"):
 
 def inspect_property_guest_linkage(log):
     lines=log.replace(b"\r\n",b"\n").splitlines()
-    disk=b"r800-property-disk: PASS block-ro=1 ext4-ro=1 same-inode=1 nosuid=1 nodev=1"
+    disk=b"r800-property-disk: PASS block-ro=1 ext4-ro=1 same-inode=1 backing-nosuid=1 system-nosuid=0 nodev=1"
     storage=b"r800-property-storage: exit=0"
     if lines.count(disk)!=1 or lines.index(disk)>=lines.index(TRANSITION_MARKERS[0]):
         raise ValueError("Missing ordered property disk evidence")
@@ -331,7 +331,7 @@ def inspect_property_guest_linkage(log):
         raise ValueError("Invalid property guest final marker")
     code=int(final[1])
     devices=b"r800-property-guest: devices=PASS labels=PASS"
-    linked=b"r800-property-guest: linkage=PASS symbols=6 child-exit=0"
+    linked=b"r800-property-guest: linkage=PASS symbols=6 child-exit=0 domain=shell uid=2000"
     if code==0 and rows!=[devices,linked,rows[-1]]:
         raise ValueError("Missing complete guest linkage evidence")
     if code and linked in rows:
@@ -347,7 +347,8 @@ def inspect_property_guest_linkage(log):
                                for x in rows[:-1] if x!=linked):
         raise ValueError("Unexpected guest linkage marker")
     result.update(property_guest_linkage_exit=code,property_guest_linkage_verified=code==0,
-                  property_guest_symbols_resolved=6 if code==0 else 0)
+                  property_guest_symbols_resolved=6 if code==0 else 0,
+                  property_guest_linkage_domain="shell" if code==0 else None)
     return result
 
 def experiment_init_transition(inventory,root,inputs,permissions,*,profile="property",sm_prerequisites=False,ueventd_creation=False,dev_root_label=False,property_input=None,property_create_mode="default",property_control=None,property_payload=None):
@@ -470,6 +471,12 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                     "galwear-property-create-mode":property_create_mode.encode("ascii"),
                     "galwear-property-info":blob}
         if property_payload is not None:
+            # Linkage alone does not require the privileged init domain.
+            shell_rules={("init","init","process","setexec"),("init","shell","process","transition"),
+                         ("init","shell_exec","file","execute"),("shell","shell_exec","file","entrypoint")}
+            if not shell_rules<=observed:
+                raise ValueError("Original init-to-shell transition rules not verified")
+            result["property_guest_init_execute_no_trans_observed"]=("init","init_exec","file","execute_no_trans") in observed
             from r800_wear51_property_runtime_payload import SIZE
             from r800_wear51_sm_labeled_image import stream_sha256
             payload,image_path,prior_storage=property_payload
@@ -478,6 +485,8 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                     payload.get("source_sha")!=inventory["source_sha"] or payload.get("safe_to_flash") is not False or
                     payload.get("policy_sha256")!=sha(raw) or payload.get("property_info_sha256")!=sha(blob) or
                     payload.get("image_bytes")!=SIZE or
+                    payload.get("diagnostic_domain")!="shell" or
+                    payload.get("labels",{}).get("/system/bin/property-area-probe")!="u:object_r:shell_exec:s0" or
                     not all(payload.get(k) is True for k in ("xattr_readback_verified","payload_readback_verified","ownership_readback_verified")) or
                     prior_storage.get("status")!="VIRT_WEAR51_PROPERTY_STORAGE_ONLY" or
                     prior_storage.get("source_sha")!=inventory["source_sha"] or
@@ -738,7 +747,9 @@ TRANSITION_ALLOW_CHECKS=(
     ("servicemanager","servicemanager","binder","call"),
     ("servicemanager","servicemanager","binder","transfer"),
     ("servicemanager","binder_device","chr_file","map"),
-)+tuple(rule for rule in SHELL_BINDER_REQUIRED if rule!=("init","init","process","setexec"))
+)+tuple(rule for rule in SHELL_BINDER_REQUIRED if rule!=("init","init","process","setexec"))+(
+    ("init","init_exec","file","execute_no_trans"),
+)
 
 def unconditional_allow(lines,klass,permission):
     pattern=re.compile(r"allow\s+\w+\s+\w+:"+re.escape(klass)+r"\s+(\{[^}]+\}|\w+)\s*;")

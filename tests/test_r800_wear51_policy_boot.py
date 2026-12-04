@@ -70,14 +70,17 @@ class PolicyBoot(unittest.TestCase):
             p.inspect_property_storage(start+directory+file+marker,"arbitrary")
 
     def test_property_guest_linkage_requires_complete_evidence(self):
-        disk=b"r800-property-disk: PASS block-ro=1 ext4-ro=1 same-inode=1 nosuid=1 nodev=1\n"
+        disk=b"r800-property-disk: PASS block-ro=1 ext4-ro=1 same-inode=1 backing-nosuid=1 system-nosuid=0 nodev=1\n"
         startup=p.TRANSITION_MARKERS[0]+b"\n"
         storage=b"r800-property-storage: exit=0\n"
         devices=b"r800-property-guest: devices=PASS labels=PASS\n"
-        linkage=b"r800-property-guest: linkage=PASS symbols=6 child-exit=0\n"
+        linkage=b"r800-property-guest: linkage=PASS symbols=6 child-exit=0 domain=shell uid=2000\n"
         end=b"r800-property-guest: exit=0\n"
         good=p.inspect_property_guest_linkage(disk+startup+storage+devices+linkage+end)
         self.assertTrue(good["property_guest_linkage_verified"])
+        self.assertEqual(good["property_guest_linkage_domain"],"shell")
+        with self.assertRaises(ValueError):
+            p.inspect_property_guest_linkage(disk+startup+storage+devices+linkage.replace(b" domain=shell uid=2000",b"")+end)
         self.assertFalse(good["property_area_initialized"])
         failed=p.inspect_property_guest_linkage(disk+startup+storage+devices+
             b"r800-property-guest: child=exit code=32\nr800-property-guest: exit=8\n")
@@ -90,7 +93,7 @@ class PolicyBoot(unittest.TestCase):
                 p.inspect_property_guest_linkage(bad)
 
     def test_property_guest_exec_errno_is_failure_only(self):
-        prefix=(b"r800-property-disk: PASS block-ro=1 ext4-ro=1 same-inode=1 nosuid=1 nodev=1\n"+
+        prefix=(b"r800-property-disk: PASS block-ro=1 ext4-ro=1 same-inode=1 backing-nosuid=1 system-nosuid=0 nodev=1\n"+
                 p.TRANSITION_MARKERS[0]+b"\nr800-property-storage: exit=0\n")
         devices=b"r800-property-guest: devices=PASS labels=PASS\n"
         child=b"r800-property-guest: child=exit code=81 errno=13\n"

@@ -925,8 +925,8 @@ static int property_disk_prepare(void)
         char path[128];
         snprintf(path,sizeof(path),"%s%s",PROP_ROOT,names[j]);
         if (mount(path,names[j],NULL,MS_BIND,NULL) ||
-            mount(NULL,names[j],NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NODEV|MS_NOSUID|
-                  (j==2?MS_NOEXEC:0),NULL)) return 5;
+            mount(NULL,names[j],NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NODEV|
+                  (j==0?0:MS_NOSUID)|(j==2?MS_NOEXEC:0),NULL)) return 5;
     }
     const char *mounts[]={PROP_ROOT,"/system","/apex","/linkerconfig"};
     const unsigned long all=ST_RDONLY|ST_NODEV|ST_NOSUID|ST_NOEXEC;
@@ -935,7 +935,7 @@ static int property_disk_prepare(void)
         struct statfs fs;
         if (statfs(mounts[j],&fs) || (unsigned long)fs.f_type!=0xef53UL ||
             statvfs(mounts[j],&vfs) ||
-            (vfs.f_flag&all)!=(j==0||j==3?all:all&~ST_NOEXEC)) return 6;
+            (vfs.f_flag&all)!=(j==0||j==3?all:j==1?all&~(ST_NOEXEC|ST_NOSUID):all&~ST_NOEXEC)) return 6;
     }
     const char *files[]={PROP_PROBE,PROP_INTERP,
         "/apex/com.android.runtime/lib/bionic/libc.so",
@@ -950,7 +950,7 @@ static int property_disk_prepare(void)
             a.st_dev!=b.st_dev || a.st_ino!=b.st_ino || b.st_uid!=0 || b.st_gid!=0 ||
             (b.st_mode&07777)!=(j<2?0555:0444)) return 7;
     }
-    puts("r800-property-disk: PASS block-ro=1 ext4-ro=1 same-inode=1 nosuid=1 nodev=1");
+    puts("r800-property-disk: PASS block-ro=1 ext4-ro=1 same-inode=1 backing-nosuid=1 system-nosuid=0 nodev=1");
     return 0;
 }
 #endif
@@ -1088,7 +1088,7 @@ static int property_storage(int logfd)
 #ifdef GALWEAR_WEAR51_PROPERTY_DISK
 static int property_guest_linkage(int logfd)
 {
-    if (!property_label_matches(PROP_PROBE,"u:object_r:init_exec:s0") ||
+    if (!property_label_matches(PROP_PROBE,"u:object_r:shell_exec:s0") ||
         !property_label_matches(PROP_INTERP,"u:object_r:system_linker_exec:s0") ||
         !property_label_matches("/apex/com.android.runtime/lib/bionic/libc.so","u:object_r:system_lib_file:s0") ||
         !property_label_matches("/linkerconfig/ld.config.txt","u:object_r:linkerconfig_file:s0")) return 1;
@@ -1108,6 +1108,8 @@ static int property_guest_linkage(int logfd)
         if (fds[1]>2) close(fds[1]);
         char *const args[]={PROP_PROBE,"--guest-linkage",NULL};
         char *const env[]={"ANDROID_ROOT=/system","ANDROID_RUNTIME_ROOT=/apex/com.android.runtime",NULL};
+        if (setgroups(0,NULL) || write_context("/proc/self/attr/exec","u:r:shell:s0") ||
+            setgid(2000) || setuid(2000)) _exit(83);
         execve(PROP_PROBE,args,env);
         int saved_errno=errno;
         if (write(execerr[1],&saved_errno,sizeof(saved_errno))!=(ssize_t)sizeof(saved_errno)) _exit(82);
@@ -1137,14 +1139,15 @@ static int property_guest_linkage(int logfd)
         if (emit(logfd,msg)) return 3;
         return 8;
     }
-    const char expected[]="r800-wear51-property-linkage: symbols=6 provider=original-libc\n";
+    const char expected[]="r800-wear51-property-linkage: symbols=6 provider=original-libc\n"
+                          "r800-wear51-property-domain: shell uid=2000\n";
     if (n!=(ssize_t)(sizeof(expected)-1) || memcmp(output,expected,sizeof(expected)-1)) return 9;
     if (!read_equals("/sys/fs/selinux/enforce","1") ||
         !read_equals("/proc/self/attr/current","u:r:init:s0")) return 10;
     struct stat st;
     if (lstat("/dev/__properties__/properties_serial",&st)!=-1 || errno!=ENOENT ||
         lstat("/dev/socket/property_service",&st)!=-1 || errno!=ENOENT) return 11;
-    return emit(logfd,"r800-property-guest: linkage=PASS symbols=6 child-exit=0") ? 3 : 0;
+    return emit(logfd,"r800-property-guest: linkage=PASS symbols=6 child-exit=0 domain=shell uid=2000") ? 3 : 0;
 }
 #endif
 #endif

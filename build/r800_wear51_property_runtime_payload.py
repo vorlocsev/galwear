@@ -79,7 +79,7 @@ def stage(probe_dir,runtime,evidence,output,source):
     labels=dict(label_report["labels"])
     # These two labels identify synthetic diagnostic objects, not donor inodes.
     labels["/"]=labels["/system"]
-    labels[PROBE_PATH]=storage["init_exec_context"]
+    labels[PROBE_PATH]="u:object_r:shell_exec:s0"
     if set(labels)!=paths() or not all(CONTEXT.fullmatch(x) for x in labels.values()):
         raise ValueError("Incomplete fixed diagnostic label set")
     payload={}
@@ -161,7 +161,7 @@ def stage(probe_dir,runtime,evidence,output,source):
             "member_sha256":{path:sha(raw) for path,raw in sorted(payload.items())},
             "labels":labels,"direct_pt_interp":GUEST_INTERP,
             "xattr_readback_verified":True,"ownership_readback_verified":True,
-            "payload_readback_verified":True,"synthetic_probe_label":True,
+            "payload_readback_verified":True,"synthetic_probe_label":True,"diagnostic_domain":"shell",
             "synthetic_linker_namespace":True,"guest_mounted":False,
             "property_area_initialized":False,"property_service_ready_verified":False,
             "android_init_started":False,"hardware_tested":False,"safe_to_flash":False}
