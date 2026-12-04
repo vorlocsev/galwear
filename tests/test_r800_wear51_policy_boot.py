@@ -111,6 +111,65 @@ class PolicyBoot(unittest.TestCase):
             with self.assertRaises(ValueError):
                 p.inspect_property_guest_linkage(bad)
 
+    def test_property_guest_transition_and_storage_rules_are_independent(self):
+        from r800_wear51_property_intake import PROPERTY_DEVICE_FILE_RULES
+        shell={("init","init","process","setexec"),("init","shell","process","transition"),
+               ("init","shell_exec","file","execute"),("shell","shell_exec","file","entrypoint")}
+        base=set(p.TRANSITION_ALLOW_CHECKS[:5])|p.UEVENTD_REQUIRED_RULES|p.DEV_ROOT_REQUIRED_RULES
+        missing=("shell","shell_exec","file","entrypoint")
+        def checks(rules):
+            return [dict(zip(("source","target","class","permission"),r),
+                         unconditional_rule_observed=True) for r in rules]
+        raw=b"original policy"
+        pin=p.sha(raw)
+        inv={"source_sha":"s","factory_sha256":"f"}
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            contexts=root/"original-plat-file-contexts"
+            contexts.write_bytes(b"/dev/binder -c u:object_r:binder_device:s0\n")
+            info=root/"property_info"
+            info.write_bytes(b"x"*24)
+            info_pin=p.sha(info.read_bytes())
+            property_report={"source_sha":"s","factory_sha256":"f",
+                "property_info":{"status":"AOSP15_PROPERTY_INFO_SERIALIZED_ONLY",
+                    "property_info_bytes":24,"property_info_sha256":info_pin},
+                "property_policy_preflight":{"policy_sha256":pin,
+                    "rules":checks(PROPERTY_DEVICE_FILE_RULES)}}
+            prior={"status":"REVIEW_REQUIRED","property_storage_exit":31,
+                "property_file_initial_context":"u:object_r:properties_device:s0",
+                "property_file_default_create_verified":True,"enforcing_verified":True,
+                "source_sha":"s","policy_sha256":pin,"property_info_sha256":info_pin}
+            labels={"/dev/__properties__":"u:object_r:properties_device:s0",
+                    "/dev/__properties__/property_info":"u:object_r:property_info:s0"}
+            def run(rules):
+                permissions={"status":"ORIGINAL_INIT_POLICY_RULES_OBSERVED_ONLY",
+                    "source_sha":"s","factory_sha256":"f","policy_sha256":pin,
+                    "checks":checks(rules),"transitions":[{"source":"kernel","executable":"init_exec",
+                        "target":"init","direct_transition_observed":True}]}
+                return p.experiment_init_transition(inv,root,root,permissions,
+                    profile="compat-policy-block",sm_prerequisites=True,ueventd_creation=True,
+                    dev_root_label=True,property_input=(property_report,info),
+                    property_create_mode="device",property_control=prior,
+                    property_payload=({},root/"not-a-real-image",{}))
+            with patch.object(p,"verified_blob",return_value=raw), \
+                 patch.object(p,"verified_transition_contexts",return_value={
+                     "platform_file_contexts_sha256":p.sha(contexts.read_bytes())}), \
+                 patch.object(p,"original_dev_root_context",return_value="u:object_r:device:s0"), \
+                 patch.object(p,"verify_baseline",return_value="kernel"), \
+                 patch.object(p,"read_bounded_json",return_value={}), \
+                 patch("r800_wear51_sm_disk_transport.verify_config"), \
+                 patch("r800_wear51_sm_labeled_image.resolve_labels",return_value=labels), \
+                 patch.object(p,"observe_boot") as boot:
+                good=run(base|shell)
+                self.assertEqual(good["missing_property_guest_shell_rules"],[])
+                self.assertFalse(good["property_guest_init_execute_no_trans_observed"])
+                self.assertEqual(good["reason"],"Same-head original storage and property payload evidence required")
+                property_report["property_policy_preflight"]["rules"]+=checks({missing})
+                bad=run((base|shell)-{missing})
+                self.assertEqual(bad["missing_property_guest_shell_rules"],[list(missing)])
+                self.assertEqual(bad["reason"],"Original init-to-shell transition rules not verified")
+                boot.assert_not_called()
+
     def test_hash_and_binding_required_before_launch(self):
         raw=struct.pack("<II",0xf97cff8c,8)+b"SE Linux"+struct.pack("<IIII",30,1,8,7)
         inv={"source_sha":"s","factory_sha256":"f","safe_to_flash":False,

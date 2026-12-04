@@ -374,23 +374,23 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
             raise ValueError("Block profile reserved for verified property disk")
         raw=verified_blob(inventory,root)
         required=set(TRANSITION_ALLOW_CHECKS[:5])
-        observed={(x["source"],x["target"],x["class"],x["permission"])
+        transition_rules={(x["source"],x["target"],x["class"],x["permission"])
                   for x in permissions["checks"] if x.get("unconditional_rule_observed") is True}
         if (permissions.get("status")!="ORIGINAL_INIT_POLICY_RULES_OBSERVED_ONLY"
                 or permissions.get("source_sha")!=inventory["source_sha"]
                 or permissions.get("factory_sha256")!=inventory["factory_sha256"]
-                or permissions.get("policy_sha256")!=sha(raw) or not required<=observed
+                or permissions.get("policy_sha256")!=sha(raw) or not required<=transition_rules
                 or not any(x.get("source")=="kernel" and x.get("executable")=="init_exec"
                            and x.get("target")=="init" and x.get("direct_transition_observed") is True
                            for x in permissions["transitions"])):
             raise ValueError("Matching original kernel-to-init rule evidence required")
         if ueventd_creation:
-            missing=UEVENTD_REQUIRED_RULES-observed
+            missing=UEVENTD_REQUIRED_RULES-transition_rules
             result["missing_ueventd_rules"]=[list(row) for row in sorted(missing)]
             if missing:
                 raise ValueError("Original policy does not confirm required ueventd rules")
         if dev_root_label:
-            missing=DEV_ROOT_REQUIRED_RULES-observed
+            missing=DEV_ROOT_REQUIRED_RULES-transition_rules
             result["missing_dev_root_rules"]=[list(row) for row in sorted(missing)]
             if missing:
                 raise ValueError("Original policy does not confirm required /dev root rules")
@@ -452,9 +452,9 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
             if property_create_mode=="device":
                 from r800_wear51_property_intake import PROPERTY_DEVICE_FILE_RULES
                 preflight=property_report["property_policy_preflight"]
-                observed={(r["source"],r["target"],r["class"],r["permission"])
+                property_rules={(r["source"],r["target"],r["class"],r["permission"])
                           for r in preflight["rules"] if r.get("unconditional_rule_observed") is True}
-                if not set(PROPERTY_DEVICE_FILE_RULES)<=observed:
+                if not set(PROPERTY_DEVICE_FILE_RULES)<=property_rules:
                     raise ValueError("Original policy does not confirm device file creation/restore permissions")
                 prior=property_control or {}
                 if (prior.get("status")!="REVIEW_REQUIRED" or prior.get("property_storage_exit")!=31 or
@@ -474,9 +474,11 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
             # Linkage alone does not require the privileged init domain.
             shell_rules={("init","init","process","setexec"),("init","shell","process","transition"),
                          ("init","shell_exec","file","execute"),("shell","shell_exec","file","entrypoint")}
-            if not shell_rules<=observed:
+            missing=shell_rules-transition_rules
+            result["missing_property_guest_shell_rules"]=[list(row) for row in sorted(missing)]
+            if missing:
                 raise ValueError("Original init-to-shell transition rules not verified")
-            result["property_guest_init_execute_no_trans_observed"]=("init","init_exec","file","execute_no_trans") in observed
+            result["property_guest_init_execute_no_trans_observed"]=("init","init_exec","file","execute_no_trans") in transition_rules
             from r800_wear51_property_runtime_payload import SIZE
             from r800_wear51_sm_labeled_image import stream_sha256
             payload,image_path,prior_storage=property_payload
