@@ -1158,7 +1158,8 @@ static int property_writer_label_control(int logfd)
  * Only an isolated child changes fscreate; PID1 never inherits it. */
 static int property_writer_device_control(int logfd)
 {
-    const char *path="/dev/__properties__/galwear-device-control";
+    const char *paths[]={"/dev/__properties__/galwear-device-serial-control",
+                         "/dev/__properties__/galwear-device-debug-control"};
     const char *targets[]={"u:object_r:properties_serial:s0","u:object_r:debug_prop:s0"};
     const char *names[]={"serial","debug"};
     struct stat st;
@@ -1166,6 +1167,7 @@ static int property_writer_device_control(int logfd)
         !read_equals("/proc/self/attr/current","u:r:init:s0") ||
         !property_label_matches("/dev/__properties__","u:object_r:properties_device:s0")) return 1;
     for (unsigned i=0;i<2;++i) {
+        const char *path=paths[i];
         if (lstat(path,&st)!=-1 || errno!=ENOENT) return 2;
         pid_t child=fork();
         if (child<0) return 2;
@@ -1191,10 +1193,27 @@ static int property_writer_device_control(int logfd)
         int stat_err=stat_rc ? errno : 0;
         int metadata_ok=!stat_rc && S_ISREG(st.st_mode) && !st.st_size &&
             st.st_uid==0 && st.st_gid==0 && (st.st_mode&07777)==0444;
+        dev_t before_dev=metadata_ok?st.st_dev:0;
+        ino_t before_ino=metadata_ok?st.st_ino:0;
         int unlink_rc=unlink(path);
         int unlink_err=unlink_rc ? errno : 0;
         int after_rc=lstat(path,&st);
         int after_err=after_rc ? errno : 0;
+        /* Stock policy forbids unlink of the serial type. Preserve only this
+         * exact negative control in disposable RAM; never alter its label
+         * or policy to remove it. The canonical serial path stays absent. */
+        struct statfs fs;
+        int retained=i==0 && err==0 && label_ok && metadata_ok &&
+            unlink_rc==-1 && unlink_err==EACCES && !after_rc &&
+            st.st_dev==before_dev && st.st_ino==before_ino &&
+            S_ISREG(st.st_mode) && !st.st_size && st.st_uid==0 && st.st_gid==0 &&
+            (st.st_mode&07777)==0444 && st.st_nlink==1 &&
+            !statfs(path,&fs) && (unsigned long)fs.f_type==0x01021994UL &&
+            property_label_matches(path,targets[i]);
+        if (retained) {
+            if (emit(logfd,"r800-property-device-label: target=serial initial=device errno=0 cleanup=DENIED_RETAINED unlink_errno=13 tmpfs=1")) return 5;
+            continue;
+        }
         if (!child_ok || !label_ok || !metadata_ok || unlink_rc ||
             after_rc!=-1 || after_err!=ENOENT) {
             char failure[200];

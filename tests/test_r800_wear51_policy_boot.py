@@ -142,6 +142,28 @@ class PolicyBoot(unittest.TestCase):
             with self.assertRaises(ValueError):
                 p.inspect_property_writer_labels(bad,device=True)
 
+    def test_retained_serial_is_distinct_from_cleanup(self):
+        default=b"r800-property-writer-label: exit=0\n"
+        serial=(b"r800-property-device-label: target=serial initial=device errno=0 "
+                b"cleanup=DENIED_RETAINED unlink_errno=13 tmpfs=1\n")
+        debug=b"r800-property-device-label: target=debug initial=device errno=0 cleanup=PASS\n"
+        end=b"r800-property-device-label: exit=0\n"
+        result=p.inspect_property_writer_labels(default+serial+debug+end,device=True)
+        self.assertTrue(result["property_writer_device_control_verified"])
+        self.assertTrue(result["property_writer_device_relabel_allowed"])
+        self.assertTrue(result["property_writer_serial_retained_in_tmpfs"])
+        self.assertTrue(result["property_writer_serial_unlink_denied"])
+        self.assertFalse(result["property_writer_device_cleanup_complete"])
+        self.assertNotIn("property_area_initialized",result)
+        for bad in (serial.replace(b"tmpfs=1",b"tmpfs=0"),
+                    serial.replace(b"unlink_errno=13",b"unlink_errno=1"),
+                    serial.replace(b"errno=0",b"errno=13"),
+                    serial.replace(b"target=serial",b"target=debug"),serial+serial):
+            with self.assertRaises(ValueError):
+                p.inspect_property_writer_labels(default+bad+debug+end,device=True)
+        with self.assertRaises(ValueError):
+            p.inspect_property_writer_labels(default+serial+end,device=True)
+
     def test_device_label_failure_preserves_stage_without_claiming_success(self):
         default=b"r800-property-writer-label: exit=0\n"
         fail=(b"r800-property-device-label: target=serial failure child=0 label=1 metadata=1 "

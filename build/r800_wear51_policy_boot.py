@@ -366,6 +366,10 @@ def inspect_property_writer_labels(log,*,device=False):
     allowed="property_writer_device_relabel_allowed" if device else "property_writer_default_relabel_allowed"
     initial=b"device" if device else b"properties_device"
     result={field+"_verified":False,field+"_outcomes":{},allowed:False}
+    if device:
+        result.update(property_writer_serial_retained_in_tmpfs=False,
+                      property_writer_serial_unlink_denied=False,
+                      property_writer_device_cleanup_complete=False)
     if not rows:
         if linked in lines:
             raise ValueError("Missing property writer label control")
@@ -385,6 +389,12 @@ def inspect_property_writer_labels(log,*,device=False):
         if match:
             outcomes[target]=int(match[1])
             continue
+        retained=(prefix+b" target=serial initial=device errno=0 cleanup=DENIED_RETAINED unlink_errno=13 tmpfs=1")
+        if device and target=="serial" and row==retained:
+            outcomes[target]=0
+            result.update(property_writer_serial_retained_in_tmpfs=True,
+                          property_writer_serial_unlink_denied=True)
+            continue
         failure=re.fullmatch(prefix+rb" target="+target.encode()+
             rb" failure child=([0-9]{1,3}) label=([01]) metadata=([01]) stat_errno=([0-9]{1,4}) unlink_errno=([0-9]{1,4}) after_errno=([0-9]{1,4})",row)
         if not device or not failure or code!=4 or row!=rows[-2]:
@@ -402,6 +412,8 @@ def inspect_property_writer_labels(log,*,device=False):
         raise ValueError("Incomplete property writer label control")
     result.update({field+"_exit":code,field+"_verified":code==0,
                    field+"_outcomes":outcomes,allowed:code==0 and all(v==0 for v in outcomes.values())})
+    if device:
+        result["property_writer_device_cleanup_complete"]=code==0 and not result["property_writer_serial_retained_in_tmpfs"]
     return result
 
 def experiment_init_transition(inventory,root,inputs,permissions,*,profile="property",sm_prerequisites=False,ueventd_creation=False,dev_root_label=False,property_input=None,property_create_mode="default",property_control=None,property_payload=None):
@@ -608,6 +620,16 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                     markers.update(inspect_property_guest_linkage(data))
                     markers.update(inspect_property_writer_labels(data))
                     markers.update(inspect_property_writer_labels(data,device=True))
+                    if markers["property_writer_serial_retained_in_tmpfs"]:
+                        # Accept this distinct negative observation only with
+                        # matching original policy evidence, never as cleanup.
+                        audit=property_report["property_policy_preflight"]
+                        rule=("init","properties_serial","file","unlink")
+                        rows=[r for r in audit["rules"] if
+                              (r["source"],r["target"],r["class"],r["permission"])==rule]
+                        if (len(rows)!=1 or rows[0].get("unconditional_rule_observed") is not False or
+                                list(rule) not in audit["writer_label_missing_rules"]):
+                            raise ValueError("Retained serial control lacks original unlink-denial audit")
             finally:
                 if log.is_file() and log.stat().st_size<=MAX_LOG:
                     result["console_tail"]=log.read_bytes()[-8192:].decode("utf-8","replace")
