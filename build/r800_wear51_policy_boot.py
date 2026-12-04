@@ -314,10 +314,13 @@ def inspect_property_guest_linkage(log):
     lines=log.replace(b"\r\n",b"\n").splitlines()
     disk=b"r800-property-disk: PASS block-ro=1 ext4-ro=1 same-inode=1 backing-nosuid=1 system-nosuid=0 nodev=1"
     storage=b"r800-property-storage: exit=0"
-    if lines.count(disk)!=1 or lines.index(disk)>=lines.index(TRANSITION_MARKERS[0]):
-        raise ValueError("Missing ordered property disk evidence")
+    platform=b"r800-property-platform: PASS cmdline=1 compatible=linux,dummy-virt"
+    if (lines.count(platform)!=1 or lines.count(disk)!=1 or
+            not lines.index(platform)<lines.index(disk)<lines.index(TRANSITION_MARKERS[0])):
+        raise ValueError("Missing ordered property platform/disk evidence")
     rows=[line for line in lines if line.startswith(b"r800-property-guest:")]
-    result={"property_guest_disk_verified":True,"property_guest_linkage_verified":False,
+    result={"property_guest_platform_verified_by_pid1":True,
+            "property_guest_disk_verified":True,"property_guest_linkage_verified":False,
             "property_area_initialized":False,"property_service_ready_verified":False}
     if not rows:
         if storage in lines:

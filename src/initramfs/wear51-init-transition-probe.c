@@ -905,8 +905,39 @@ static int launch_sm_diagnostic(int kmsg_probe)
 #define PROP_PROBE "/system/bin/property-area-probe"
 #define PROP_INTERP "/apex/com.android.runtime/bin/linker"
 
+/* PID1 verifies the platform before the original SELinux policy is loaded.
+ * The shell-domain linkage-only probe need not read privileged kernel files. */
+static ssize_t property_platform_read(const char *path,char *buf,size_t cap)
+{
+    int fd=open(path,O_RDONLY|O_CLOEXEC);
+    if (fd<0) return -1;
+    ssize_t n=read(fd,buf,cap);
+    if (close(fd) || n<=0 || (size_t)n>=cap) return -1;
+    return n;
+}
+
+static int property_platform_verify(void)
+{
+    char buf[4096],*save=NULL;
+    ssize_t n=property_platform_read("/proc/cmdline",buf,sizeof(buf));
+    if (n<0 || memchr(buf,0,(size_t)n)) return 0;
+    buf[n]=0;
+    unsigned tokens=0;
+    for (char *p=strtok_r(buf," \t\r\n",&save);p;p=strtok_r(NULL," \t\r\n",&save))
+        if (!strcmp(p,"galwear.property_area=1")) ++tokens;
+    if (tokens!=1) return 0;
+    n=property_platform_read("/proc/device-tree/compatible",buf,sizeof(buf));
+    if (n<0 || buf[n-1]!=0) return 0;
+    unsigned matches=0;
+    for (size_t off=0;off<(size_t)n;off+=strlen(buf+off)+1)
+        if (!strcmp(buf+off,"linux,dummy-virt")) ++matches;
+    return matches==1;
+}
+
 static int property_disk_prepare(void)
 {
+    if (!property_platform_verify()) return 8;
+    puts("r800-property-platform: PASS cmdline=1 compatible=linux,dummy-virt");
     if (!read_equals("/galwear-property-guest-mode","linkage") ||
         mount("devtmpfs","/dev","devtmpfs",MS_NOSUID|MS_NOEXEC,NULL) ||
         mkdir("/mnt",0755) || mkdir(PROP_ROOT,0755)) return 1;
@@ -1092,6 +1123,11 @@ static int property_guest_linkage(int logfd)
         !property_label_matches(PROP_INTERP,"u:object_r:system_linker_exec:s0") ||
         !property_label_matches("/apex/com.android.runtime/lib/bionic/libc.so","u:object_r:system_lib_file:s0") ||
         !property_label_matches("/linkerconfig/ld.config.txt","u:object_r:linkerconfig_file:s0")) return 1;
+    if (!read_equals("/sys/fs/selinux/enforce","1") ||
+        !read_equals("/proc/self/attr/current","u:r:init:s0")) return 10;
+    struct stat guard;
+    if (lstat("/dev/__properties__/properties_serial",&guard)!=-1 || errno!=ENOENT ||
+        lstat("/dev/socket/property_service",&guard)!=-1 || errno!=ENOENT) return 11;
     if (launch_ueventd("null") || launch_ueventd("urandom")) return 2;
     if (emit(logfd,"r800-property-guest: devices=PASS labels=PASS")) return 3;
     int fds[2],execerr[2];
