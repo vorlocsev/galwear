@@ -903,6 +903,7 @@ static int launch_sm_diagnostic(int kmsg_probe)
 #ifdef GALWEAR_WEAR51_PROPERTY_DISK
 #define PROP_ROOT "/mnt/property_payload"
 #define PROP_PROBE "/system/bin/property-area-probe"
+#define PROP_WRITER "/system/bin/property-writer-entry"
 #define PROP_INTERP "/apex/com.android.runtime/bin/linker"
 
 /* PID1 verifies the platform before the original SELinux policy is loaded.
@@ -938,7 +939,8 @@ static int property_disk_prepare(void)
 {
     if (!property_platform_verify()) return 8;
     puts("r800-property-platform: PASS cmdline=1 compatible=linux,dummy-virt");
-    if (!read_equals("/galwear-property-guest-mode","linkage") ||
+    if ((!read_equals("/galwear-property-guest-mode","linkage") &&
+         !read_equals("/galwear-property-guest-mode","writer-entry")) ||
         mount("devtmpfs","/dev","devtmpfs",MS_NOSUID|MS_NOEXEC,NULL) ||
         mkdir("/mnt",0755) || mkdir(PROP_ROOT,0755)) return 1;
     if (!read_equals("/sys/block/vda/serial","galwear-property")) return 2;
@@ -968,7 +970,7 @@ static int property_disk_prepare(void)
             statvfs(mounts[j],&vfs) ||
             (vfs.f_flag&all)!=(j==0||j==3?all:j==1?all&~(ST_NOEXEC|ST_NOSUID):all&~ST_NOEXEC)) return 6;
     }
-    const char *files[]={PROP_PROBE,PROP_INTERP,
+    const char *files[]={PROP_PROBE,PROP_INTERP,PROP_WRITER,
         "/apex/com.android.runtime/lib/bionic/libc.so",
         "/apex/com.android.runtime/lib/bionic/libdl.so",
         "/apex/com.android.runtime/lib/bionic/libm.so",
@@ -979,7 +981,7 @@ static int property_disk_prepare(void)
         snprintf(path,sizeof(path),"%s%s",PROP_ROOT,files[j]);
         if (lstat(path,&a) || lstat(files[j],&b) || !S_ISREG(b.st_mode) ||
             a.st_dev!=b.st_dev || a.st_ino!=b.st_ino || b.st_uid!=0 || b.st_gid!=0 ||
-            (b.st_mode&07777)!=(j<2?0555:0444)) return 7;
+            (b.st_mode&07777)!=(j<3?0555:0444)) return 7;
     }
     puts("r800-property-disk: PASS block-ro=1 ext4-ro=1 same-inode=1 backing-nosuid=1 system-nosuid=0 nodev=1");
     return 0;
@@ -1477,6 +1479,7 @@ int main(int argc, char **argv)
     if (mount("proc","/proc","proc",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL) ||
         mount("sysfs","/sys","sysfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)) return 3;
 #ifdef GALWEAR_WEAR51_PROPERTY_DISK
+    int writer_entry=read_equals("/galwear-property-guest-mode","writer-entry");
     int prop_disk=property_disk_prepare();
     if (prop_disk) { printf("r800-property-disk: FAIL exit=%d\n",prop_disk); return 8; }
 #endif
@@ -1510,6 +1513,14 @@ int main(int argc, char **argv)
     if (!read_equals("/sys/fs/selinux/enforce","1") || load_policy() ||
         !read_equals("/sys/fs/selinux/enforce","1") ||
         !read_equals("/proc/self/attr/current","u:r:kernel:s0")) return 4;
+#ifdef GALWEAR_WEAR51_PROPERTY_DISK
+    if (writer_entry) {
+        char *const writer_args[]={PROP_WRITER,"--writer-entry",NULL};
+        char *const writer_env[]={"ANDROID_ROOT=/system","ANDROID_RUNTIME_ROOT=/apex/com.android.runtime",NULL};
+        execve(PROP_WRITER,writer_args,writer_env);
+        return 80+(errno>0 && errno<128?errno:0);
+    }
+#endif
     if (label(TARGET,"u:object_r:init_exec:s0")) return 5;
 #ifdef GALWEAR_WEAR51_UEVENTD_BINDER
 #ifdef GALWEAR_WEAR51_DISK_POLICY

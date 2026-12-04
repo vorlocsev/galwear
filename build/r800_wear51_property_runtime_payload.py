@@ -17,11 +17,12 @@ from r800_wear51_property_area_linkage import (
 from r800_wear51_sm_system import elf_interpreter
 from r800_wear51_sm_labeled_image import stream_sha256, inspect_ext4_features
 
+WRITER_PATH="/system/bin/property-writer-entry"
 SIZE=32*1024**2
 CONTEXT=re.compile(r"u:object_r:[A-Za-z0-9_]+:s0")
 
 def paths():
-    files={runtime_path(name) for name in RUNTIME}|{PROBE_PATH,CONFIG_PATH}
+    files={runtime_path(name) for name in RUNTIME}|{PROBE_PATH,WRITER_PATH,CONFIG_PATH}
     return files|{str(parent) for path in files for parent in PurePosixPath(path).parents}
 
 def label_binding(original,source):
@@ -36,7 +37,7 @@ def label_binding(original,source):
     if not re.fullmatch(r"[a-f0-9]{64}",apex):
         raise ValueError("Invalid APEX payload digest")
     labels={}
-    for path in sorted(paths()-{"/",PROBE_PATH}):
+    for path in sorted(paths()-{"/",PROBE_PATH,WRITER_PATH}):
         if path.startswith("/apex/"):
             row=audit["original_apex_labels"][path]
             if (row["provider"]!="runtime" or row["source_image_sha256"]!=apex or
@@ -80,6 +81,7 @@ def stage(probe_dir,runtime,evidence,output,source):
     # These two labels identify synthetic diagnostic objects, not donor inodes.
     labels["/"]=labels["/system"]
     labels[PROBE_PATH]="u:object_r:shell_exec:s0"
+    labels[WRITER_PATH]="u:object_r:init_exec:s0"
     if set(labels)!=paths() or not all(CONTEXT.fullmatch(x) for x in labels.values()):
         raise ValueError("Incomplete fixed diagnostic label set")
     payload={}
@@ -95,6 +97,7 @@ def stage(probe_dir,runtime,evidence,output,source):
         raise ValueError("Unexpected direct interpreter probe")
     runtime_dependencies("property-area-probe",info,meta["soname"])
     payload[PROBE_PATH]=probe
+    payload[WRITER_PATH]=probe
     payload[CONFIG_PATH]=CONFIG.encode("ascii")
     if sum(map(len,payload.values()))>16*1024**2:
         raise ValueError("Property payload exceeds fixed budget")
@@ -104,7 +107,7 @@ def stage(probe_dir,runtime,evidence,output,source):
     output.mkdir(mode=0o700,exist_ok=False)
     tree=output/"tree"
     tree.mkdir(mode=0o755)
-    modes={path:(0o555 if path in (GUEST_INTERP,PROBE_PATH) else 0o444)
+    modes={path:(0o555 if path in (GUEST_INTERP,PROBE_PATH,WRITER_PATH) else 0o444)
            if path in payload else 0o755 for path in labels}
     for path in sorted(labels,key=lambda x:(x.count("/"),x)):
         target=tree/path.lstrip("/")
@@ -162,6 +165,7 @@ def stage(probe_dir,runtime,evidence,output,source):
             "labels":labels,"direct_pt_interp":GUEST_INTERP,
             "xattr_readback_verified":True,"ownership_readback_verified":True,
             "payload_readback_verified":True,"synthetic_probe_label":True,"diagnostic_domain":"shell",
+            "writer_entry_label":"u:object_r:init_exec:s0","writer_entry_sha256":sha(probe),
             "synthetic_linker_namespace":True,"guest_mounted":False,
             "property_area_initialized":False,"property_service_ready_verified":False,
             "android_init_started":False,"hardware_tested":False,"safe_to_flash":False}

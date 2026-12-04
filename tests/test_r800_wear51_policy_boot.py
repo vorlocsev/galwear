@@ -164,6 +164,24 @@ class PolicyBoot(unittest.TestCase):
         with self.assertRaises(ValueError):
             p.inspect_property_writer_labels(default+serial+end,device=True)
 
+    def test_dynamic_writer_entry_is_separate_from_property_area(self):
+        platform=b"r800-property-platform: PASS cmdline=1 compatible=linux,dummy-virt\n"
+        disk=b"r800-property-disk: PASS block-ro=1 ext4-ro=1 same-inode=1 backing-nosuid=1 system-nosuid=0 nodev=1\n"
+        transition=b"\n".join(p.TRANSITION_MARKERS)+b"\n"
+        entry=b"r800-property-writer-entry: PASS pid=1 abi=arm domain=init uid=0 symbols=6 area=not-initialized\n"
+        result=p.inspect_property_writer_entry(platform+disk+transition+entry)
+        self.assertTrue(result["property_writer_entry_verified"])
+        self.assertFalse(result["property_area_initialized"])
+        self.assertFalse(result["property_service_ready_verified"])
+        for bad in (disk+transition+entry,platform+disk+entry+transition,
+                    platform+disk+transition+entry+entry,
+                    platform+disk+transition+entry.replace(b"pid=1",b"pid=2"),
+                    platform+disk+transition+entry.replace(b"domain=init",b"domain=shell"),
+                    platform+disk+transition+entry+b"r800-property-storage: exit=0\n",
+                    platform+disk+transition+p.HEARTBEAT_PREFIX+b"00000001\n"+entry):
+            with self.assertRaises(ValueError):
+                p.inspect_property_writer_entry(bad)
+
     def test_device_label_failure_preserves_stage_without_claiming_success(self):
         default=b"r800-property-writer-label: exit=0\n"
         fail=(b"r800-property-device-label: target=serial failure child=0 label=1 metadata=1 "

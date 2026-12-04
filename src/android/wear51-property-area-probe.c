@@ -11,6 +11,9 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
+#include <sys/xattr.h>
+#include <sys/sysmacros.h>
+#include <time.h>
 #include <sys/system_properties.h>
 #include <unistd.h>
 
@@ -121,7 +124,43 @@ static int linkage_only(void) {
     puts("r800-wear51-property-linkage: symbols=6 provider=original-libc");
     return 0;
 }
+/* Dedicated disposable boot; only original-runtime entry, no property writes. */
+static int writer_entry(void) {
+    struct stat st;
+    struct statfs fs;
+    if (getpid()!=1 || getuid()!=0 || getgid()!=0 ||
+        !exact_domain("u:r:init:s0") || !enforcing() ||
+        statfs("/dev",&fs) || (unsigned long)fs.f_type!=0x01021994UL ||
+        !absent(serial_path) || !absent(socket_path)) return 40;
+    static const char context[]="u:object_r:kmsg_device:s0";
+    if (lsetxattr("/dev/kmsg","security.selinux",context,sizeof(context),0)) return 41;
+    char actual[128];
+    ssize_t size=lgetxattr("/dev/kmsg","security.selinux",actual,sizeof(actual));
+    if (size!=(ssize_t)sizeof(context) || memcmp(actual,context,sizeof(context))) return 42;
+    int fd=open("/dev/kmsg",O_WRONLY|O_NOFOLLOW|O_CLOEXEC);
+    if (fd<0 || fstat(fd,&st) || !S_ISCHR(st.st_mode) ||
+        major(st.st_rdev)!=1 || minor(st.st_rdev)!=11) return 43;
+    const char domain[]="<6>r800-wear51-transition: domain=u:r:init:s0 enforce=1\n";
+    const char transition[]="<6>r800-wear51-transition: PASS diagnostic-only stock-init=not-started\n";
+    if (write(fd,domain,sizeof(domain)-1)!=(ssize_t)(sizeof(domain)-1) ||
+        write(fd,transition,sizeof(transition)-1)!=(ssize_t)(sizeof(transition)-1)) return 44;
+    if (linkage_only()) return 45;
+    const char marker[]="<6>r800-property-writer-entry: PASS pid=1 abi=arm domain=init uid=0 symbols=6 area=not-initialized\n";
+    if (write(fd,marker,sizeof(marker)-1)!=(ssize_t)(sizeof(marker)-1)) return 46;
+    const struct timespec delay={5,0};
+    for (unsigned seq=1;seq!=0;){
+        if (nanosleep(&delay,NULL)) continue;
+        if (!enforcing() || !exact_domain("u:r:init:s0") ||
+            !absent(serial_path) || !absent(socket_path)) return 47;
+        char beat[100];
+        int n=snprintf(beat,sizeof(beat),"<6>r800-readonly-init: heartbeat %08x\n",seq++);
+        if (n<=0 || n>=(int)sizeof(beat) || write(fd,beat,(size_t)n)!=n) return 48;
+    }
+    return 49;
+}
+
 int main(int argc,char **argv) {
+    if (argc==2 && !strcmp(argv[1],"--writer-entry")) return writer_entry();
     if (argc==2 && !strcmp(argv[1],"--linkage-only")) return linkage_only();
     if (argc==2 && (!strcmp(argv[1],"--guest-linkage") ||
                     !strcmp(argv[1],"--guest-linkage-negative"))) {

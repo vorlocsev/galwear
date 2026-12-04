@@ -6,7 +6,7 @@ import r800_wear51_property_runtime_payload as m
 
 class PropertyPayload(unittest.TestCase):
     def fixture(self):
-        labels=m.paths()-{"/",m.PROBE_PATH}
+        labels=m.paths()-{"/",m.PROBE_PATH,m.WRITER_PATH}
         apex="b"*64
         audit={"status":"PRIVATE_SM_ORIGINAL_APEX_PLATFORM_LABELED_EXT4_READBACK_ONLY",
                "xattr_readback_verified":True,"payload_readback_verified":True,
@@ -26,7 +26,7 @@ class PropertyPayload(unittest.TestCase):
     def test_exact_source_label_binding(self):
         original,audit=self.fixture()
         result=m.label_binding(original,"a"*40)
-        self.assertEqual(set(result["labels"]),m.paths()-{"/",m.PROBE_PATH})
+        self.assertEqual(set(result["labels"]),m.paths()-{"/",m.PROBE_PATH,m.WRITER_PATH})
         self.assertFalse(result["probe_label_bound"])
         self.assertFalse(result["safe_to_flash"])
         audit["original_apex_labels"][m.GUEST_INTERP]["source_image_sha256"]="0"*64
