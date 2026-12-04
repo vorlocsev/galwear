@@ -421,6 +421,14 @@ def inspect_property_writer_entry(log):
     platform=b"r800-property-platform: PASS cmdline=1 compatible=linux,dummy-virt"
     disk=b"r800-property-disk: PASS block-ro=1 ext4-ro=1 same-inode=1 backing-nosuid=1 system-nosuid=0 nodev=1"
     marker=b"r800-property-writer-entry: PASS pid=1 abi=arm domain=init uid=0 symbols=6 area=not-initialized"
+    nodes=b"r800-property-writer-devices: nodes=PASS null=1 urandom=1 console=1"
+    labels=b"r800-property-writer-devices: labels=PASS null=1 urandom=1 console=1"
+    stdio=b"r800-property-writer-devices: console-fds=PASS"
+    if (lines.count(disk)!=1 or any(lines.count(x)!=1 for x in TRANSITION_MARKERS) or
+            [x for x in lines if x.startswith(b"r800-property-writer-devices:")]!=[nodes,labels,stdio] or
+            not lines.index(disk)<lines.index(nodes)<lines.index(TRANSITION_MARKERS[0])<
+                lines.index(labels)<lines.index(stdio)<lines.index(TRANSITION_MARKERS[1])):
+        raise ValueError("Invalid dynamic PID1 early device evidence")
     if (lines.count(platform)!=1 or lines.count(disk)!=1 or
             [x for x in lines if x.startswith(b"r800-property-writer-entry:")]!=[marker] or
             not lines.index(platform)<lines.index(disk)<lines.index(TRANSITION_MARKERS[0])<
@@ -430,6 +438,7 @@ def inspect_property_writer_entry(log):
                               b"r800-property-device-label:")) for x in lines)):
         raise ValueError("Invalid isolated dynamic PID1 entry evidence")
     return {"property_writer_entry_verified":True,"property_writer_entry_domain":"init",
+            "property_writer_early_device_labels_verified":True,
             "property_writer_entry_symbols_resolved":6,"property_area_initialized":False,
             "property_service_ready_verified":False}
 
@@ -872,7 +881,14 @@ TRANSITION_ALLOW_CHECKS=(
     ("servicemanager","binder_device","chr_file","map"),
 )+tuple(rule for rule in SHELL_BINDER_REQUIRED if rule!=("init","init","process","setexec"))+(
     ("init","init_exec","file","execute_no_trans"),
-)
+)+tuple(("kernel",target,"chr_file",perm)
+        for target,perm in (("tmpfs","relabelfrom"),("null_device","relabelto"),
+                            ("random_device","relabelto"),("console_device","open"),
+                            ("console_device","read"),("console_device","write"))
+)+tuple(("init",target,"chr_file",perm)
+        for target,perm in (("null_device","read"),("null_device","write"),
+                            ("random_device","open"),("random_device","read"),
+                            ("console_device","read")))
 
 def unconditional_allow(lines,klass,permission):
     pattern=re.compile(r"allow\s+\w+\s+\w+:"+re.escape(klass)+r"\s+(\{[^}]+\}|\w+)\s*;")

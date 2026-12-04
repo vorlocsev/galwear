@@ -935,6 +935,33 @@ static int property_platform_verify(void)
     return matches==1;
 }
 
+/* This early-device comparison is confined to the dynamic PID1 boot.
+ * Set the original Android device types under the unchanged loaded policy. */
+static int writer_early_devices(int loaded)
+{
+    static const char *paths[]={"/dev/null","/dev/urandom","/dev/console"};
+    static const char *contexts[]={"u:object_r:null_device:s0",
+        "u:object_r:random_device:s0","u:object_r:console_device:s0"};
+    static const unsigned minors[]={3,9,1}, majors[]={1,1,5};
+    static const mode_t modes[]={0666,0666,0600};
+    for (unsigned i=0;i<3;++i) {
+        struct stat st;
+        int rc=loaded?label(paths[i],contexts[i]):
+            (mknod(paths[i],S_IFCHR|modes[i],makedev(majors[i],minors[i])) ||
+             chmod(paths[i],modes[i]));
+        if (rc || lstat(paths[i],&st) || !S_ISCHR(st.st_mode) ||
+            major(st.st_rdev)!=majors[i] || minor(st.st_rdev)!=minors[i] ||
+            st.st_uid!=0 || st.st_gid!=0 || (st.st_mode&07777)!=modes[i]) {
+            printf("r800-property-writer-devices: FAIL stage=%s index=%u errno=%d\n",
+                   loaded?"label":"create",i,errno);
+            return 1;
+        }
+    }
+    puts(loaded?"r800-property-writer-devices: labels=PASS null=1 urandom=1 console=1":
+                "r800-property-writer-devices: nodes=PASS null=1 urandom=1 console=1");
+    return 0;
+}
+
 static int property_disk_prepare(void)
 {
     if (!property_platform_verify()) return 8;
@@ -1509,16 +1536,33 @@ int main(int argc, char **argv)
 #elif defined(GALWEAR_WEAR51_SM_PREREQUISITES)
     if (prepare_binder()) return 7;
 #endif
+#ifdef GALWEAR_WEAR51_PROPERTY_DISK
+    if (writer_entry && writer_early_devices(0)) return 9;
+#endif
     puts("r800-wear51-transition: tmpfs-dev=ready");
     if (!read_equals("/sys/fs/selinux/enforce","1") || load_policy() ||
         !read_equals("/sys/fs/selinux/enforce","1") ||
         !read_equals("/proc/self/attr/current","u:r:kernel:s0")) return 4;
 #ifdef GALWEAR_WEAR51_PROPERTY_DISK
     if (writer_entry) {
+        if (writer_early_devices(1)) return 10;
+        /* Give the dynamic linker the correctly labeled guest console.
+         * The kernel still revalidates inherited descriptors at exec. */
+        int con=open("/dev/console",O_RDWR|O_NOFOLLOW|O_CLOEXEC);
+        if (con<0) {
+            printf("r800-property-writer-devices: FAIL stage=console errno=%d\n",errno);
+            return 11;
+        }
+        for (int i=0;i<3;++i)
+            if (dup2(con,i)<0 || fcntl(i,F_SETFD,0)<0) return 11;
+        if (con>2 && close(con)) return 11;
+        puts("r800-property-writer-devices: console-fds=PASS");
         char *const writer_args[]={PROP_WRITER,"--writer-entry",NULL};
         char *const writer_env[]={"ANDROID_ROOT=/system","ANDROID_RUNTIME_ROOT=/apex/com.android.runtime",NULL};
         execve(PROP_WRITER,writer_args,writer_env);
-        return 80+(errno>0 && errno<128?errno:0);
+        int err=errno;
+        printf("r800-property-writer-devices: FAIL stage=exec errno=%d\n",err);
+        return 80+(err>0 && err<128?err:0);
     }
 #endif
     if (label(TARGET,"u:object_r:init_exec:s0")) return 5;
