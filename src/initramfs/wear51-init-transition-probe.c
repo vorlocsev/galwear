@@ -1117,6 +1117,46 @@ static int property_storage(int logfd)
     return 0;
 }
 #ifdef GALWEAR_WEAR51_PROPERTY_DISK
+static int property_guest_child(int logfd,int negative)
+{
+    int execerr[2];
+    if (pipe2(execerr,O_CLOEXEC)) return 4;
+    pid_t pid=fork();
+    if (pid<0) { close(execerr[0]); close(execerr[1]); return 5; }
+    if (!pid) {
+        close(execerr[0]);
+        int input=open("/dev/null",O_RDWR|O_CLOEXEC);
+        if (input<0) _exit(80);
+        for (int i=0;i<3;++i)
+            if (dup2(input,i)<0 || fcntl(i,F_SETFD,0)<0) _exit(80);
+        if (input>2) close(input);
+        char *const args[]={PROP_PROBE,negative?"--guest-linkage-negative":"--guest-linkage",NULL};
+        char *const env[]={"ANDROID_ROOT=/system","ANDROID_RUNTIME_ROOT=/apex/com.android.runtime",NULL};
+        if (setgroups(0,NULL) || write_context("/proc/self/attr/exec","u:r:shell:s0") ||
+            setgid(2000) || setuid(2000)) _exit(83);
+        execve(PROP_PROBE,args,env);
+        int saved_errno=errno;
+        if (write(execerr[1],&saved_errno,sizeof(saved_errno))!=(ssize_t)sizeof(saved_errno)) _exit(82);
+        _exit(81);
+    }
+    close(execerr[1]);
+    int status;
+    if (waitpid(pid,&status,0)!=pid) { close(execerr[0]); return 6; }
+    int exec_errno=0;
+    ssize_t err_bytes=read(execerr[0],&exec_errno,sizeof(exec_errno));
+    int err_close=close(execerr[0]);
+    if (err_close || (err_bytes!=0 && (err_bytes!=(ssize_t)sizeof(exec_errno) ||
+        exec_errno<1 || exec_errno>4095 || !WIFEXITED(status) || WEXITSTATUS(status)!=81))) return 7;
+    if (!err_bytes && WIFEXITED(status) && WEXITSTATUS(status)==(negative?71:70)) return 0;
+    char msg[128];
+    if (err_bytes==(ssize_t)sizeof(exec_errno))
+        snprintf(msg,sizeof(msg),"r800-property-guest: child=exit code=81 errno=%d",exec_errno);
+    else
+        snprintf(msg,sizeof(msg),"r800-property-guest: child=%s code=%d",
+            WIFEXITED(status)?"exit":"signal",WIFEXITED(status)?WEXITSTATUS(status):WTERMSIG(status));
+    return emit(logfd,msg) ? 3 : 8;
+}
+
 static int property_guest_linkage(int logfd)
 {
     if (!property_label_matches(PROP_PROBE,"u:object_r:shell_exec:s0") ||
@@ -1130,60 +1170,16 @@ static int property_guest_linkage(int logfd)
         lstat("/dev/socket/property_service",&guard)!=-1 || errno!=ENOENT) return 11;
     if (launch_ueventd("null") || launch_ueventd("urandom")) return 2;
     if (emit(logfd,"r800-property-guest: devices=PASS labels=PASS")) return 3;
-    int fds[2],execerr[2];
-    if (pipe2(fds,O_CLOEXEC)) return 4;
-    if (pipe2(execerr,O_CLOEXEC)) { close(fds[0]); close(fds[1]); return 4; }
-    pid_t pid=fork();
-    if (pid<0) { close(fds[0]); close(fds[1]); close(execerr[0]); close(execerr[1]); return 5; }
-    if (!pid) {
-        close(fds[0]);
-        close(execerr[0]);
-        int input=open("/dev/null",O_RDONLY|O_CLOEXEC);
-        if (input<0 || dup2(input,0)<0 || dup2(fds[1],1)<0 || dup2(fds[1],2)<0) _exit(80);
-        if (input>2) close(input);
-        if (fds[1]>2) close(fds[1]);
-        char *const args[]={PROP_PROBE,"--guest-linkage",NULL};
-        char *const env[]={"ANDROID_ROOT=/system","ANDROID_RUNTIME_ROOT=/apex/com.android.runtime",NULL};
-        if (setgroups(0,NULL) || write_context("/proc/self/attr/exec","u:r:shell:s0") ||
-            setgid(2000) || setuid(2000)) _exit(83);
-        execve(PROP_PROBE,args,env);
-        int saved_errno=errno;
-        if (write(execerr[1],&saved_errno,sizeof(saved_errno))!=(ssize_t)sizeof(saved_errno)) _exit(82);
-        _exit(81);
-    }
-    close(fds[1]);
-    close(execerr[1]);
-    int status;
-    if (waitpid(pid,&status,0)!=pid) { close(fds[0]); close(execerr[0]); return 6; }
-    int exec_errno=0;
-    ssize_t err_bytes=read(execerr[0],&exec_errno,sizeof(exec_errno));
-    int err_close=close(execerr[0]);
-    if (err_close || (err_bytes!=0 && (err_bytes!=(ssize_t)sizeof(exec_errno) ||
-        exec_errno<1 || exec_errno>4095 || !WIFEXITED(status) || WEXITSTATUS(status)!=81))) {
-        close(fds[0]); return 7;
-    }
-    char output[256]={0};
-    ssize_t n=read(fds[0],output,sizeof(output)-1);
-    if (close(fds[0])) return 7;
-    if (!WIFEXITED(status) || WEXITSTATUS(status)) {
-        char msg[100];
-        if (err_bytes==(ssize_t)sizeof(exec_errno))
-            snprintf(msg,sizeof(msg),"r800-property-guest: child=exit code=81 errno=%d",exec_errno);
-        else
-            snprintf(msg,sizeof(msg),"r800-property-guest: child=%s code=%d",
-                WIFEXITED(status)?"exit":"signal",WIFEXITED(status)?WEXITSTATUS(status):WTERMSIG(status));
-        if (emit(logfd,msg)) return 3;
-        return 8;
-    }
-    const char expected[]="r800-wear51-property-linkage: symbols=6 provider=original-libc\n"
-                          "r800-wear51-property-domain: shell uid=2000\n";
-    if (n!=(ssize_t)(sizeof(expected)-1) || memcmp(output,expected,sizeof(expected)-1)) return 9;
+    int child=property_guest_child(logfd,0);
+    if (child) return child;
+    child=property_guest_child(logfd,1);
+    if (child) return child;
     if (!read_equals("/sys/fs/selinux/enforce","1") ||
         !read_equals("/proc/self/attr/current","u:r:init:s0")) return 10;
     struct stat st;
     if (lstat("/dev/__properties__/properties_serial",&st)!=-1 || errno!=ENOENT ||
         lstat("/dev/socket/property_service",&st)!=-1 || errno!=ENOENT) return 11;
-    return emit(logfd,"r800-property-guest: linkage=PASS symbols=6 child-exit=0 domain=shell uid=2000") ? 3 : 0;
+    return emit(logfd,"r800-property-guest: linkage=PASS symbols=6 positive-exit=70 negative-exit=71 domain=shell uid=2000") ? 3 : 0;
 }
 #endif
 #endif

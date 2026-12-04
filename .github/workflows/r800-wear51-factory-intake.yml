@@ -1018,6 +1018,9 @@ jobs:
           (evidence/"property-guest-linkage.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
           print("WEAR51_PROPERTY_GUEST_LINKAGE",json.dumps(result,sort_keys=True))
           assert result["status"]=="VIRT_WEAR51_ORIGINAL_BIONIC_GUEST_LINKAGE_ONLY",result.get("reason",result.get("property_guest_linkage_exit"))
+          assert result["property_guest_negative_control_verified"] is True
+          assert result["property_guest_linkage_transport"]=="waitpid"
+          assert result["property_guest_symbols_resolved"]==6
           PY
       - name: Remove original and extracted binary images
         if: always()

@@ -334,7 +334,7 @@ def inspect_property_guest_linkage(log):
         raise ValueError("Invalid property guest final marker")
     code=int(final[1])
     devices=b"r800-property-guest: devices=PASS labels=PASS"
-    linked=b"r800-property-guest: linkage=PASS symbols=6 child-exit=0 domain=shell uid=2000"
+    linked=b"r800-property-guest: linkage=PASS symbols=6 positive-exit=70 negative-exit=71 domain=shell uid=2000"
     if code==0 and rows!=[devices,linked,rows[-1]]:
         raise ValueError("Missing complete guest linkage evidence")
     if code and linked in rows:
@@ -351,7 +351,9 @@ def inspect_property_guest_linkage(log):
         raise ValueError("Unexpected guest linkage marker")
     result.update(property_guest_linkage_exit=code,property_guest_linkage_verified=code==0,
                   property_guest_symbols_resolved=6 if code==0 else 0,
-                  property_guest_linkage_domain="shell" if code==0 else None)
+                  property_guest_linkage_domain="shell" if code==0 else None,
+                  property_guest_negative_control_verified=code==0,
+                  property_guest_linkage_transport="waitpid" if code==0 else None)
     return result
 
 def experiment_init_transition(inventory,root,inputs,permissions,*,profile="property",sm_prerequisites=False,ueventd_creation=False,dev_root_label=False,property_input=None,property_create_mode="default",property_control=None,property_payload=None):

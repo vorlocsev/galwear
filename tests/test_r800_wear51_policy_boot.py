@@ -75,7 +75,7 @@ class PolicyBoot(unittest.TestCase):
         startup=p.TRANSITION_MARKERS[0]+b"\n"
         storage=b"r800-property-storage: exit=0\n"
         devices=b"r800-property-guest: devices=PASS labels=PASS\n"
-        linkage=b"r800-property-guest: linkage=PASS symbols=6 child-exit=0 domain=shell uid=2000\n"
+        linkage=b"r800-property-guest: linkage=PASS symbols=6 positive-exit=70 negative-exit=71 domain=shell uid=2000\n"
         end=b"r800-property-guest: exit=0\n"
         good=p.inspect_property_guest_linkage(disk+startup+storage+devices+linkage+end)
         self.assertTrue(good["property_guest_linkage_verified"])
@@ -84,12 +84,20 @@ class PolicyBoot(unittest.TestCase):
             with self.assertRaises(ValueError):
                 p.inspect_property_guest_linkage(invalid+startup+storage+devices+linkage+end)
         self.assertEqual(good["property_guest_linkage_domain"],"shell")
+        self.assertTrue(good["property_guest_negative_control_verified"])
+        self.assertEqual(good["property_guest_linkage_transport"],"waitpid")
+        for invalid in (linkage.replace(b"negative-exit=71",b"negative-exit=70"),
+                        linkage.replace(b"positive-exit=70",b"positive-exit=0"),
+                        linkage.replace(b" negative-exit=71",b"")):
+            with self.assertRaises(ValueError):
+                p.inspect_property_guest_linkage(disk+startup+storage+devices+invalid+end)
         with self.assertRaises(ValueError):
             p.inspect_property_guest_linkage(disk+startup+storage+devices+linkage.replace(b" domain=shell uid=2000",b"")+end)
         self.assertFalse(good["property_area_initialized"])
         failed=p.inspect_property_guest_linkage(disk+startup+storage+devices+
             b"r800-property-guest: child=exit code=32\nr800-property-guest: exit=8\n")
         self.assertFalse(failed["property_guest_linkage_verified"])
+        self.assertFalse(failed["property_guest_negative_control_verified"])
         for bad in (startup+storage+devices+linkage+end,
                     disk+startup+storage+end,
                     disk+startup+storage+devices+linkage+end.replace(b"=0",b"=8"),

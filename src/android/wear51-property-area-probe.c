@@ -123,7 +123,8 @@ static int linkage_only(void) {
 }
 int main(int argc,char **argv) {
     if (argc==2 && !strcmp(argv[1],"--linkage-only")) return linkage_only();
-    if (argc==2 && !strcmp(argv[1],"--guest-linkage")) {
+    if (argc==2 && (!strcmp(argv[1],"--guest-linkage") ||
+                    !strcmp(argv[1],"--guest-linkage-negative"))) {
         /* Linkage is a read-only shell-domain test, not an init writer. */
         if (getppid()!=1 || getuid()!=2000 || getgid()!=2000 ||
             !exact_domain("u:r:shell:s0")) return 32;
@@ -131,8 +132,16 @@ int main(int argc,char **argv) {
          * state before launch and after exit. This branch only resolves symbols;
          * the independent VM and property writer guards below remain unchanged. */
         int rc=linkage_only();
-        if (!rc) puts("r800-wear51-property-domain: shell uid=2000");
-        return rc;
+        if (rc) return rc;
+        /* waitpid is independent of cross-domain stdout permissions.
+         * Neither the ordinary linker exit 0 nor a loader failure is PASS. */
+        if (!strcmp(argv[1],"--guest-linkage-negative")) {
+            dlerror();
+            void *unexpected=dlsym(RTLD_DEFAULT,"__galwear_property_missing_control_6f2a");
+            const char *error=dlerror();
+            return !unexpected && error ? 71 : 36;
+        }
+        return 70;
     }
     if (argc!=2 || getppid()!=1 || !virt_marker() || !safe_area()) return 20;
     if (!strcmp(argv[1],"--initialize")) {
