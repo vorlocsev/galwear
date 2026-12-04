@@ -338,6 +338,13 @@ PROPERTY_RULES=(
     ("shell","shell_prop","property_service","set"),
 )
 
+# Observations only: do not infer a runtime grant from a static allow rule.
+PROPERTY_WRITER_LABEL_RULES=(
+    ("init","device","file","relabelfrom"),
+    ("init","properties_device","file","relabelfrom"),
+)+tuple(("init",target,"file",perm) for target in ("properties_serial","debug_prop")
+         for perm in ("create","getattr","open","read","write","map","relabelto","unlink"))
+
 def property_policy_preflight(inventory,report,root,policy_root,tool=None):
     """Bind staged context bytes to the donor and observe original policy rules."""
     from pathlib import Path
@@ -373,7 +380,7 @@ def property_policy_preflight(inventory,report,root,policy_root,tool=None):
         with tempfile.TemporaryDirectory(prefix="wear51-property-policy-",dir=root) as tmp:
             binary=Path(tmp)/"policy"
             binary.write_bytes(policy)
-            for source,target,klass,perm in dict.fromkeys(PROPERTY_RULES+PROPERTY_STORAGE_CREATE_RULES+PROPERTY_DEVICE_FILE_RULES):
+            for source,target,klass,perm in dict.fromkeys(PROPERTY_RULES+PROPERTY_STORAGE_CREATE_RULES+PROPERTY_DEVICE_FILE_RULES+PROPERTY_WRITER_LABEL_RULES):
                 proc=subprocess.run([str(tool),"--allow","-s",source,"-t",target,
                     "-c",klass,"-p",perm,str(binary)],capture_output=True,text=True,timeout=30,check=True)
                 if len(proc.stdout)>1024*1024:
@@ -391,6 +398,10 @@ def property_policy_preflight(inventory,report,root,policy_root,tool=None):
         result["device_file_missing_rules"]=[
             [r["source"],r["target"],r["class"],r["permission"]] for r in result["rules"]
             if (r["source"],r["target"],r["class"],r["permission"]) in PROPERTY_DEVICE_FILE_RULES
+            and not r["unconditional_rule_observed"]]
+        result["writer_label_missing_rules"]=[
+            [r["source"],r["target"],r["class"],r["permission"]] for r in result["rules"]
+            if (r["source"],r["target"],r["class"],r["permission"]) in PROPERTY_WRITER_LABEL_RULES
             and not r["unconditional_rule_observed"]]
         result["status"]="ORIGINAL_PROPERTY_POLICY_RULES_OBSERVED_ONLY"
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:

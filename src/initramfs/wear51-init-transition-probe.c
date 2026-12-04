@@ -1185,11 +1185,25 @@ static int property_writer_device_control(int logfd)
         int status;
         if (waitpid(child,&status,0)!=child || !WIFEXITED(status)) return 3;
         int err=WEXITSTATUS(status);
-        int valid=(err==0 || err==EACCES || err==EPERM) &&
-            property_label_matches(path,err?"u:object_r:device:s0":targets[i]) &&
-            !lstat(path,&st) && S_ISREG(st.st_mode) && !st.st_size &&
+        int child_ok=err==0 || err==EACCES || err==EPERM;
+        int label_ok=child_ok && property_label_matches(path,err?"u:object_r:device:s0":targets[i]);
+        int stat_rc=lstat(path,&st);
+        int stat_err=stat_rc ? errno : 0;
+        int metadata_ok=!stat_rc && S_ISREG(st.st_mode) && !st.st_size &&
             st.st_uid==0 && st.st_gid==0 && (st.st_mode&07777)==0444;
-        if (unlink(path) || lstat(path,&st)!=-1 || errno!=ENOENT || !valid) return 4;
+        int unlink_rc=unlink(path);
+        int unlink_err=unlink_rc ? errno : 0;
+        int after_rc=lstat(path,&st);
+        int after_err=after_rc ? errno : 0;
+        if (!child_ok || !label_ok || !metadata_ok || unlink_rc ||
+            after_rc!=-1 || after_err!=ENOENT) {
+            char failure[200];
+            snprintf(failure,sizeof(failure),
+                "r800-property-device-label: target=%s failure child=%d label=%d metadata=%d stat_errno=%d unlink_errno=%d after_errno=%d",
+                names[i],err,label_ok,metadata_ok,stat_err,unlink_err,after_err);
+            if (emit(logfd,failure)) return 5;
+            return 4;
+        }
         char msg[160];
         snprintf(msg,sizeof(msg),"r800-property-device-label: target=%s initial=device errno=%d cleanup=PASS",names[i],err);
         if (emit(logfd,msg)) return 5;

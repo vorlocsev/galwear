@@ -382,9 +382,22 @@ def inspect_property_writer_labels(log,*,device=False):
     for target,row in zip(("serial","debug"),rows[:-1]):
         match=re.fullmatch(prefix+rb" target="+target.encode()+
             rb" initial="+initial+rb" errno=(0|1|13) cleanup=PASS",row)
-        if not match:
+        if match:
+            outcomes[target]=int(match[1])
+            continue
+        failure=re.fullmatch(prefix+rb" target="+target.encode()+
+            rb" failure child=([0-9]{1,3}) label=([01]) metadata=([01]) stat_errno=([0-9]{1,4}) unlink_errno=([0-9]{1,4}) after_errno=([0-9]{1,4})",row)
+        if not device or not failure or code!=4 or row!=rows[-2]:
             raise ValueError("Invalid property writer target evidence")
-        outcomes[target]=int(match[1])
+        child,label,metadata,stat_err,unlink_err,after_err=map(int,failure.groups())
+        if (child>255 or max(stat_err,unlink_err,after_err)>4095 or
+                (metadata and stat_err) or
+                (child in (0,1,13) and label and metadata and not unlink_err and after_err==2)):
+            raise ValueError("Contradictory property device failure")
+        result["property_writer_device_failure"]={
+            "target":target,"child_exit":child,"label_verified":bool(label),
+            "metadata_verified":bool(metadata),"stat_errno":stat_err,
+            "unlink_errno":unlink_err,"after_errno":after_err}
     if code==0 and set(outcomes)!={"serial","debug"}:
         raise ValueError("Incomplete property writer label control")
     result.update({field+"_exit":code,field+"_verified":code==0,

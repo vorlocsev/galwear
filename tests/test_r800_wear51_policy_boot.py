@@ -142,6 +142,26 @@ class PolicyBoot(unittest.TestCase):
             with self.assertRaises(ValueError):
                 p.inspect_property_writer_labels(bad,device=True)
 
+    def test_device_label_failure_preserves_stage_without_claiming_success(self):
+        default=b"r800-property-writer-label: exit=0\n"
+        fail=(b"r800-property-device-label: target=serial failure child=0 label=1 metadata=1 "
+              b"stat_errno=0 unlink_errno=13 after_errno=0\n")
+        end=b"r800-property-device-label: exit=4\n"
+        result=p.inspect_property_writer_labels(default+fail+end,device=True)
+        self.assertFalse(result["property_writer_device_control_verified"])
+        self.assertFalse(result["property_writer_device_relabel_allowed"])
+        self.assertEqual(result["property_writer_device_failure"]["unlink_errno"],13)
+        self.assertEqual(result["property_writer_device_failure"]["child_exit"],0)
+        self.assertEqual(result["property_writer_device_control_outcomes"],{})
+        for bad in (fail.replace(b"child=0",b"child=256"),
+                    fail.replace(b"stat_errno=0",b"stat_errno=13"),
+                    fail.replace(b"unlink_errno=13 after_errno=0",b"unlink_errno=0 after_errno=2"),
+                    fail.replace(b"target=serial",b"target=debug"),fail+fail):
+            with self.assertRaises(ValueError):
+                p.inspect_property_writer_labels(default+bad+end,device=True)
+        with self.assertRaises(ValueError):
+            p.inspect_property_writer_labels(default+fail+end.replace(b"exit=4",b"exit=0"),device=True)
+
     def test_property_guest_exec_errno_is_failure_only(self):
         prefix=(b"r800-property-platform: PASS cmdline=1 compatible=linux,dummy-virt\n"
                 b"r800-property-disk: PASS block-ro=1 ext4-ro=1 same-inode=1 backing-nosuid=1 system-nosuid=0 nodev=1\n"+
