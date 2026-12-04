@@ -1154,6 +1154,53 @@ static int property_writer_label_control(int logfd)
     return 0;
 }
 
+/* Compare an explicit creation context already used in property_storage.
+ * Only an isolated child changes fscreate; PID1 never inherits it. */
+static int property_writer_device_control(int logfd)
+{
+    const char *path="/dev/__properties__/galwear-device-control";
+    const char *targets[]={"u:object_r:properties_serial:s0","u:object_r:debug_prop:s0"};
+    const char *names[]={"serial","debug"};
+    struct stat st;
+    if (!read_equals("/sys/fs/selinux/enforce","1") ||
+        !read_equals("/proc/self/attr/current","u:r:init:s0") ||
+        !property_label_matches("/dev/__properties__","u:object_r:properties_device:s0")) return 1;
+    for (unsigned i=0;i<2;++i) {
+        if (lstat(path,&st)!=-1 || errno!=ENOENT) return 2;
+        pid_t child=fork();
+        if (child<0) return 2;
+        if (!child) {
+            if (write_context("/proc/self/attr/fscreate","u:object_r:device:s0")) _exit(80);
+            umask(0);
+            int fd=open(path,O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0444);
+            if (fd<0) _exit(81);
+            if (fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_size ||
+                st.st_uid!=0 || st.st_gid!=0 || (st.st_mode&07777)!=0444 ||
+                !property_label_matches(path,"u:object_r:device:s0")) _exit(82);
+            int rc=fsetxattr(fd,"security.selinux",targets[i],strlen(targets[i])+1,0);
+            int err=rc ? errno : 0;
+            if (close(fd) || (err!=0 && err!=EACCES && err!=EPERM)) _exit(83);
+            _exit(err);
+        }
+        int status;
+        if (waitpid(child,&status,0)!=child || !WIFEXITED(status)) return 3;
+        int err=WEXITSTATUS(status);
+        int valid=(err==0 || err==EACCES || err==EPERM) &&
+            property_label_matches(path,err?"u:object_r:device:s0":targets[i]) &&
+            !lstat(path,&st) && S_ISREG(st.st_mode) && !st.st_size &&
+            st.st_uid==0 && st.st_gid==0 && (st.st_mode&07777)==0444;
+        if (unlink(path) || lstat(path,&st)!=-1 || errno!=ENOENT || !valid) return 4;
+        char msg[160];
+        snprintf(msg,sizeof(msg),"r800-property-device-label: target=%s initial=device errno=%d cleanup=PASS",names[i],err);
+        if (emit(logfd,msg)) return 5;
+    }
+    if (!read_equals("/sys/fs/selinux/enforce","1") ||
+        !read_equals("/proc/self/attr/current","u:r:init:s0") ||
+        lstat("/dev/__properties__/properties_serial",&st)!=-1 || errno!=ENOENT ||
+        lstat("/dev/socket/property_service",&st)!=-1 || errno!=ENOENT) return 6;
+    return 0;
+}
+
 static int property_guest_child(int logfd,int negative)
 {
     int execerr[2];
@@ -1286,6 +1333,11 @@ static int second_stage(const char *minor_arg,char *labels)
                 int control=property_writer_label_control(fd);
                 snprintf(msg,sizeof(msg),"r800-property-writer-label: exit=%d",control);
                 if (emit(fd,msg)) return 53;
+                if (!control) {
+                    int device=property_writer_device_control(fd);
+                    snprintf(msg,sizeof(msg),"r800-property-device-label: exit=%d",device);
+                    if (emit(fd,msg)) return 53;
+                }
             }
         }
 #endif

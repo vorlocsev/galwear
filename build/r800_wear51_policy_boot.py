@@ -356,14 +356,16 @@ def inspect_property_guest_linkage(log):
                   property_guest_linkage_transport="waitpid" if code==0 else None)
     return result
 
-def inspect_property_writer_labels(log):
+def inspect_property_writer_labels(log,*,device=False):
     """Separate observation, not an initialized Bionic property area."""
     lines=log.replace(b"\r\n",b"\n").splitlines()
-    prefix=b"r800-property-writer-label:"
+    prefix=b"r800-property-device-label:" if device else b"r800-property-writer-label:"
     rows=[line for line in lines if line.startswith(prefix)]
-    linked=b"r800-property-guest: exit=0"
-    result={"property_writer_label_control_verified":False,
-            "property_writer_label_control_outcomes":{}}
+    linked=b"r800-property-writer-label: exit=0" if device else b"r800-property-guest: exit=0"
+    field="property_writer_device_control" if device else "property_writer_label_control"
+    allowed="property_writer_device_relabel_allowed" if device else "property_writer_default_relabel_allowed"
+    initial=b"device" if device else b"properties_device"
+    result={field+"_verified":False,field+"_outcomes":{},allowed:False}
     if not rows:
         if linked in lines:
             raise ValueError("Missing property writer label control")
@@ -372,23 +374,21 @@ def inspect_property_writer_labels(log):
             not all(lines.index(linked)<lines.index(x) for x in rows) or
             any(x.startswith(HEARTBEAT_PREFIX) for x in lines[:lines.index(rows[-1])])):
         raise ValueError("Invalid property writer label observation window")
-    final=re.fullmatch(rb"r800-property-writer-label: exit=([0-6])",rows[-1])
+    final=re.fullmatch(prefix+rb" exit=([0-6])",rows[-1])
     if not final:
         raise ValueError("Invalid property writer label final marker")
     code=int(final[1])
     outcomes={}
     for target,row in zip(("serial","debug"),rows[:-1]):
-        match=re.fullmatch(rb"r800-property-writer-label: target="+target.encode()+
-            rb" initial=properties_device errno=(0|1|13) cleanup=PASS",row)
+        match=re.fullmatch(prefix+rb" target="+target.encode()+
+            rb" initial="+initial+rb" errno=(0|1|13) cleanup=PASS",row)
         if not match:
             raise ValueError("Invalid property writer target evidence")
         outcomes[target]=int(match[1])
     if code==0 and set(outcomes)!={"serial","debug"}:
         raise ValueError("Incomplete property writer label control")
-    result.update(property_writer_label_control_exit=code,
-                  property_writer_label_control_verified=code==0,
-                  property_writer_label_control_outcomes=outcomes,
-                  property_writer_default_relabel_allowed=code==0 and all(v==0 for v in outcomes.values()))
+    result.update({field+"_exit":code,field+"_verified":code==0,
+                   field+"_outcomes":outcomes,allowed:code==0 and all(v==0 for v in outcomes.values())})
     return result
 
 def experiment_init_transition(inventory,root,inputs,permissions,*,profile="property",sm_prerequisites=False,ueventd_creation=False,dev_root_label=False,property_input=None,property_create_mode="default",property_control=None,property_payload=None):
@@ -594,6 +594,7 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                         raise ValueError("Missing isolated property guest token")
                     markers.update(inspect_property_guest_linkage(data))
                     markers.update(inspect_property_writer_labels(data))
+                    markers.update(inspect_property_writer_labels(data,device=True))
             finally:
                 if log.is_file() and log.stat().st_size<=MAX_LOG:
                     result["console_tail"]=log.read_bytes()[-8192:].decode("utf-8","replace")
