@@ -356,6 +356,41 @@ def inspect_property_guest_linkage(log):
                   property_guest_linkage_transport="waitpid" if code==0 else None)
     return result
 
+def inspect_property_writer_labels(log):
+    """Separate observation, not an initialized Bionic property area."""
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    prefix=b"r800-property-writer-label:"
+    rows=[line for line in lines if line.startswith(prefix)]
+    linked=b"r800-property-guest: exit=0"
+    result={"property_writer_label_control_verified":False,
+            "property_writer_label_control_outcomes":{}}
+    if not rows:
+        if linked in lines:
+            raise ValueError("Missing property writer label control")
+        return result
+    if (lines.count(linked)!=1 or len(rows)>3 or len(set(rows))!=len(rows) or
+            not all(lines.index(linked)<lines.index(x) for x in rows) or
+            any(x.startswith(HEARTBEAT_PREFIX) for x in lines[:lines.index(rows[-1])])):
+        raise ValueError("Invalid property writer label observation window")
+    final=re.fullmatch(rb"r800-property-writer-label: exit=([0-6])",rows[-1])
+    if not final:
+        raise ValueError("Invalid property writer label final marker")
+    code=int(final[1])
+    outcomes={}
+    for target,row in zip(("serial","debug"),rows[:-1]):
+        match=re.fullmatch(rb"r800-property-writer-label: target="+target.encode()+
+            rb" initial=properties_device errno=(0|1|13) cleanup=PASS",row)
+        if not match:
+            raise ValueError("Invalid property writer target evidence")
+        outcomes[target]=int(match[1])
+    if code==0 and set(outcomes)!={"serial","debug"}:
+        raise ValueError("Incomplete property writer label control")
+    result.update(property_writer_label_control_exit=code,
+                  property_writer_label_control_verified=code==0,
+                  property_writer_label_control_outcomes=outcomes,
+                  property_writer_default_relabel_allowed=code==0 and all(v==0 for v in outcomes.values()))
+    return result
+
 def experiment_init_transition(inventory,root,inputs,permissions,*,profile="property",sm_prerequisites=False,ueventd_creation=False,dev_root_label=False,property_input=None,property_create_mode="default",property_control=None,property_payload=None):
     result={"status":"REVIEW_REQUIRED","source_sha":inventory["source_sha"],
             "factory_sha256":inventory["factory_sha256"],"init_domain_entered":False,
@@ -558,6 +593,7 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                     if cmdlines[0].split().count(b"galwear.property_area=1")!=1:
                         raise ValueError("Missing isolated property guest token")
                     markers.update(inspect_property_guest_linkage(data))
+                    markers.update(inspect_property_writer_labels(data))
             finally:
                 if log.is_file() and log.stat().st_size<=MAX_LOG:
                     result["console_tail"]=log.read_bytes()[-8192:].decode("utf-8","replace")

@@ -1021,6 +1021,8 @@ jobs:
           assert result["property_guest_negative_control_verified"] is True
           assert result["property_guest_linkage_transport"]=="waitpid"
           assert result["property_guest_symbols_resolved"]==6
+          assert result["property_writer_label_control_verified"] is True,result.get("property_writer_label_control_exit")
+          assert result["property_area_initialized"] is False
           PY
       - name: Remove original and extracted binary images
         if: always()

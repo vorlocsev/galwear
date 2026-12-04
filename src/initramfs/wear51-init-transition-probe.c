@@ -1117,6 +1117,43 @@ static int property_storage(int logfd)
     return 0;
 }
 #ifdef GALWEAR_WEAR51_PROPERTY_DISK
+/* Observe the stock policy's create-then-fsetxattr path on empty scratch
+ * inodes only. Never create properties_serial or a real context area. */
+static int property_writer_label_control(int logfd)
+{
+    const char *path="/dev/__properties__/galwear-label-control";
+    const char *targets[]={"u:object_r:properties_serial:s0","u:object_r:debug_prop:s0"};
+    const char *names[]={"serial","debug"};
+    struct stat st;
+    if (!read_equals("/sys/fs/selinux/enforce","1") ||
+        !read_equals("/proc/self/attr/current","u:r:init:s0") ||
+        !property_label_matches("/dev/__properties__","u:object_r:properties_device:s0")) return 1;
+    for (unsigned i=0;i<2;++i) {
+        int fd=open(path,O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0444);
+        if (fd<0) return 2;
+        if (fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_size || st.st_uid!=0 ||
+            !property_label_matches(path,"u:object_r:properties_device:s0")) {
+            close(fd); unlink(path); return 3;
+        }
+        int rc=fsetxattr(fd,"security.selinux",targets[i],strlen(targets[i])+1,0);
+        int err=rc ? errno : 0;
+        int label_ok=property_label_matches(path,rc?"u:object_r:properties_device:s0":targets[i]);
+        int close_rc=close(fd);
+        int unlink_rc=unlink(path);
+        if (!label_ok || close_rc || unlink_rc ||
+            lstat(path,&st)!=-1 || errno!=ENOENT ||
+            (err!=0 && err!=EACCES && err!=EPERM)) return 4;
+        char msg[160];
+        snprintf(msg,sizeof(msg),"r800-property-writer-label: target=%s initial=properties_device errno=%d cleanup=PASS",names[i],err);
+        if (emit(logfd,msg)) return 5;
+    }
+    if (!read_equals("/sys/fs/selinux/enforce","1") ||
+        !read_equals("/proc/self/attr/current","u:r:init:s0") ||
+        lstat("/dev/__properties__/properties_serial",&st)!=-1 || errno!=ENOENT ||
+        lstat("/dev/socket/property_service",&st)!=-1 || errno!=ENOENT) return 6;
+    return 0;
+}
+
 static int property_guest_child(int logfd,int negative)
 {
     int execerr[2];
@@ -1245,6 +1282,11 @@ static int second_stage(const char *minor_arg,char *labels)
             int linked=property_guest_linkage(fd);
             snprintf(msg,sizeof(msg),"r800-property-guest: exit=%d",linked);
             if (emit(fd,msg)) return 53;
+            if (!linked) {
+                int control=property_writer_label_control(fd);
+                snprintf(msg,sizeof(msg),"r800-property-writer-label: exit=%d",control);
+                if (emit(fd,msg)) return 53;
+            }
         }
 #endif
     }

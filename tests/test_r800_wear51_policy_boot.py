@@ -105,6 +105,25 @@ class PolicyBoot(unittest.TestCase):
             with self.assertRaises(ValueError):
                 p.inspect_property_guest_linkage(bad)
 
+    def test_writer_label_control_is_not_property_initialization(self):
+        linked=b"r800-property-guest: exit=0\n"
+        serial=b"r800-property-writer-label: target=serial initial=properties_device errno=13 cleanup=PASS\n"
+        debug=b"r800-property-writer-label: target=debug initial=properties_device errno=0 cleanup=PASS\n"
+        end=b"r800-property-writer-label: exit=0\n"
+        result=p.inspect_property_writer_labels(linked+serial+debug+end)
+        self.assertTrue(result["property_writer_label_control_verified"])
+        self.assertFalse(result["property_writer_default_relabel_allowed"])
+        self.assertEqual(result["property_writer_label_control_outcomes"],{"serial":13,"debug":0})
+        self.assertNotIn("property_area_initialized",result)
+        self.assertTrue(p.inspect_property_writer_labels(linked+serial.replace(b"errno=13",b"errno=0")+debug+end)["property_writer_default_relabel_allowed"])
+        for bad in (linked,linked+serial+end,linked+debug+serial+end,
+                    linked+serial+serial+end,serial+linked+debug+end,
+                    linked+serial+debug.replace(b"errno=0",b"errno=2")+end,
+                    linked+p.HEARTBEAT_PREFIX+b"00000001\n"+serial+debug+end):
+            with self.assertRaises(ValueError):
+                p.inspect_property_writer_labels(bad)
+        self.assertFalse(p.inspect_property_writer_labels(linked+serial+end.replace(b"exit=0",b"exit=4"))["property_writer_label_control_verified"])
+
     def test_property_guest_exec_errno_is_failure_only(self):
         prefix=(b"r800-property-platform: PASS cmdline=1 compatible=linux,dummy-virt\n"
                 b"r800-property-disk: PASS block-ro=1 ext4-ro=1 same-inode=1 backing-nosuid=1 system-nosuid=0 nodev=1\n"+
