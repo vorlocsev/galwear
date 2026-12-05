@@ -266,6 +266,22 @@ class PolicyBoot(unittest.TestCase):
         protocol=(b"r800-property-protocol: phase=allow cmd=131073 status=0 child-exit=96\n"
                   b"r800-property-protocol: phase=reject cmd=131073 status=20 child-exit=97\n"
                   b"r800-property-protocol: PASS version=2 serial-before=14 serial-after=16 reject-unchanged=1 cleanup=1 fixture=1\n")
+        # Later-stage markers must not be accepted by an earlier-stage parser,
+        # even if the intervening stage is entirely missing.
+        entry=prefix.split(b"r800-property-area-call:",1)[0]
+        area=prefix.split(b"r800-property-lifecycle-reader:",1)[0]
+        stages=((p.inspect_property_writer_entry,entry,(area[len(entry):],prefix[len(area):],timeout,socket,protocol)),
+                (p.inspect_property_writer_area,area,(prefix[len(area):],timeout,socket,protocol)),
+                (p.inspect_property_lifecycle,prefix,(timeout,socket,protocol)),
+                (p.inspect_property_wait,good,(socket,protocol)),
+                (p.inspect_property_socket,good+socket,(protocol,)))
+        for parser,valid,foreign_markers in stages:
+            parser(valid)
+            for foreign in foreign_markers:
+                for mixed in (valid+foreign,foreign+valid):
+                    with self.subTest(stage=parser.__name__,marker=foreign.splitlines()[0]):
+                        with self.assertRaises(ValueError):
+                            parser(mixed)
         result_protocol=p.inspect_property_protocol(good+socket+protocol)
         self.assertTrue(result_protocol["property_socket_protocol_verified"])
         self.assertTrue(result_protocol["property_protocol_fixture_only"])

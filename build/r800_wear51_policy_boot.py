@@ -436,7 +436,10 @@ def inspect_property_writer_entry(log,*,area=False):
             any(x.startswith((b"r800-property-storage:",b"r800-property-guest:",b"r800-property-writer-label:",
                               b"r800-property-device-label:")) for x in lines)):
         raise ValueError("Invalid isolated dynamic PID1 entry evidence")
-    if not area and any(x.startswith((b"r800-property-area:",b"r800-property-area-call:")) for x in lines):
+    if not area and any(x.startswith((b"r800-property-area:",b"r800-property-area-call:",
+                                      b"r800-property-lifecycle:",b"r800-property-lifecycle-reader:",
+                                      b"r800-property-wait:",b"r800-property-wait-reader:",
+                                      b"r800-property-socket:",b"r800-property-protocol:")) for x in lines):
         raise ValueError("Unexpected property initialization in entry-only boot")
     return {"property_writer_entry_verified":True,"property_writer_entry_domain":"init",
             "property_writer_early_device_labels_verified":True,
@@ -456,8 +459,9 @@ def inspect_property_writer_area(log,*,lifecycle=False):
             any(x.startswith(HEARTBEAT_PREFIX) for x in lines[:lines.index(marker)])):
         raise ValueError("Invalid original Bionic property area initialization evidence")
     if not lifecycle and any(x.startswith((b"r800-property-lifecycle:",b"r800-property-lifecycle-reader:",
-                                             b"r800-property-wait:",b"r800-property-wait-reader:")) for x in lines):
-        raise ValueError("Unexpected property lifecycle in area-only boot")
+                                             b"r800-property-wait:",b"r800-property-wait-reader:",
+                                             b"r800-property-socket:",b"r800-property-protocol:")) for x in lines):
+        raise ValueError("Unexpected later property experiment in area-only boot")
     result.update(property_area_initialized=True,property_area_context_count=393,
                   property_area_labels_verified=True,property_area_serial_verified=True,
                   property_area_probe_absent=True,property_service_ready_verified=False)
@@ -480,8 +484,9 @@ def inspect_property_lifecycle(log,*,wait=False):
     if (before==after or max(before,after)>0xffffffff or order!=sorted(order) or
         any(x.startswith(HEARTBEAT_PREFIX) for x in lines[:order[-1]])):
         raise ValueError("Invalid property lifecycle order or serial")
-    if not wait and any(x.startswith((b"r800-property-wait:",b"r800-property-wait-reader:")) for x in lines):
-        raise ValueError("Unexpected wait experiment in lifecycle-only boot")
+    if not wait and any(x.startswith((b"r800-property-wait:",b"r800-property-wait-reader:",
+                                      b"r800-property-socket:",b"r800-property-protocol:")) for x in lines):
+        raise ValueError("Unexpected later property experiment in lifecycle-only boot")
     result.update(property_lifecycle_verified=True,property_add_verified=True,property_update_verified=True,
                   property_read_fresh_exec_verified=True,property_reader_absence_verified=True,
                   property_reader_count=3,property_serial_before=before,property_serial_after=after)
@@ -506,8 +511,8 @@ def inspect_property_wait(log,*,socket=False):
     if (old!=result["property_serial_after"] or old==new or max(old,new)>0xffffffff or
             order!=sorted(order) or any(x.startswith(HEARTBEAT_PREFIX) for x in lines[:order[-1]])):
         raise ValueError("Invalid property wait order or serial")
-    if not socket and any(x.startswith(b"r800-property-socket:") for x in lines):
-        raise ValueError("Unexpected socket experiment in wait-only boot")
+    if not socket and any(x.startswith((b"r800-property-socket:",b"r800-property-protocol:")) for x in lines):
+        raise ValueError("Unexpected later property experiment in wait-only boot")
     result.update(property_wait_verified=True,property_wait_timeout_verified=True,
                   property_wait_change_verified=True,property_wait_reader_count=2,
                   property_wait_serial_before=old,property_wait_serial_after=new)
