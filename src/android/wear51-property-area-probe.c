@@ -7,6 +7,8 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
+#include <sys/wait.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -264,6 +266,67 @@ static int area_test(int fd) {
     return 0;
 }
 
+/* Fresh exec readers must map the actual shared area through original libc.
+ * A child exit code alone is accepted only for its explicitly selected phase. */
+static int lifecycle_reader(int fd,unsigned phase) {
+    static const char *args[]={"--lifecycle-absent","--lifecycle-ready","--lifecycle-updated"};
+    if (phase>2) return 1;
+    pid_t pid=fork();
+    if (pid<0) return 2;
+    if (!pid) {
+        int input=open("/dev/null",O_RDWR|O_NOFOLLOW|O_CLOEXEC);
+        if (input<0) _exit(80);
+        for (int i=0;i<3;++i)
+            if (dup2(input,i)<0 || fcntl(i,F_SETFD,0)<0) _exit(80);
+        if (input>2 && close(input)) _exit(80);
+        const char context[]="u:r:shell:s0";
+        int attr=open("/proc/self/attr/exec",O_WRONLY|O_NOFOLLOW|O_CLOEXEC);
+        if (attr<0 || write(attr,context,sizeof(context))!=(ssize_t)sizeof(context) ||
+            close(attr) || setgroups(0,NULL) || setgid(2000) || setuid(2000)) _exit(83);
+        char *const argv[]={"/system/bin/property-area-probe",(char *)args[phase],NULL};
+        char *const env[]={"ANDROID_ROOT=/system","ANDROID_RUNTIME_ROOT=/apex/com.android.runtime",NULL};
+        execve(argv[0],argv,env);
+        _exit(81);
+    }
+    int status;
+    if (waitpid(pid,&status,0)!=pid || !WIFEXITED(status)) return 3;
+    int code=WEXITSTATUS(status);
+    if (dprintf(fd,"<6>r800-property-lifecycle-reader: phase=%u exit=%d\n",phase,code)<0) return 4;
+    return code==(int)(90+phase)?0:5;
+}
+
+static int lifecycle_test(int fd) {
+    add_fn add=(add_fn)dlsym(RTLD_DEFAULT,"__system_property_add");
+    update_fn update=(update_fn)dlsym(RTLD_DEFAULT,"__system_property_update");
+    if (!add || !update || !safe_area() || !enforcing() ||
+        !exact_domain("u:r:init:s0") || __system_property_find(name)) return 1;
+    if (lifecycle_reader(fd,0)) return 2;
+    if (add(name,sizeof(name)-1,"ready",5)) return 3;
+    const prop_info *pi=__system_property_find(name);
+    uint32_t first=0,second=0;
+    if (!check(pi,"ready",&first)) return 4;
+    if (lifecycle_reader(fd,1)) return 5;
+    if (update((prop_info *)pi,"updated",7) ||
+        !check(__system_property_find(name),"updated",&second) || first==second) return 6;
+    if (lifecycle_reader(fd,2)) return 7;
+    unsigned count=0;
+    if (area_inventory(&count) || !area_info_matches() || !safe_area() ||
+        !enforcing() || !exact_domain("u:r:init:s0")) return 8;
+    if (dprintf(fd,"<6>r800-property-lifecycle: PASS add=1 update=1 serial-before=%u serial-after=%u readers=3 labels=1 socket=absent\n",
+                first,second)<0) return 9;
+    return 0;
+}
+
+static int lifecycle_read_mode(unsigned phase) {
+    if (getppid()!=1 || getuid()!=2000 || getgid()!=2000 ||
+        !exact_domain("u:r:shell:s0") || linkage_only()) return 32;
+    const prop_info *pi=__system_property_find(name);
+    if (phase==0) return pi?55:90;
+    uint32_t serial=0;
+    if (!check(pi,phase==1?"ready":"updated",&serial)) return 56;
+    return (int)(90+phase);
+}
+
 static int writer_entry(int initialize_area) {
     struct stat st;
     struct statfs fs;
@@ -309,6 +372,13 @@ static int writer_entry(int initialize_area) {
             return 60+rc;
         }
     }
+    if (initialize_area==2) {
+        int rc=lifecycle_test(fd);
+        if (rc) {
+            dprintf(fd,"<6>r800-property-lifecycle: FAIL exit=%d\n",rc);
+            return 100+rc;
+        }
+    }
     const struct timespec delay={5,0};
     for (unsigned seq=1;seq!=0;){
         if (nanosleep(&delay,NULL)) continue;
@@ -325,6 +395,10 @@ static int writer_entry(int initialize_area) {
 int main(int argc,char **argv) {
     if (argc==2 && !strcmp(argv[1],"--writer-entry")) return writer_entry(0);
     if (argc==2 && !strcmp(argv[1],"--writer-area")) return writer_entry(1);
+    if (argc==2 && !strcmp(argv[1],"--writer-lifecycle")) return writer_entry(2);
+    if (argc==2 && !strcmp(argv[1],"--lifecycle-absent")) return lifecycle_read_mode(0);
+    if (argc==2 && !strcmp(argv[1],"--lifecycle-ready")) return lifecycle_read_mode(1);
+    if (argc==2 && !strcmp(argv[1],"--lifecycle-updated")) return lifecycle_read_mode(2);
     if (argc==2 && !strcmp(argv[1],"--linkage-only")) return linkage_only();
     if (argc==2 && (!strcmp(argv[1],"--guest-linkage") ||
                     !strcmp(argv[1],"--guest-linkage-negative"))) {

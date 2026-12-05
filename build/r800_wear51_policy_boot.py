@@ -444,7 +444,7 @@ def inspect_property_writer_entry(log,*,area=False):
             "property_writer_entry_symbols_resolved":6,"property_area_initialized":False,
             "property_service_ready_verified":False}
 
-def inspect_property_writer_area(log):
+def inspect_property_writer_area(log,*,lifecycle=False):
     lines=log.replace(b"\r\n",b"\n").splitlines()
     result=inspect_property_writer_entry(log,area=True)
     entry=b"r800-property-writer-entry: PASS pid=1 abi=arm domain=init uid=0 symbols=6 area=not-initialized"
@@ -455,12 +455,36 @@ def inspect_property_writer_area(log):
             done!=[marker] or not lines.index(entry)<lines.index(calls[0])<lines.index(marker) or
             any(x.startswith(HEARTBEAT_PREFIX) for x in lines[:lines.index(marker)])):
         raise ValueError("Invalid original Bionic property area initialization evidence")
+    if not lifecycle and any(x.startswith((b"r800-property-lifecycle:",b"r800-property-lifecycle-reader:")) for x in lines):
+        raise ValueError("Unexpected property lifecycle in area-only boot")
     result.update(property_area_initialized=True,property_area_context_count=393,
                   property_area_labels_verified=True,property_area_serial_verified=True,
                   property_area_probe_absent=True,property_service_ready_verified=False)
     return result
 
-def experiment_init_transition(inventory,root,inputs,permissions,*,profile="property",sm_prerequisites=False,ueventd_creation=False,dev_root_label=False,property_input=None,property_create_mode="default",property_control=None,property_payload=None,property_writer_entry_control=None,property_area_control=None):
+def inspect_property_lifecycle(log):
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    result=inspect_property_writer_area(log,lifecycle=True)
+    area=b"r800-property-area: PASS contexts=393 serial=1 labels=1 probe=absent socket=absent"
+    readers=[x for x in lines if x.startswith(b"r800-property-lifecycle-reader:")]
+    expected=[f"r800-property-lifecycle-reader: phase={i} exit={90+i}".encode() for i in range(3)]
+    final=[x for x in lines if x.startswith(b"r800-property-lifecycle:")]
+    if readers!=expected or len(final)!=1:
+        raise ValueError("Missing or invalid separate-exec property reader evidence")
+    match=re.fullmatch(rb"r800-property-lifecycle: PASS add=1 update=1 serial-before=([0-9]{1,10}) serial-after=([0-9]{1,10}) readers=3 labels=1 socket=absent",final[0])
+    if not match:
+        raise ValueError("Invalid property lifecycle marker")
+    before,after=map(int,match.groups())
+    order=[lines.index(x) for x in [area,*readers,final[0]]]
+    if (before==after or max(before,after)>0xffffffff or order!=sorted(order) or
+        any(x.startswith(HEARTBEAT_PREFIX) for x in lines[:order[-1]])):
+        raise ValueError("Invalid property lifecycle order or serial")
+    result.update(property_lifecycle_verified=True,property_add_verified=True,property_update_verified=True,
+                  property_read_fresh_exec_verified=True,property_reader_absence_verified=True,
+                  property_reader_count=3,property_serial_before=before,property_serial_after=after)
+    return result
+
+def experiment_init_transition(inventory,root,inputs,permissions,*,profile="property",sm_prerequisites=False,ueventd_creation=False,dev_root_label=False,property_input=None,property_create_mode="default",property_control=None,property_payload=None,property_writer_entry_control=None,property_area_control=None,property_lifecycle_control=None):
     result={"status":"REVIEW_REQUIRED","source_sha":inventory["source_sha"],
             "factory_sha256":inventory["factory_sha256"],"init_domain_entered":False,
             "policy_loaded":False,"enforcing_verified":False,"android_init_started":False,
@@ -468,6 +492,9 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
             "exynos9110_emulated":False,"safe_to_flash":False}
     writer_entry=property_writer_entry_control is not None
     writer_area=property_area_control is not None
+    lifecycle=property_lifecycle_control is not None
+    result["property_lifecycle_requested"]=lifecycle
+    result["property_lifecycle_verified"]=False
     result["property_area_requested"]=writer_area
     result["kernel_profile"]=profile
     result["property_writer_entry_requested"]=writer_entry
@@ -476,6 +503,8 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
     result["ueventd_creation_requested"]=ueventd_creation and not writer_entry
     result["dev_root_label_requested"]=dev_root_label and not writer_entry
     try:
+        if lifecycle and not writer_area:
+            raise ValueError("Property lifecycle requires independent area control")
         if writer_area and not writer_entry:
             raise ValueError("Property area requires independent dynamic PID1 control")
         if writer_entry and property_payload is None:
@@ -660,7 +689,17 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                     info.get("context_count")!=393 or len(blob)!=105468 or
                     info.get("probe_lookup")!={"name":"debug.galwear.property_probe","context":"u:object_r:debug_prop:s0","type":"string"}):
                     raise ValueError("Same-head dynamic PID1 and exact serialized property input required")
-            extras["galwear-property-guest-mode"]=b"writer-area" if writer_area else b"writer-entry" if writer_entry else b"linkage"
+            if lifecycle:
+                prior=property_lifecycle_control
+                if (prior.get("status")!="VIRT_WEAR51_ORIGINAL_BIONIC_PROPERTY_AREA_ONLY" or
+                    prior.get("source_sha")!=inventory["source_sha"] or prior.get("policy_sha256")!=sha(raw) or
+                    prior.get("property_info_sha256")!=sha(blob) or prior.get("property_payload_sha256")!=payload["image_sha256"] or
+                    prior.get("property_probe_sha256")!=payload["probe_sha256"] or prior.get("property_area_context_count")!=393 or
+                    prior.get("property_service_ready_verified") is not False or
+                    not all(prior.get(k) is True for k in ("property_area_initialized","property_area_labels_verified",
+                        "property_area_probe_absent","property_area_serial_verified","enforcing_verified","property_payload_hash_unchanged"))):
+                    raise ValueError("Same-head original initialized property area required")
+            extras["galwear-property-guest-mode"]=b"writer-lifecycle" if lifecycle else b"writer-area" if writer_area else b"writer-entry" if writer_entry else b"linkage"
         archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",raw,extras)
         with tempfile.TemporaryDirectory(prefix="wear51-init-transition-",dir=root) as tmp:
             work=Path(tmp)
@@ -698,7 +737,7 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                         raise ValueError("Missing guest ARM32 EL0 capability evidence")
                     markers["arm32_el0_log_observed"]=True
                 if writer_entry:
-                    markers.update(inspect_property_writer_area(data) if writer_area else inspect_property_writer_entry(data))
+                    markers.update(inspect_property_lifecycle(data) if lifecycle else inspect_property_writer_area(data) if writer_area else inspect_property_writer_entry(data))
                 if sm_prerequisites and not writer_entry:
                     markers.update(inspect_sm_prerequisites(data))
                 if ueventd_creation and not writer_entry:
@@ -766,7 +805,8 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                 verify_payload()
                 result["property_payload_hash_unchanged"]=True
                 if writer_entry:
-                    status=("VIRT_WEAR51_ORIGINAL_BIONIC_PROPERTY_AREA_ONLY" if writer_area and markers["property_area_initialized"]
+                    status=("VIRT_WEAR51_ORIGINAL_BIONIC_PROPERTY_LIFECYCLE_ONLY" if lifecycle and markers["property_lifecycle_verified"]
+                            else "VIRT_WEAR51_ORIGINAL_BIONIC_PROPERTY_AREA_ONLY" if writer_area and not lifecycle and markers["property_area_initialized"]
                             else "VIRT_WEAR51_ORIGINAL_BIONIC_DYNAMIC_PID1_ENTRY_ONLY" if not writer_area and markers["property_writer_entry_verified"]
                             else "REVIEW_REQUIRED")
                 else:

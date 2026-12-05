@@ -212,6 +212,33 @@ class PolicyBoot(unittest.TestCase):
         with self.assertRaises(ValueError):
             p.inspect_property_writer_entry(prefix+call+area)
 
+    def test_property_lifecycle_requires_three_ordered_fresh_readers(self):
+        prefix=(b"r800-property-platform: PASS cmdline=1 compatible=linux,dummy-virt\n"
+                b"r800-property-disk: PASS block-ro=1 ext4-ro=1 same-inode=1 backing-nosuid=1 system-nosuid=0 nodev=1\n"
+                b"r800-property-writer-devices: nodes=PASS null=1 urandom=1\n"+
+                b"\n".join(p.TRANSITION_MARKERS)+b"\n"
+                b"r800-property-writer-devices: init-verified=PASS null=1 urandom=1\n"
+                b"r800-property-writer-entry: PASS pid=1 abi=arm domain=init uid=0 symbols=6 area=not-initialized\n"
+                b"r800-property-area-call: rc=0 errno=0 fscreate-reset=1\n"
+                b"r800-property-area: PASS contexts=393 serial=1 labels=1 probe=absent socket=absent\n")
+        readers=[f"r800-property-lifecycle-reader: phase={i} exit={90+i}\n".encode() for i in range(3)]
+        end=b"r800-property-lifecycle: PASS add=1 update=1 serial-before=10 serial-after=12 readers=3 labels=1 socket=absent\n"
+        good=prefix+b"".join(readers)+end
+        result=p.inspect_property_lifecycle(good)
+        self.assertTrue(result["property_lifecycle_verified"])
+        self.assertTrue(result["property_read_fresh_exec_verified"])
+        self.assertFalse(result["property_service_ready_verified"])
+        for bad in (prefix+b"".join(readers[:2])+end,
+                    prefix+b"".join(reversed(readers))+end,
+                    good.replace(b"exit=92",b"exit=0"),
+                    good.replace(b"serial-after=12",b"serial-after=10"),
+                    good.replace(b"serial-after=12",b"serial-after=4294967296"),
+                    good+end, prefix+end+b"".join(readers)):
+            with self.assertRaises(ValueError):
+                p.inspect_property_lifecycle(bad)
+        with self.assertRaises(ValueError):
+            p.inspect_property_writer_area(good)
+
     def test_device_label_failure_preserves_stage_without_claiming_success(self):
         default=b"r800-property-writer-label: exit=0\n"
         fail=(b"r800-property-device-label: target=serial failure child=0 label=1 metadata=1 "
