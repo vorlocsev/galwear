@@ -273,8 +273,9 @@ static int area_test(int fd) {
  * A child exit code alone is accepted only for its explicitly selected phase. */
 static pid_t lifecycle_spawn(unsigned phase) {
     static const char *args[]={"--lifecycle-absent","--lifecycle-ready","--lifecycle-updated",
-                               "--wait-timeout","--wait-change","--property-socket-client"};
-    if (phase>5) return -1;
+                               "--wait-timeout","--wait-change","--property-socket-client",
+                               "--property-protocol-allow","--property-protocol-reject"};
+    if (phase>7) return -1;
     pid_t pid=fork();
     if (pid<0) return -1;
     if (!pid) {
@@ -482,6 +483,103 @@ static int property_socket_test(int fd) {
     return 0;
 }
 
+/* The following bounded fixture implements only two known test frames.
+ * It is NOT the Android Property Service or a general authorization server.
+ * The host independently gates this boot on the original shell/debug_prop
+ * set rule. All other property names and values fail closed. */
+static int protocol_client(int reject) {
+    if (getppid()!=1 || getuid()!=2000 || getgid()!=2000 ||
+        !exact_domain("u:r:shell:s0") || linkage_only()) return 32;
+    Dl_info provider;
+    void *symbol=dlsym(RTLD_DEFAULT,"__system_property_set");
+    if (!symbol || !dladdr(symbol,&provider) || !provider.dli_fname ||
+        strcmp(provider.dli_fname,"/apex/com.android.runtime/lib/bionic/libc.so")) return 73;
+    char version[PROP_VALUE_MAX];
+    if (__system_property_get("ro.property_service.version",version)!=1 ||
+        strcmp(version,"2")) return 74;
+    int (*set)(const char *,const char *)=(int (*)(const char *,const char *))symbol;
+    int rc=set(name,reject?"fixture-reject":"protocol-ok");
+    uint32_t serial=0;
+    if (rc!=(reject?-1:0) ||
+        !check(__system_property_find(name),"protocol-ok",&serial)) return 75;
+    return reject?97:96;
+}
+static int protocol_recv(int fd,void *buf,size_t len) {
+    unsigned char *p=buf;
+    while (len) {
+        struct pollfd ready={.fd=fd,.events=POLLIN};
+        if (poll(&ready,1,1000)!=1 || !(ready.revents&POLLIN)) return 0;
+        ssize_t n=recv(fd,p,len,0);
+        if (n<=0) return 0;
+        p+=n;
+        len-=(size_t)n;
+    }
+    return 1;
+}
+static int protocol_string(int fd,const char *expected) {
+    uint32_t size=0;
+    char text[64];
+    size_t n=strlen(expected);
+    return n<sizeof(text) && protocol_recv(fd,&size,sizeof(size)) &&
+        size==n && protocol_recv(fd,text,size) && !memcmp(text,expected,n);
+}
+static int protocol_test(int fd) {
+    add_fn add=(add_fn)dlsym(RTLD_DEFAULT,"__system_property_add");
+    update_fn update=(update_fn)dlsym(RTLD_DEFAULT,"__system_property_update");
+    const prop_info *pi=__system_property_find(name);
+    static const char version_name[]="ro.property_service.version";
+    uint32_t before=0,after=0,unchanged=0;
+    if (!add || !update || !check(pi,"notified",&before) || !safe_area() ||
+        !enforcing() || !exact_domain("u:r:init:s0") ||
+        __system_property_find(version_name) ||
+        add(version_name,sizeof(version_name)-1,"2",1)) return 1;
+    struct stat st;
+    if (!area_label("/dev/socket","u:object_r:socket_device:s0",0)) return 2;
+    int listener=socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
+    if (listener<0 || !area_fscreate("u:object_r:property_socket:s0")) return 3;
+    struct sockaddr_un addr=property_socket_addr();
+    int rc=bind(listener,(struct sockaddr *)&addr,sizeof(addr));
+    int reset=area_fscreate("");
+    if (rc || !reset || chmod(socket_path,0666) || lstat(socket_path,&st) ||
+        !S_ISSOCK(st.st_mode) || st.st_uid!=0 || st.st_gid!=0 ||
+        (st.st_mode&07777)!=0666 ||
+        !area_label(socket_path,"u:object_r:property_socket:s0",0) ||
+        listen(listener,8)) return 4;
+    for (unsigned phase=0;phase<2;++phase) {
+        pid_t pid=lifecycle_spawn(6+phase);
+        if (pid<0) return 5;
+        struct pollfd ready={.fd=listener,.events=POLLIN};
+        if (poll(&ready,1,3000)!=1 || !(ready.revents&POLLIN)) return 6;
+        int peer=accept4(listener,NULL,NULL,SOCK_CLOEXEC|SOCK_NONBLOCK);
+        uint32_t cmd=0;
+        if (peer<0 || !socket_peer(peer,pid,2000,2000,"u:r:shell:s0") ||
+            !protocol_recv(peer,&cmd,sizeof(cmd)) || cmd!=0x00020001U ||
+            !protocol_string(peer,name) ||
+            !protocol_string(peer,phase?"fixture-reject":"protocol-ok")) return 7;
+        /* The second, explicitly rejected fixture value must not mutate
+         * the property. Status 0x14 is the v2 invalid-value response. */
+        uint32_t response=phase?0x14U:0U;
+        if (!phase && (update((prop_info *)pi,"protocol-ok",11) ||
+            !check(pi,"protocol-ok",&after) || after==before)) return 8;
+        if (send(peer,&response,sizeof(response),MSG_NOSIGNAL)!=(ssize_t)sizeof(response) ||
+            close(peer)) return 9;
+        int status;
+        if (waitpid(pid,&status,0)!=pid || !WIFEXITED(status) ||
+            WEXITSTATUS(status)!=(int)(96+phase)) return 10;
+        if (!check(pi,"protocol-ok",&unchanged) || unchanged!=after) return 11;
+        if (dprintf(fd,"<6>r800-property-protocol: phase=%s cmd=131073 status=%u child-exit=%d\n",
+                    phase?"reject":"allow",response,WEXITSTATUS(status))<0) return 12;
+    }
+    unsigned count=0;
+    if (close(listener) || unlink(socket_path) || !safe_area() ||
+        area_inventory(&count) || !area_info_matches() || !enforcing() ||
+        !exact_domain("u:r:init:s0") || !check(pi,"protocol-ok",&unchanged) ||
+        unchanged!=after) return 13;
+    if (dprintf(fd,"<6>r800-property-protocol: PASS version=2 serial-before=%u serial-after=%u reject-unchanged=1 cleanup=1 fixture=1\n",
+                before,after)<0) return 14;
+    return 0;
+}
+
 static int writer_entry(int initialize_area) {
     struct stat st;
     struct statfs fs;
@@ -541,11 +639,18 @@ static int writer_entry(int initialize_area) {
             return 120+rc;
         }
     }
-    if (initialize_area==4) {
+    if (initialize_area>=4) {
         int rc=property_socket_test(fd);
         if (rc) {
             dprintf(fd,"<6>r800-property-socket: FAIL exit=%d errno=%d\n",rc,errno);
             return 140+rc;
+        }
+    }
+    if (initialize_area==5) {
+        int rc=protocol_test(fd);
+        if (rc) {
+            dprintf(fd,"<6>r800-property-protocol: FAIL exit=%d errno=%d\n",rc,errno);
+            return 160+rc;
         }
     }
     const struct timespec delay={5,0};
@@ -567,6 +672,9 @@ int main(int argc,char **argv) {
     if (argc==2 && !strcmp(argv[1],"--writer-lifecycle")) return writer_entry(2);
     if (argc==2 && !strcmp(argv[1],"--writer-wait")) return writer_entry(3);
     if (argc==2 && !strcmp(argv[1],"--writer-socket")) return writer_entry(4);
+    if (argc==2 && !strcmp(argv[1],"--writer-protocol")) return writer_entry(5);
+    if (argc==2 && !strcmp(argv[1],"--property-protocol-allow")) return protocol_client(0);
+    if (argc==2 && !strcmp(argv[1],"--property-protocol-reject")) return protocol_client(1);
     if (argc==2 && !strcmp(argv[1],"--property-socket-client")) return property_socket_client();
     if (argc==2 && !strcmp(argv[1],"--wait-timeout")) return wait_read_mode(0);
     if (argc==2 && !strcmp(argv[1],"--wait-change")) return wait_read_mode(1);

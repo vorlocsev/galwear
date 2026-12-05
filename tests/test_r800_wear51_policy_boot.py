@@ -263,6 +263,21 @@ class PolicyBoot(unittest.TestCase):
         self.assertTrue(transport["property_socket_transport_verified"])
         self.assertFalse(transport["property_socket_protocol_verified"])
         self.assertFalse(transport["property_service_ready_verified"])
+        protocol=(b"r800-property-protocol: phase=allow cmd=131073 status=0 child-exit=96\n"
+                  b"r800-property-protocol: phase=reject cmd=131073 status=20 child-exit=97\n"
+                  b"r800-property-protocol: PASS version=2 serial-before=14 serial-after=16 reject-unchanged=1 cleanup=1 fixture=1\n")
+        result_protocol=p.inspect_property_protocol(good+socket+protocol)
+        self.assertTrue(result_protocol["property_socket_protocol_verified"])
+        self.assertTrue(result_protocol["property_protocol_fixture_only"])
+        self.assertFalse(result_protocol["property_service_ready_verified"])
+        for bad in (protocol.replace(b"status=20",b"status=0"),
+                    protocol.replace(b"serial-before=14",b"serial-before=12"),
+                    protocol.replace(b"reject-unchanged=1",b"reject-unchanged=0"),
+                    protocol.replace(b"fixture=1",b"fixture=0"),protocol+protocol):
+            with self.assertRaises(ValueError):
+                p.inspect_property_protocol(good+socket+bad)
+        with self.assertRaises(ValueError):
+            p.inspect_property_socket(good+socket+protocol)
         for bad in (socket.replace(b"child-exit=95",b"child-exit=0"),
                     socket.replace(b"uid=2000",b"uid=0"),socket.replace(b"peersec=1",b"peersec=0"),
                     socket.replace(b"cleanup=1",b"cleanup=0"),socket+socket):

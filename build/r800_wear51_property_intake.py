@@ -336,6 +336,7 @@ PROPERTY_RULES=(
     ("shell","property_socket","sock_file","write"),
     ("shell","init","unix_stream_socket","connectto"),
     ("shell","shell_prop","property_service","set"),
+    ("shell","debug_prop","property_service","set"),
 )
 
 # Observations only: do not infer a runtime grant from a static allow rule.

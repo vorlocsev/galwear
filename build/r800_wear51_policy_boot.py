@@ -513,7 +513,7 @@ def inspect_property_wait(log,*,socket=False):
                   property_wait_serial_before=old,property_wait_serial_after=new)
     return result
 
-def inspect_property_socket(log):
+def inspect_property_socket(log,*,protocol=False):
     lines=log.replace(b"\r\n",b"\n").splitlines()
     result=inspect_property_wait(log,socket=True)
     expected=[b"r800-property-socket: listen=PASS mode=0666 uid=0 gid=0 label=property_socket reset=1",
@@ -525,12 +525,38 @@ def inspect_property_socket(log):
             lines.index(markers[1])<lines.index(markers[2]) or
             any(x.startswith(HEARTBEAT_PREFIX) for x in lines[:lines.index(markers[2])])):
         raise ValueError("Invalid property socket transport evidence")
+    if not protocol and any(x.startswith(b"r800-property-protocol:") for x in lines):
+        raise ValueError("Unexpected protocol evidence in transport-only boot")
     result.update(property_socket_transport_verified=True,property_socket_peercred_verified=True,
                   property_socket_peersec_verified=True,property_socket_cleanup_verified=True,
                   property_socket_protocol_verified=False,property_service_ready_verified=False)
     return result
 
-def experiment_init_transition(inventory,root,inputs,permissions,*,profile="property",sm_prerequisites=False,ueventd_creation=False,dev_root_label=False,property_input=None,property_create_mode="default",property_control=None,property_payload=None,property_writer_entry_control=None,property_area_control=None,property_lifecycle_control=None,property_wait_control=None,property_socket_control=None):
+def inspect_property_protocol(log):
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    result=inspect_property_socket(log,protocol=True)
+    markers=[x for x in lines if x.startswith(b"r800-property-protocol:")]
+    expected=[b"r800-property-protocol: phase=allow cmd=131073 status=0 child-exit=96",
+              b"r800-property-protocol: phase=reject cmd=131073 status=20 child-exit=97"]
+    if len(markers)!=3 or markers[:2]!=expected:
+        raise ValueError("Missing or invalid bounded protocol fixture results")
+    final=re.fullmatch(rb"r800-property-protocol: PASS version=2 serial-before=([0-9]{1,10}) serial-after=([0-9]{1,10}) reject-unchanged=1 cleanup=1 fixture=1",markers[2])
+    if not final:
+        raise ValueError("Invalid protocol final evidence")
+    old,new=map(int,final.groups())
+    previous=next(x for x in lines if x.startswith(b"r800-property-socket: PASS "))
+    order=[lines.index(x) for x in [previous,*markers]]
+    if (old!=result["property_wait_serial_after"] or old==new or max(old,new)>0xffffffff or
+            order!=sorted(order) or any(x.startswith(HEARTBEAT_PREFIX) for x in lines[:order[-1]])):
+        raise ValueError("Invalid protocol order or serial")
+    result.update(property_socket_protocol_verified=True,property_protocol_fixture_only=True,
+                  property_protocol_version=2,property_protocol_reject_unchanged=True,
+                  property_protocol_original_client_verified=True,
+                  property_protocol_serial_before=old,property_protocol_serial_after=new,
+                  property_service_ready_verified=False)
+    return result
+
+def experiment_init_transition(inventory,root,inputs,permissions,*,profile="property",sm_prerequisites=False,ueventd_creation=False,dev_root_label=False,property_input=None,property_create_mode="default",property_control=None,property_payload=None,property_writer_entry_control=None,property_area_control=None,property_lifecycle_control=None,property_wait_control=None,property_socket_control=None,property_protocol_control=None):
     result={"status":"REVIEW_REQUIRED","source_sha":inventory["source_sha"],
             "factory_sha256":inventory["factory_sha256"],"init_domain_entered":False,
             "policy_loaded":False,"enforcing_verified":False,"android_init_started":False,
@@ -541,6 +567,9 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
     lifecycle=property_lifecycle_control is not None
     wait_requested=property_wait_control is not None
     socket_requested=property_socket_control is not None
+    protocol_requested=property_protocol_control is not None
+    result["property_protocol_requested"]=protocol_requested
+    result["property_socket_protocol_verified"]=False
     result["property_socket_requested"]=socket_requested
     result["property_socket_transport_verified"]=False
     result["property_wait_requested"]=wait_requested
@@ -555,6 +584,8 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
     result["ueventd_creation_requested"]=ueventd_creation and not writer_entry
     result["dev_root_label_requested"]=dev_root_label and not writer_entry
     try:
+        if protocol_requested and not socket_requested:
+            raise ValueError("Protocol fixture requires independent socket control")
         if socket_requested and not wait_requested:
             raise ValueError("Property socket requires independent wait control")
         if wait_requested and not lifecycle:
@@ -791,7 +822,21 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                                  ("shell","init","unix_stream_socket","connectto")}
                 if not required_socket<=observed:
                     raise ValueError("Original property socket policy rules missing")
-            extras["galwear-property-guest-mode"]=b"writer-socket" if socket_requested else b"writer-wait" if wait_requested else b"writer-lifecycle" if lifecycle else b"writer-area" if writer_area else b"writer-entry" if writer_entry else b"linkage"
+            if protocol_requested:
+                prior=property_protocol_control
+                if (prior.get("status")!="VIRT_WEAR51_PROPERTY_SOCKET_TRANSPORT_ONLY" or
+                    prior.get("source_sha")!=inventory["source_sha"] or prior.get("policy_sha256")!=sha(raw) or
+                    prior.get("property_info_sha256")!=sha(blob) or prior.get("property_payload_sha256")!=payload["image_sha256"] or
+                    prior.get("property_probe_sha256")!=payload["probe_sha256"] or
+                    prior.get("property_socket_protocol_verified") is not False or
+                    prior.get("property_service_ready_verified") is not False or
+                    not all(prior.get(k) is True for k in ("property_socket_transport_verified",
+                        "property_socket_peercred_verified","property_socket_peersec_verified",
+                        "property_socket_cleanup_verified","enforcing_verified","property_payload_hash_unchanged"))):
+                    raise ValueError("Same-head original policy socket transport required")
+                if ("shell","debug_prop","property_service","set") not in observed:
+                    raise ValueError("Original shell debug_prop set rule missing; fixture not launched")
+            extras["galwear-property-guest-mode"]=b"writer-protocol" if protocol_requested else b"writer-socket" if socket_requested else b"writer-wait" if wait_requested else b"writer-lifecycle" if lifecycle else b"writer-area" if writer_area else b"writer-entry" if writer_entry else b"linkage"
         archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",raw,extras)
         with tempfile.TemporaryDirectory(prefix="wear51-init-transition-",dir=root) as tmp:
             work=Path(tmp)
@@ -829,7 +874,7 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                         raise ValueError("Missing guest ARM32 EL0 capability evidence")
                     markers["arm32_el0_log_observed"]=True
                 if writer_entry:
-                    markers.update(inspect_property_socket(data) if socket_requested else inspect_property_wait(data) if wait_requested else inspect_property_lifecycle(data) if lifecycle else inspect_property_writer_area(data) if writer_area else inspect_property_writer_entry(data))
+                    markers.update(inspect_property_protocol(data) if protocol_requested else inspect_property_socket(data) if socket_requested else inspect_property_wait(data) if wait_requested else inspect_property_lifecycle(data) if lifecycle else inspect_property_writer_area(data) if writer_area else inspect_property_writer_entry(data))
                 if sm_prerequisites and not writer_entry:
                     markers.update(inspect_sm_prerequisites(data))
                 if ueventd_creation and not writer_entry:
@@ -897,7 +942,8 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                 verify_payload()
                 result["property_payload_hash_unchanged"]=True
                 if writer_entry:
-                    status=("VIRT_WEAR51_PROPERTY_SOCKET_TRANSPORT_ONLY" if socket_requested and markers["property_socket_transport_verified"]
+                    status=("VIRT_WEAR51_PROPERTY_PROTOCOL_FIXTURE_ONLY" if protocol_requested and markers["property_socket_protocol_verified"]
+                            else "VIRT_WEAR51_PROPERTY_SOCKET_TRANSPORT_ONLY" if socket_requested and not protocol_requested and markers["property_socket_transport_verified"]
                             else "VIRT_WEAR51_ORIGINAL_BIONIC_PROPERTY_WAIT_ONLY" if wait_requested and not socket_requested and markers["property_wait_verified"]
                             else "VIRT_WEAR51_ORIGINAL_BIONIC_PROPERTY_LIFECYCLE_ONLY" if lifecycle and not wait_requested and markers["property_lifecycle_verified"]
                             else "VIRT_WEAR51_ORIGINAL_BIONIC_PROPERTY_AREA_ONLY" if writer_area and not lifecycle and markers["property_area_initialized"]
