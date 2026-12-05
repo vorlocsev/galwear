@@ -9,6 +9,9 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <sys/wait.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -270,8 +273,8 @@ static int area_test(int fd) {
  * A child exit code alone is accepted only for its explicitly selected phase. */
 static pid_t lifecycle_spawn(unsigned phase) {
     static const char *args[]={"--lifecycle-absent","--lifecycle-ready","--lifecycle-updated",
-                               "--wait-timeout","--wait-change"};
-    if (phase>4) return -1;
+                               "--wait-timeout","--wait-change","--property-socket-client"};
+    if (phase>5) return -1;
     pid_t pid=fork();
     if (pid<0) return -1;
     if (!pid) {
@@ -400,6 +403,81 @@ static int property_wait_test(int fd) {
     return 0;
 }
 
+/* Transport-only control: no property protocol, no request processing,
+ * no impersonation of the original property-service implementation. */
+static int socket_peer(int fd,pid_t pid,uid_t uid,gid_t gid,const char *label) {
+    struct ucred cred;
+    socklen_t len=sizeof(cred);
+    if (getsockopt(fd,SOL_SOCKET,SO_PEERCRED,&cred,&len) ||
+        len!=sizeof(cred) || cred.pid!=pid || cred.uid!=uid || cred.gid!=gid) return 0;
+    char actual[256];
+    len=sizeof(actual);
+    if (getsockopt(fd,SOL_SOCKET,SO_PEERSEC,actual,&len) || len>sizeof(actual)) return 0;
+    size_t expected=strlen(label);
+    return (len==expected || (len==expected+1 && actual[expected]==0)) &&
+        !memcmp(actual,label,expected);
+}
+static struct sockaddr_un property_socket_addr(void) {
+    struct sockaddr_un addr={.sun_family=AF_UNIX};
+    memcpy(addr.sun_path,socket_path,sizeof(socket_path));
+    return addr;
+}
+static int property_socket_client(void) {
+    if (getppid()!=1 || getuid()!=2000 || getgid()!=2000 ||
+        !exact_domain("u:r:shell:s0") || linkage_only()) return 32;
+    int s=socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC,0);
+    if (s<0) return 70;
+    struct sockaddr_un addr=property_socket_addr();
+    if (connect(s,(struct sockaddr *)&addr,sizeof(addr))) return 71;
+    if (!socket_peer(s,1,0,0,"u:r:init:s0") || close(s)) return 72;
+    return 95;
+}
+static int property_socket_test(int fd) {
+    uint32_t before=0,after=0;
+    const prop_info *pi=__system_property_find(name);
+    struct stat st;
+    if (!check(pi,"notified",&before) || !safe_area() || !enforcing() ||
+        !exact_domain("u:r:init:s0") ||
+        lstat("/dev/socket",&st) || !S_ISDIR(st.st_mode) ||
+        st.st_uid!=0 || st.st_gid!=0 || (st.st_mode&07777)!=0755 ||
+        !area_label("/dev/socket","u:object_r:socket_device:s0",1)) return 1;
+    int listener=socket(AF_UNIX,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
+    if (listener<0) return 2;
+    struct sockaddr_un addr=property_socket_addr();
+    if (!area_fscreate("u:object_r:property_socket:s0")) return 3;
+    int rc=bind(listener,(struct sockaddr *)&addr,sizeof(addr));
+    int saved=errno;
+    int reset=area_fscreate("");
+    if (rc || !reset) {
+        dprintf(fd,"<6>r800-property-socket: FAIL stage=bind errno=%d reset=%d\n",saved,reset);
+        return 4;
+    }
+    if (chmod(socket_path,0666) || lstat(socket_path,&st) ||
+        !S_ISSOCK(st.st_mode) || st.st_uid!=0 || st.st_gid!=0 ||
+        (st.st_mode&07777)!=0666 ||
+        !area_label(socket_path,"u:object_r:property_socket:s0",0) ||
+        listen(listener,8)) return 5;
+    const char ready[]="<6>r800-property-socket: listen=PASS mode=0666 uid=0 gid=0 label=property_socket reset=1\n";
+    if (write(fd,ready,sizeof(ready)-1)!=(ssize_t)(sizeof(ready)-1)) return 6;
+    pid_t pid=lifecycle_spawn(5);
+    if (pid<0) return 7;
+    struct pollfd poller={.fd=listener,.events=POLLIN};
+    if (poll(&poller,1,3000)!=1 || !(poller.revents&POLLIN)) return 8;
+    int peer=accept4(listener,NULL,NULL,SOCK_CLOEXEC|SOCK_NONBLOCK);
+    if (peer<0 || !socket_peer(peer,pid,2000,2000,"u:r:shell:s0") ||
+        close(peer)) return 9;
+    int status;
+    if (waitpid(pid,&status,0)!=pid || !WIFEXITED(status)) return 10;
+    if (dprintf(fd,"<6>r800-property-socket: peer=PASS uid=2000 gid=2000 domain=shell child-exit=%d\n",
+                WEXITSTATUS(status))<0 || WEXITSTATUS(status)!=95) return 11;
+    if (close(listener) || unlink(socket_path) || !absent(socket_path) ||
+        !check(pi,"notified",&after) || after!=before || !safe_area() ||
+        !enforcing() || !exact_domain("u:r:init:s0")) return 12;
+    const char done[]="<6>r800-property-socket: PASS connect=1 peercred=1 peersec=1 cleanup=1 property-unchanged=1 protocol=not-tested\n";
+    if (write(fd,done,sizeof(done)-1)!=(ssize_t)(sizeof(done)-1)) return 13;
+    return 0;
+}
+
 static int writer_entry(int initialize_area) {
     struct stat st;
     struct statfs fs;
@@ -452,11 +530,18 @@ static int writer_entry(int initialize_area) {
             return 100+rc;
         }
     }
-    if (initialize_area==3) {
+    if (initialize_area>=3) {
         int rc=property_wait_test(fd);
         if (rc) {
             dprintf(fd,"<6>r800-property-wait: FAIL exit=%d\n",rc);
             return 120+rc;
+        }
+    }
+    if (initialize_area==4) {
+        int rc=property_socket_test(fd);
+        if (rc) {
+            dprintf(fd,"<6>r800-property-socket: FAIL exit=%d errno=%d\n",rc,errno);
+            return 140+rc;
         }
     }
     const struct timespec delay={5,0};
@@ -477,6 +562,8 @@ int main(int argc,char **argv) {
     if (argc==2 && !strcmp(argv[1],"--writer-area")) return writer_entry(1);
     if (argc==2 && !strcmp(argv[1],"--writer-lifecycle")) return writer_entry(2);
     if (argc==2 && !strcmp(argv[1],"--writer-wait")) return writer_entry(3);
+    if (argc==2 && !strcmp(argv[1],"--writer-socket")) return writer_entry(4);
+    if (argc==2 && !strcmp(argv[1],"--property-socket-client")) return property_socket_client();
     if (argc==2 && !strcmp(argv[1],"--wait-timeout")) return wait_read_mode(0);
     if (argc==2 && !strcmp(argv[1],"--wait-change")) return wait_read_mode(1);
     if (argc==2 && !strcmp(argv[1],"--lifecycle-absent")) return lifecycle_read_mode(0);

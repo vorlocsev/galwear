@@ -256,6 +256,20 @@ class PolicyBoot(unittest.TestCase):
         final=b"r800-property-wait: PASS timeout=1 changed=1 serial-before=12 serial-after=14 readers=2 labels=1 socket=absent\n"
         good=prefix+timeout+update+change+final
         result=p.inspect_property_wait(good)
+        socket=(b"r800-property-socket: listen=PASS mode=0666 uid=0 gid=0 label=property_socket reset=1\n"
+                b"r800-property-socket: peer=PASS uid=2000 gid=2000 domain=shell child-exit=95\n"
+                b"r800-property-socket: PASS connect=1 peercred=1 peersec=1 cleanup=1 property-unchanged=1 protocol=not-tested\n")
+        transport=p.inspect_property_socket(good+socket)
+        self.assertTrue(transport["property_socket_transport_verified"])
+        self.assertFalse(transport["property_socket_protocol_verified"])
+        self.assertFalse(transport["property_service_ready_verified"])
+        for bad in (socket.replace(b"child-exit=95",b"child-exit=0"),
+                    socket.replace(b"uid=2000",b"uid=0"),socket.replace(b"peersec=1",b"peersec=0"),
+                    socket.replace(b"cleanup=1",b"cleanup=0"),socket+socket):
+            with self.assertRaises(ValueError):
+                p.inspect_property_socket(good+bad)
+        with self.assertRaises(ValueError):
+            p.inspect_property_wait(good+socket)
         self.assertTrue(result["property_wait_verified"])
         self.assertTrue(result["property_wait_timeout_verified"])
         self.assertFalse(result["property_service_ready_verified"])

@@ -41,8 +41,12 @@ def validate_path(path):
 class Option(ctypes.Structure):
     _fields_=[("type",ctypes.c_int),("value",ctypes.c_char_p)]
 
-def resolve_labels(context_file,paths,*,property_storage=False):
+def resolve_labels(context_file,paths,*,property_storage=False,property_socket=False):
     """Use libselinux file-label matching only, no host policy validation."""
+    if property_storage and property_socket:
+        raise ValueError("Conflicting diagnostic label modes")
+    if property_socket and paths!={"/dev/socket":stat.S_IFDIR,"/dev/socket/property_service":stat.S_IFSOCK}:
+        raise ValueError("Unexpected property socket label paths")
     if property_storage and set(paths)!={"/dev/__properties__","/dev/__properties__/property_info"}:
         raise ValueError("Unexpected property storage label paths")
     lib=ctypes.CDLL("libselinux.so.1",use_errno=True)
@@ -59,7 +63,7 @@ def resolve_labels(context_file,paths,*,property_storage=False):
     labels={}
     try:
         for path,mode in sorted(paths.items()):
-            if not property_storage:
+            if not property_storage and not property_socket:
                 validate_path(path)
             value=ctypes.c_char_p()
             if lib.selabel_lookup_raw(handle,ctypes.byref(value),path.encode("ascii"),mode):
@@ -77,6 +81,10 @@ def resolve_labels(context_file,paths,*,property_storage=False):
         if (labels["/dev/__properties__"]!="u:object_r:properties_device:s0" or
                 labels["/dev/__properties__/property_info"]!="u:object_r:property_info:s0"):
             raise ValueError("Unexpected original property storage labels: "+str(labels))
+    elif property_socket:
+        if labels!={"/dev/socket":"u:object_r:socket_device:s0",
+                    "/dev/socket/property_service":"u:object_r:property_socket:s0"}:
+            raise ValueError("Unexpected original property socket labels: "+str(labels))
     elif labels.get(SERVICE)!="u:object_r:servicemanager_exec:s0":
         raise ValueError("Original ServiceManager executable context not resolved")
     return labels
