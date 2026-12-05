@@ -409,12 +409,16 @@ static int socket_peer(int fd,pid_t pid,uid_t uid,gid_t gid,const char *label) {
     struct ucred cred;
     socklen_t len=sizeof(cred);
     if (getsockopt(fd,SOL_SOCKET,SO_PEERCRED,&cred,&len) ||
-        len!=sizeof(cred) || cred.pid!=pid || cred.uid!=uid || cred.gid!=gid) return 0;
+        (size_t)len!=sizeof(cred) || cred.pid!=pid || cred.uid!=uid || cred.gid!=gid) return 0;
     char actual[256];
     len=sizeof(actual);
-    if (getsockopt(fd,SOL_SOCKET,SO_PEERSEC,actual,&len) || len>sizeof(actual)) return 0;
+    if (getsockopt(fd,SOL_SOCKET,SO_PEERSEC,actual,&len)) return 0;
+    /* Android ARM32 socklen_t is signed. Reject invalid lengths before
+     * accessing the returned security context, including negative values. */
+    size_t actual_len=(size_t)len;
     size_t expected=strlen(label);
-    return (len==expected || (len==expected+1 && actual[expected]==0)) &&
+    if (!actual_len || actual_len>sizeof(actual) || !expected || expected>=sizeof(actual)) return 0;
+    return (actual_len==expected || (actual_len==expected+1 && actual[expected]==0)) &&
         !memcmp(actual,label,expected);
 }
 static struct sockaddr_un property_socket_addr(void) {
