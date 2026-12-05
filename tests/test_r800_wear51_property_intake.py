@@ -113,6 +113,20 @@ class TestPropertyIntake(unittest.TestCase):
         with self.assertRaises(ValueError):
             m.audit_init_linker_closure(graph,[a,b])
 
+    def test_missing_init_library_requires_specific_linker_error(self):
+        message='CANNOT LINK EXECUTABLE "/system/bin/init": library "libz.so" not found: needed by /system/lib/liblp.so'
+        case={"status":"REVIEW_REQUIRED","marker_observed":False,"exit_code":1,
+              "timeout":False,"output_capped":False,"stdout_tail":"",
+              "stderr_tail":message,"logdw_records":[]}
+        self.assertTrue(m.inspect_init_missing_library(case,"libz.so"))
+        for bad in ({"exit_code":0},{"exit_code":-11},{"timeout":True},{"output_capped":True},
+                    {"status":"MARKER_PASS"},{"marker_observed":True},
+                    {"stderr_tail":message.replace("libz.so","libc.so")},
+                    {"stderr_tail":message.replace("/system/bin/init","/system/bin/other")},
+                    {"stderr_tail":message+"\nuncaught target signal 11"},
+                    {"stderr_tail":"bwrap: sandbox failed"}):
+            self.assertFalse(m.inspect_init_missing_library({**case,**bad},"libz.so"))
+
     def test_property_symbol_contract_does_not_claim_runtime(self):
         init={"abi":"arm","symbol_imports":[{"name":"__system_property_area_init"},{"name":"unrelated"}]}
         libc={"abi":"arm","soname":"libc.so","symbol_exports":[{"name":n} for n in m.PROPERTY_AREA_APIS]}

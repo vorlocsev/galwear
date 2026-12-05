@@ -212,6 +212,76 @@ def audit_init_linker_closure(graph, resolved_paths):
             "safe_to_flash":False}
 
 
+def inspect_init_missing_library(case,name):
+    """Distinguish a specific linker rejection from crashes or sandbox failure."""
+    combined=case["stdout_tail"]+"\n"+case["stderr_tail"]+"\n"+"\n".join(
+        row["message"] for row in case["logdw_records"])
+    expected=r'CANNOT LINK EXECUTABLE\s+"?/system/bin/init"?:\s+library "'+re.escape(name)+r'" not found'
+    valid=(case["status"]=="REVIEW_REQUIRED" and case["marker_observed"] is False
+           and case["exit_code"]==1 and case["timeout"] is False and case["output_capped"] is False
+           and bool(re.search(expected,combined))
+           and not re.search(r"uncaught target signal|fatal signal|SIGSEGV|SIGABRT",combined,re.I))
+    return valid
+
+
+def init_linker_controls(run_case,qemu,bwrap,guest,private,args,staged,graph,baseline):
+    """Exercise exact original linker with one original candidate omitted per run.
+
+    Never execute init main. Only alter the disposable staging tree, not the
+    donor image. Restore the original candidate after each independent control.
+    """
+    stub="/system/lib/ld-android.so"
+    transitive="/system/lib/libz.so"
+    objects=graph["objects"]
+    if (stub not in staged or transitive not in staged or
+            stub in baseline["resolved_paths"] or transitive not in baseline["resolved_paths"] or
+            "libz.so" in objects[INIT_PATH]["needed"]):
+        raise ValueError("Unexpected original linker control baseline")
+    z_edges=[e for e in graph["edges"] if e["kind"]=="DT_NEEDED" and e["needed"]=="libz.so"]
+    ld_edges=[e for e in graph["edges"] if e["kind"]=="DT_NEEDED" and e["needed"]=="ld-android.so"]
+    if (not z_edges or any(e["eligible_candidates"]!=[transitive] for e in z_edges) or
+            not ld_edges or any(set(e["eligible_candidates"])!={stub,INIT_LINKER} for e in ld_edges)):
+        raise ValueError("Unexpected control candidate graph")
+    def invoke(label,omitted=None):
+        output=private/label
+        output.mkdir()
+        remaining=dict(staged)
+        if omitted is None:
+            return run_case(qemu,bwrap,guest,output,"init-bootstrap-linker-list",args,remaining)
+        target=guest/omitted.lstrip("/")
+        saved=output/"withheld-original"
+        if target.is_symlink() or sha(target.read_bytes())!=remaining.pop(omitted):
+            raise ValueError("Control candidate identity mismatch")
+        target.rename(saved)
+        try:
+            if target.exists():
+                raise ValueError("Control candidate still present")
+            return run_case(qemu,bwrap,guest,output,"init-bootstrap-linker-list",args,remaining)
+        finally:
+            saved.rename(target)
+    def matches(case):
+        return (case["status"]=="MARKER_PASS" and case["exit_code"]==0 and
+                case["timeout"] is False and case["output_capped"] is False and
+                case["marker_observed"] is True and
+                case["resolved_paths"]==baseline["resolved_paths"] and
+                audit_init_linker_closure(graph,case["resolved_paths"])["explicit_transitive_list_verified"])
+    no_stub=invoke("without-ld-android-stub",stub)
+    no_z=invoke("without-transitive-libz",transitive)
+    restored=invoke("restored-original-inputs")
+    unchanged=all(sha((guest/path.lstrip("/")).read_bytes())==digest for path,digest in staged.items())
+    stub_ok=matches(no_stub)
+    reject_ok=inspect_init_missing_library(no_z,"libz.so")
+    restore_ok=matches(restored)
+    valid=stub_ok and reject_ok and restore_ok and unchanged
+    return {"status":"ORIGINAL_INIT_LINKER_OMISSION_CONTROLS_ONLY" if valid else "REVIEW_REQUIRED",
+            "unused_ld_android_file_omission_verified":stub_ok,
+            "missing_transitive_library_rejection_verified":reject_ok,
+            "restored_linker_list_verified":restore_ok,"staged_hashes_unchanged":unchanged,
+            "without_ld_android_file":no_stub,"without_libz":no_z,"restored":restored,
+            "interpreter_symbol_binding_verified":False,"android_init_started":False,
+            "property_service_ready_verified":False,"safe_to_flash":False}
+
+
 def init_linker_probe(tool,image,scratch,observation,qemu_compare):
     """Fixed --list invocation only; never request Android init main or constructors."""
     import os
@@ -293,7 +363,11 @@ def init_linker_probe(tool,image,scratch,observation,qemu_compare):
                 result["diagnostic_direct_resolution_observed"]=True
                 result["transitive_list_audit"]=audit_init_linker_closure(graph,case["resolved_paths"])
                 if result["transitive_list_audit"]["explicit_transitive_list_verified"]:
-                    result["status"]="ORIGINAL_INIT_BOOTSTRAP_LINKER_LIST_ONLY"
+                    result["omission_controls"]=init_linker_controls(run_case,str(qemu),bwrap,guest,private,args,staged,graph,case)
+                    if (result["omission_controls"]["status"]=="ORIGINAL_INIT_LINKER_OMISSION_CONTROLS_ONLY" and
+                            sha(qemu.read_bytes())==meta["qemu_sha256"] and
+                            sha(config.read_bytes())==result["config_sha256"]):
+                        result["status"]="ORIGINAL_INIT_BOOTSTRAP_LINKER_LIST_ONLY"
     except (OSError,ValueError,RuntimeError,KeyError,OverflowError,subprocess.SubprocessError) as exc:
         result.update(status="REVIEW_REQUIRED",reason=str(exc))
     return result

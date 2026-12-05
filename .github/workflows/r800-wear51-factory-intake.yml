@@ -597,6 +597,13 @@ jobs:
           assert linker_audit["namespace_resolution_verified"] is False
           assert linker_audit["android_init_started"] is False
           assert linker_audit["property_service_ready_verified"] is False
+          omission=property_inputs["init"]["bootstrap_linker_probe"]["omission_controls"]
+          assert omission["status"]=="ORIGINAL_INIT_LINKER_OMISSION_CONTROLS_ONLY",omission
+          for key in ("unused_ld_android_file_omission_verified","missing_transitive_library_rejection_verified",
+                      "restored_linker_list_verified","staged_hashes_unchanged"):
+              assert omission[key] is True,key
+          for key in ("interpreter_symbol_binding_verified","android_init_started","property_service_ready_verified","safe_to_flash"):
+              assert omission[key] is False,key
           try:
               compiled=compile_selected(policy,cil_rows,cil_root,shutil.which("secilc"))
               compiled["stage_errors"]=cil_errors
