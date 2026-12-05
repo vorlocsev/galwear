@@ -591,6 +591,12 @@ jobs:
                   policy,property_inputs,property_root,cil_root)
           (evidence/"wear51-property-intake.json").write_text(json.dumps(property_inputs,indent=2,sort_keys=True)+"\n")
           print("WEAR51_PROPERTY_INTAKE",json.dumps(property_inputs,sort_keys=True))
+          linker_audit=property_inputs["init"]["bootstrap_linker_probe"]["transitive_list_audit"]
+          assert linker_audit["status"]=="ORIGINAL_INIT_EXPLICIT_TRANSITIVE_LIST_ONLY",linker_audit
+          assert linker_audit["explicit_transitive_list_verified"] is True
+          assert linker_audit["namespace_resolution_verified"] is False
+          assert linker_audit["android_init_started"] is False
+          assert linker_audit["property_service_ready_verified"] is False
           try:
               compiled=compile_selected(policy,cil_rows,cil_root,shutil.which("secilc"))
               compiled["stage_errors"]=cil_errors

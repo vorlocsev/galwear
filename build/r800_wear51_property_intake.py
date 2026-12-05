@@ -145,6 +145,73 @@ def evaluate_init_linker(rc,out,err,records,timeout,capped,staged):
            and not re.search(r"CANNOT LINK EXECUTABLE|cannot locate symbol|uncaught target signal|fatal signal|=>\s*not found",combined,re.I))
     return ("MARKER_PASS" if valid else "REVIEW_REQUIRED"),valid,sorted(paths)
 
+def audit_init_linker_closure(graph, resolved_paths):
+    """Compare actual --list providers with the reachable DT_NEEDED graph.
+
+    A missing ld-android.so row is reported separately: the interpreter may
+    supply it implicitly, but --list alone cannot prove that binding.
+    """
+    objects=graph["objects"]
+    if graph["roots"]!=[INIT_PATH,INIT_LINKER] or graph["review"]:
+        raise ValueError("Unexpected original init graph")
+    if len(set(resolved_paths))!=len(resolved_paths):
+        raise ValueError("Duplicate resolved init library path")
+    providers={}
+    for path in resolved_paths:
+        if path not in objects or path==INIT_PATH:
+            raise ValueError("Unstaged init library provider")
+        row=objects[path]
+        name=row["soname"]
+        if row["abi"]!="arm" or not name or name in providers:
+            raise ValueError("Invalid or ambiguous runtime SONAME")
+        providers[name]=path
+    edges={}
+    for edge in graph["edges"]:
+        if edge["kind"]!="DT_NEEDED":
+            continue
+        key=(edge["consumer"],edge["needed"])
+        if key in edges:
+            raise ValueError("Duplicate DT_NEEDED edge")
+        edges[key]=edge
+    pending=[INIT_PATH,INIT_LINKER]
+    visited=set()
+    missing=set()
+    implicit=set()
+    verified=0
+    while pending:
+        consumer=pending.pop()
+        if consumer in visited:
+            continue
+        visited.add(consumer)
+        for name in objects[consumer]["needed"]:
+            edge=edges[(consumer,name)]
+            path=providers.get(name)
+            if path is None:
+                if (name=="ld-android.so" and
+                        objects[INIT_LINKER]["soname"]==name and
+                        INIT_LINKER in edge["eligible_candidates"] and
+                        edge["candidate_sha256"].get(INIT_LINKER)==objects[INIT_LINKER]["sha256"]):
+                    implicit.add(name)
+                else:
+                    missing.add(name)
+                continue
+            if (path not in edge["eligible_candidates"] or
+                    edge["candidate_sha256"].get(path)!=objects[path]["sha256"]):
+                raise ValueError("Runtime provider is not an eligible original graph candidate")
+            verified+=1
+            pending.append(path)
+    extra=sorted(set(resolved_paths)-visited)
+    valid=not missing and not extra
+    return {"status":"ORIGINAL_INIT_EXPLICIT_TRANSITIVE_LIST_ONLY" if valid else "REVIEW_REQUIRED",
+            "explicit_transitive_list_verified":valid,
+            "observed_provider_count":len(providers),"verified_needed_edges":verified,
+            "missing_explicit_sonames":sorted(missing),"unreported_interpreter_sonames":sorted(implicit),
+            "unreachable_reported_paths":extra,
+            "namespace_resolution_verified":False,"symbol_resolution_verified":False,
+            "android_init_started":False,"property_service_ready_verified":False,
+            "safe_to_flash":False}
+
+
 def init_linker_probe(tool,image,scratch,observation,qemu_compare):
     """Fixed --list invocation only; never request Android init main or constructors."""
     import os
@@ -223,8 +290,10 @@ def init_linker_probe(tool,image,scratch,observation,qemu_compare):
             result["missing_direct_sonames"]=sorted(set(objects[INIT_PATH]["needed"])-names)
             result["ld_android_reported_paths"]=sorted(p for p in resolved if objects[p]["soname"]=="ld-android.so")
             if case["status"]=="MARKER_PASS" and not result["missing_direct_sonames"]:
-                result["status"]="ORIGINAL_INIT_BOOTSTRAP_LINKER_LIST_ONLY"
                 result["diagnostic_direct_resolution_observed"]=True
+                result["transitive_list_audit"]=audit_init_linker_closure(graph,case["resolved_paths"])
+                if result["transitive_list_audit"]["explicit_transitive_list_verified"]:
+                    result["status"]="ORIGINAL_INIT_BOOTSTRAP_LINKER_LIST_ONLY"
     except (OSError,ValueError,RuntimeError,KeyError,OverflowError,subprocess.SubprocessError) as exc:
         result.update(status="REVIEW_REQUIRED",reason=str(exc))
     return result

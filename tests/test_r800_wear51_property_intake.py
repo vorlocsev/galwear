@@ -81,6 +81,38 @@ class TestPropertyIntake(unittest.TestCase):
             self.assertEqual(m.evaluate_init_linker(0,bad,"",[],False,False,staged)[0],"REVIEW_REQUIRED")
         self.assertEqual(m.evaluate_init_linker(0,out,"",[],True,False,staged)[0],"REVIEW_REQUIRED")
 
+    def test_init_linker_transitive_list_requires_reachable_original_providers(self):
+        init,linker=m.INIT_PATH,m.INIT_LINKER
+        a,b,extra="/system/lib/liba.so","/system/lib/libb.so","/system/lib/extra.so"
+        def obj(name,needed,digest):
+            return {"soname":name,"needed":needed,"abi":"arm","sha256":digest*64}
+        objects={init:obj(None,["liba.so"],"a"),linker:obj("ld-android.so",[],"b"),
+                 a:obj("liba.so",["libb.so"],"c"),
+                 b:obj("libb.so",["ld-android.so","liba.so"],"d"),
+                 extra:obj("extra.so",[],"e")}
+        def edge(consumer,name,provider):
+            return {"kind":"DT_NEEDED","consumer":consumer,"needed":name,
+                    "eligible_candidates":[provider],"candidate_sha256":{provider:objects[provider]["sha256"]}}
+        graph={"roots":[init,linker],"review":[],"objects":objects,
+               "edges":[edge(init,"liba.so",a),edge(a,"libb.so",b),
+                        edge(b,"ld-android.so",linker),edge(b,"liba.so",a)]}
+        report=m.audit_init_linker_closure(graph,[a,b])
+        self.assertTrue(report["explicit_transitive_list_verified"])
+        self.assertEqual(report["unreported_interpreter_sonames"],["ld-android.so"])
+        self.assertEqual(report["verified_needed_edges"],3)
+        for flag in ("namespace_resolution_verified","symbol_resolution_verified","android_init_started",
+                     "property_service_ready_verified","safe_to_flash"):
+            self.assertFalse(report[flag])
+        self.assertEqual(m.audit_init_linker_closure(graph,[a])["missing_explicit_sonames"],["libb.so"])
+        self.assertEqual(m.audit_init_linker_closure(graph,[a,b,extra])["status"],"REVIEW_REQUIRED")
+        self.assertEqual(m.audit_init_linker_closure(graph,[a,b,linker])["unreported_interpreter_sonames"],[])
+        for bad in ([a,b,a],[a,b,"/host/libb.so"],[init,a,b]):
+            with self.assertRaises(ValueError):
+                m.audit_init_linker_closure(graph,bad)
+        graph["edges"][1]["candidate_sha256"][b]="0"*64
+        with self.assertRaises(ValueError):
+            m.audit_init_linker_closure(graph,[a,b])
+
     def test_property_symbol_contract_does_not_claim_runtime(self):
         init={"abi":"arm","symbol_imports":[{"name":"__system_property_area_init"},{"name":"unrelated"}]}
         libc={"abi":"arm","soname":"libc.so","symbol_exports":[{"name":n} for n in m.PROPERTY_AREA_APIS]}
