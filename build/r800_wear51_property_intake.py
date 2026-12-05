@@ -212,16 +212,28 @@ def audit_init_linker_closure(graph, resolved_paths):
             "safe_to_flash":False}
 
 
-def inspect_init_missing_library(case,name):
-    """Distinguish a specific linker rejection from crashes or sandbox failure."""
+def inspect_init_missing_library(case,name,consumers):
+    """Recognize the direct bootstrap linker rejection for a known graph edge."""
+    consumers=set(consumers)
+    if not consumers:
+        return False
+    # In explicit linker --list mode the donor identifies the linker itself,
+    # not the target init binary, as the failing executable.
+    expected=re.compile(r'CANNOT LINK EXECUTABLE "'+re.escape(INIT_LINKER)+
+        r'": library "'+re.escape(name)+r'" not found: needed by (\S+) in namespace \(default\)')
+    messages=[line for line in (case["stdout_tail"]+"\n"+case["stderr_tail"]).splitlines()
+              if "CANNOT LINK EXECUTABLE" in line]
+    messages.extend(row["message"] for row in case["logdw_records"]
+                    if "CANNOT LINK EXECUTABLE" in row["message"])
     combined=case["stdout_tail"]+"\n"+case["stderr_tail"]+"\n"+"\n".join(
         row["message"] for row in case["logdw_records"])
-    expected=r'CANNOT LINK EXECUTABLE\s+"?/system/bin/init"?:\s+library "'+re.escape(name)+r'" not found'
-    valid=(case["status"]=="REVIEW_REQUIRED" and case["marker_observed"] is False
-           and case["exit_code"]==1 and case["timeout"] is False and case["output_capped"] is False
-           and bool(re.search(expected,combined))
-           and not re.search(r"uncaught target signal|fatal signal|SIGSEGV|SIGABRT",combined,re.I))
-    return valid
+    matches=[expected.fullmatch(message) for message in messages]
+    return (case["status"]=="REVIEW_REQUIRED" and case["marker_observed"] is False
+            and case["exit_code"]==1 and case["timeout"] is False and case["output_capped"] is False
+            and case["resolved_paths"]==[] and bool(matches)
+            and all(match is not None and match.group(1) in consumers for match in matches)
+            and len(set(messages))==1
+            and not re.search(r"uncaught target signal|fatal signal|SIGSEGV|SIGABRT",combined,re.I))
 
 
 def init_linker_controls(run_case,qemu,bwrap,guest,private,args,staged,graph,baseline):
@@ -270,7 +282,7 @@ def init_linker_controls(run_case,qemu,bwrap,guest,private,args,staged,graph,bas
     restored=invoke("restored-original-inputs")
     unchanged=all(sha((guest/path.lstrip("/")).read_bytes())==digest for path,digest in staged.items())
     stub_ok=matches(no_stub)
-    reject_ok=inspect_init_missing_library(no_z,"libz.so")
+    reject_ok=inspect_init_missing_library(no_z,"libz.so",[e["consumer"] for e in z_edges])
     restore_ok=matches(restored)
     valid=stub_ok and reject_ok and restore_ok and unchanged
     return {"status":"ORIGINAL_INIT_LINKER_OMISSION_CONTROLS_ONLY" if valid else "REVIEW_REQUIRED",
