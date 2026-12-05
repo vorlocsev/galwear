@@ -189,6 +189,29 @@ class PolicyBoot(unittest.TestCase):
             with self.assertRaises(ValueError):
                 p.inspect_property_writer_entry(bad)
 
+    def test_property_area_requires_complete_live_evidence(self):
+        prefix=(b"r800-property-platform: PASS cmdline=1 compatible=linux,dummy-virt\n"
+                b"r800-property-disk: PASS block-ro=1 ext4-ro=1 same-inode=1 backing-nosuid=1 system-nosuid=0 nodev=1\n"
+                b"r800-property-writer-devices: nodes=PASS null=1 urandom=1\n"+
+                b"\n".join(p.TRANSITION_MARKERS)+b"\n"
+                b"r800-property-writer-devices: init-verified=PASS null=1 urandom=1\n"
+                b"r800-property-writer-entry: PASS pid=1 abi=arm domain=init uid=0 symbols=6 area=not-initialized\n")
+        call=b"r800-property-area-call: rc=0 errno=0 fscreate-reset=1\n"
+        area=b"r800-property-area: PASS contexts=393 serial=1 labels=1 probe=absent socket=absent\n"
+        result=p.inspect_property_writer_area(prefix+call+area)
+        self.assertTrue(result["property_area_initialized"])
+        self.assertEqual(result["property_area_context_count"],393)
+        self.assertFalse(result["property_service_ready_verified"])
+        for bad in (prefix+area,prefix+call,prefix+area+call,
+                    prefix+call.replace(b"rc=0",b"rc=-1")+area,
+                    prefix+call.replace(b"fscreate-reset=1",b"fscreate-reset=0")+area,
+                    prefix+call+area.replace(b"contexts=393",b"contexts=392"),
+                    prefix+call+area+area):
+            with self.assertRaises(ValueError):
+                p.inspect_property_writer_area(bad)
+        with self.assertRaises(ValueError):
+            p.inspect_property_writer_entry(prefix+call+area)
+
     def test_device_label_failure_preserves_stage_without_claiming_success(self):
         default=b"r800-property-writer-label: exit=0\n"
         fail=(b"r800-property-device-label: target=serial failure child=0 label=1 metadata=1 "

@@ -966,7 +966,8 @@ static int property_disk_prepare(void)
     if (!property_platform_verify()) return 8;
     puts("r800-property-platform: PASS cmdline=1 compatible=linux,dummy-virt");
     if ((!read_equals("/galwear-property-guest-mode","linkage") &&
-         !read_equals("/galwear-property-guest-mode","writer-entry")) ||
+         !read_equals("/galwear-property-guest-mode","writer-entry") &&
+         !read_equals("/galwear-property-guest-mode","writer-area")) ||
         mount("devtmpfs","/dev","devtmpfs",MS_NOSUID|MS_NOEXEC,NULL) ||
         mkdir("/mnt",0755) || mkdir(PROP_ROOT,0755)) return 1;
     if (!read_equals("/sys/block/vda/serial","galwear-property")) return 2;
@@ -1505,7 +1506,8 @@ int main(int argc, char **argv)
     if (mount("proc","/proc","proc",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL) ||
         mount("sysfs","/sys","sysfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)) return 3;
 #ifdef GALWEAR_WEAR51_PROPERTY_DISK
-    int writer_entry=read_equals("/galwear-property-guest-mode","writer-entry");
+    int writer_area=read_equals("/galwear-property-guest-mode","writer-area");
+    int writer_entry=writer_area || read_equals("/galwear-property-guest-mode","writer-entry");
     int prop_disk=property_disk_prepare();
     if (prop_disk) { printf("r800-property-disk: FAIL exit=%d\n",prop_disk); return 8; }
 #endif
@@ -1513,9 +1515,13 @@ int main(int argc, char **argv)
     int disk=disk_prepare();
     if (disk) { printf("r800-sm-policy-disk: mount=FAIL exit=%d\n",disk); return 8; }
 #endif
+    const char *dev_options="mode=0755,size=4m";
+#ifdef GALWEAR_WEAR51_PROPERTY_DISK
+    if (writer_area) dev_options="mode=0755,size=96m";
+#endif
     if (mount("selinuxfs","/sys/fs/selinux","selinuxfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL) ||
         statfs("/sys/fs/selinux",&fs) || (unsigned long)fs.f_type!=0xf97cff8cUL ||
-        mount("tmpfs","/dev","tmpfs",MS_NOSUID|MS_NOEXEC,"mode=0755,size=4m") ||
+        mount("tmpfs","/dev","tmpfs",MS_NOSUID|MS_NOEXEC,dev_options) ||
         mknod("/dev/kmsg",S_IFCHR|0600,makedev(1,11))) return 3;
 #ifdef GALWEAR_WEAR51_DISK_POLICY
     /* Only the fresh isolated logging comparison changes DAC. SELinux
@@ -1549,7 +1555,7 @@ int main(int argc, char **argv)
          * Leave inherited descriptors to the normal exec-time SELinux
          * revalidation. Bionic can repair closed stdio via labeled null.
          * Do not assume kernel-domain stdout is usable after policy load. */
-        char *const writer_args[]={PROP_WRITER,"--writer-entry",NULL};
+        char *const writer_args[]={PROP_WRITER,writer_area?"--writer-area":"--writer-entry",NULL};
         char *const writer_env[]={"ANDROID_ROOT=/system","ANDROID_RUNTIME_ROOT=/apex/com.android.runtime",NULL};
         execve(PROP_WRITER,writer_args,writer_env);
         int err=errno;

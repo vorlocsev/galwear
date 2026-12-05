@@ -4,6 +4,7 @@
  */
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdint.h>
@@ -125,7 +126,126 @@ static int linkage_only(void) {
     return 0;
 }
 /* Dedicated disposable boot; only original-runtime entry, no property writes. */
-static int writer_entry(void) {
+/* This experiment is limited to the exact donor serializer result. */
+#define AREA_CONTEXTS 393U
+#define INFO_BYTES 105468
+static int area_label(const char *path,const char *context,int set) {
+    char actual[256];
+    size_t len=strlen(context)+1;
+    return len<=sizeof(actual) &&
+        (!set || !lsetxattr(path,"security.selinux",context,len,0)) &&
+        lgetxattr(path,"security.selinux",actual,sizeof(actual))==(ssize_t)len &&
+        !memcmp(actual,context,len);
+}
+static int area_fscreate(const char *context) {
+    int fd=open("/proc/self/attr/fscreate",O_WRONLY|O_NOFOLLOW|O_CLOEXEC);
+    if (fd<0) return 0;
+    size_t len=strlen(context)+1;
+    ssize_t n=write(fd,context,len);
+    int rc=close(fd);
+    if (rc || n!=(ssize_t)len) return 0;
+    char actual[256];
+    fd=open("/proc/self/attr/fscreate",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if (fd<0) return 0;
+    n=read(fd,actual,sizeof(actual));
+    rc=close(fd);
+    if (rc) return 0;
+    if (!*context) return n==0 || (n==1 && !actual[0]);
+    return n==(ssize_t)len && !memcmp(actual,context,len);
+}
+static int area_copy_info(void) {
+    struct stat st;
+    if (!absent(area) || !area_fscreate("u:object_r:properties_device:s0") ||
+        mkdir(area,0711) || !area_label(area,"u:object_r:properties_device:s0",0) ||
+        !area_fscreate("u:object_r:device:s0")) return 1;
+    int in=open("/galwear-property-info",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if (in<0 || fstat(in,&st) || !S_ISREG(st.st_mode) || st.st_size!=INFO_BYTES) return 2;
+    int out=open(info,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0444);
+    if (out<0 || !area_label(info,"u:object_r:device:s0",0)) return 3;
+    char buf[4096];
+    size_t total=0;
+    ssize_t n;
+    while ((n=read(in,buf,sizeof(buf)))>0) {
+        total+=(size_t)n;
+        if (total>INFO_BYTES || write(out,buf,(size_t)n)!=n) return 4;
+    }
+    if (n<0 || total!=INFO_BYTES || close(in) || close(out) ||
+        !area_label(info,"u:object_r:property_info:s0",1) || !safe_area()) return 5;
+    return 0;
+}
+static int area_inventory(unsigned *count) {
+    DIR *dir=opendir(area);
+    if (!dir) return 1;
+    struct dirent *entry;
+    int serial_seen=0,debug_seen=0,info_seen=0;
+    *count=0;
+    int rc=0;
+    for (;;) {
+        errno=0;
+        entry=readdir(dir);
+        if (!entry) { if (errno) rc=2; break; }
+        const char *namepart=entry->d_name;
+        if (!strcmp(namepart,".") || !strcmp(namepart,"..")) continue;
+        char path[512];
+        int n=snprintf(path,sizeof(path),"%s/%s",area,namepart);
+        struct stat st;
+        if (n<=0 || n>=(int)sizeof(path) || lstat(path,&st) || !S_ISREG(st.st_mode) ||
+            st.st_uid!=0 || st.st_gid!=0 || (st.st_mode&07777)!=0444 || st.st_nlink!=1) { rc=3; break; }
+        if (!strcmp(namepart,"property_info")) {
+            if (++info_seen!=1 || st.st_size!=INFO_BYTES ||
+                !area_label(path,"u:object_r:property_info:s0",0)) { rc=4; break; }
+            continue;
+        }
+        const char *context=namepart;
+        if (!strcmp(namepart,"properties_serial")) {
+            context="u:object_r:properties_serial:s0";
+            if (++serial_seen!=1) { rc=5; break; }
+        } else {
+            const char prefix[]="u:object_r:";
+            size_t len=strlen(namepart);
+            if (len<=sizeof(prefix)+2 || strncmp(namepart,prefix,sizeof(prefix)-1) ||
+                strcmp(namepart+len-3,":s0")) { rc=6; break; }
+            for (size_t j=sizeof(prefix)-1;j<len-3;++j) {
+                unsigned char c=(unsigned char)namepart[j];
+                if (!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_')) { rc=6; break; }
+            }
+            if (rc) break;
+            if (++*count>AREA_CONTEXTS) { rc=7; break; }
+            if (!strcmp(namepart,"u:object_r:debug_prop:s0")) ++debug_seen;
+        }
+        if ((st.st_size!=128*1024 && st.st_size!=1024*1024) ||
+            !area_label(path,context,0)) { rc=8; break; }
+    }
+    if (closedir(dir) || rc || *count!=AREA_CONTEXTS || serial_seen!=1 ||
+        debug_seen!=1 || info_seen!=1) return rc?rc:9;
+    return 0;
+}
+static int area_test(int fd) {
+    if (!exact_domain("u:r:init:s0") || !enforcing() || !absent(serial_path) ||
+        !absent(socket_path)) return 1;
+    umask(0);
+    int rc=area_copy_info();
+    if (rc) { dprintf(fd,"<6>r800-property-area: FAIL stage=storage code=%d errno=%d\n",rc,errno); return 2; }
+    area_init_fn init=(area_init_fn)dlsym(RTLD_DEFAULT,"__system_property_area_init");
+    if (!init) return 3;
+    errno=0;
+    rc=init();
+    int saved=errno;
+    /* Restore the default creation context regardless of the libc result. */
+    int reset=area_fscreate("");
+    dprintf(fd,"<6>r800-property-area-call: rc=%d errno=%d fscreate-reset=%d\n",rc,saved,reset);
+    if (rc || !reset) return 4;
+    unsigned count=0;
+    rc=area_inventory(&count);
+    if (rc) { dprintf(fd,"<6>r800-property-area: FAIL stage=inventory code=%d count=%u\n",rc,count); return 5; }
+    if (!safe_area() || !enforcing() || !exact_domain("u:r:init:s0") ||
+        __system_property_find(name)) return 6;
+    const char marker[]="<6>r800-property-area: PASS contexts=393 serial=1 labels=1 probe=absent socket=absent\n";
+    if (write(fd,marker,sizeof(marker)-1)!=(ssize_t)(sizeof(marker)-1)) return 7;
+    return 0;
+}
+
+static int writer_entry(int initialize_area) {
     struct stat st;
     struct statfs fs;
     if (getpid()!=1 || getuid()!=0 || getgid()!=0 ||
@@ -163,11 +283,19 @@ static int writer_entry(void) {
     if (linkage_only()) return 45;
     const char marker[]="<6>r800-property-writer-entry: PASS pid=1 abi=arm domain=init uid=0 symbols=6 area=not-initialized\n";
     if (write(fd,marker,sizeof(marker)-1)!=(ssize_t)(sizeof(marker)-1)) return 46;
+    if (initialize_area) {
+        int rc=area_test(fd);
+        if (rc) {
+            dprintf(fd,"<6>r800-property-area: FAIL exit=%d\n",rc);
+            return 60+rc;
+        }
+    }
     const struct timespec delay={5,0};
     for (unsigned seq=1;seq!=0;){
         if (nanosleep(&delay,NULL)) continue;
         if (!enforcing() || !exact_domain("u:r:init:s0") ||
-            !absent(serial_path) || !absent(socket_path)) return 47;
+            (initialize_area ? !regular_root(serial_path,1,1024*1024) : !absent(serial_path)) ||
+            !absent(socket_path)) return 47;
         char beat[100];
         int n=snprintf(beat,sizeof(beat),"<6>r800-readonly-init: heartbeat %08x\n",seq++);
         if (n<=0 || n>=(int)sizeof(beat) || write(fd,beat,(size_t)n)!=n) return 48;
@@ -176,7 +304,8 @@ static int writer_entry(void) {
 }
 
 int main(int argc,char **argv) {
-    if (argc==2 && !strcmp(argv[1],"--writer-entry")) return writer_entry();
+    if (argc==2 && !strcmp(argv[1],"--writer-entry")) return writer_entry(0);
+    if (argc==2 && !strcmp(argv[1],"--writer-area")) return writer_entry(1);
     if (argc==2 && !strcmp(argv[1],"--linkage-only")) return linkage_only();
     if (argc==2 && (!strcmp(argv[1],"--guest-linkage") ||
                     !strcmp(argv[1],"--guest-linkage-negative"))) {

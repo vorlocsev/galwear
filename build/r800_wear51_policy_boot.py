@@ -416,7 +416,7 @@ def inspect_property_writer_labels(log,*,device=False):
         result["property_writer_device_cleanup_complete"]=code==0 and not result["property_writer_serial_retained_in_tmpfs"]
     return result
 
-def inspect_property_writer_entry(log):
+def inspect_property_writer_entry(log,*,area=False):
     lines=log.replace(b"\r\n",b"\n").splitlines()
     platform=b"r800-property-platform: PASS cmdline=1 compatible=linux,dummy-virt"
     disk=b"r800-property-disk: PASS block-ro=1 ext4-ro=1 same-inode=1 backing-nosuid=1 system-nosuid=0 nodev=1"
@@ -436,19 +436,39 @@ def inspect_property_writer_entry(log):
             any(x.startswith((b"r800-property-storage:",b"r800-property-guest:",b"r800-property-writer-label:",
                               b"r800-property-device-label:")) for x in lines)):
         raise ValueError("Invalid isolated dynamic PID1 entry evidence")
+    if not area and any(x.startswith((b"r800-property-area:",b"r800-property-area-call:")) for x in lines):
+        raise ValueError("Unexpected property initialization in entry-only boot")
     return {"property_writer_entry_verified":True,"property_writer_entry_domain":"init",
             "property_writer_early_device_labels_verified":True,
             "property_writer_early_device_open_verified":True,
             "property_writer_entry_symbols_resolved":6,"property_area_initialized":False,
             "property_service_ready_verified":False}
 
-def experiment_init_transition(inventory,root,inputs,permissions,*,profile="property",sm_prerequisites=False,ueventd_creation=False,dev_root_label=False,property_input=None,property_create_mode="default",property_control=None,property_payload=None,property_writer_entry_control=None):
+def inspect_property_writer_area(log):
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    result=inspect_property_writer_entry(log,area=True)
+    entry=b"r800-property-writer-entry: PASS pid=1 abi=arm domain=init uid=0 symbols=6 area=not-initialized"
+    calls=[x for x in lines if x.startswith(b"r800-property-area-call:")]
+    done=[x for x in lines if x.startswith(b"r800-property-area:")]
+    marker=b"r800-property-area: PASS contexts=393 serial=1 labels=1 probe=absent socket=absent"
+    if (len(calls)!=1 or not re.fullmatch(rb"r800-property-area-call: rc=0 errno=[0-9]{1,4} fscreate-reset=1",calls[0]) or
+            done!=[marker] or not lines.index(entry)<lines.index(calls[0])<lines.index(marker) or
+            any(x.startswith(HEARTBEAT_PREFIX) for x in lines[:lines.index(marker)])):
+        raise ValueError("Invalid original Bionic property area initialization evidence")
+    result.update(property_area_initialized=True,property_area_context_count=393,
+                  property_area_labels_verified=True,property_area_serial_verified=True,
+                  property_area_probe_absent=True,property_service_ready_verified=False)
+    return result
+
+def experiment_init_transition(inventory,root,inputs,permissions,*,profile="property",sm_prerequisites=False,ueventd_creation=False,dev_root_label=False,property_input=None,property_create_mode="default",property_control=None,property_payload=None,property_writer_entry_control=None,property_area_control=None):
     result={"status":"REVIEW_REQUIRED","source_sha":inventory["source_sha"],
             "factory_sha256":inventory["factory_sha256"],"init_domain_entered":False,
             "policy_loaded":False,"enforcing_verified":False,"android_init_started":False,
             "service_manager_started":False,"device_contacted":False,
             "exynos9110_emulated":False,"safe_to_flash":False}
     writer_entry=property_writer_entry_control is not None
+    writer_area=property_area_control is not None
+    result["property_area_requested"]=writer_area
     result["kernel_profile"]=profile
     result["property_writer_entry_requested"]=writer_entry
     result["property_writer_entry_verified"]=False
@@ -456,6 +476,8 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
     result["ueventd_creation_requested"]=ueventd_creation and not writer_entry
     result["dev_root_label_requested"]=dev_root_label and not writer_entry
     try:
+        if writer_area and not writer_entry:
+            raise ValueError("Property area requires independent dynamic PID1 control")
         if writer_entry and property_payload is None:
             raise ValueError("Dynamic PID1 requires verified property payload")
         if dev_root_label and not ueventd_creation:
@@ -626,7 +648,19 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                     payload.get("writer_entry_sha256")!=payload["probe_sha256"] or
                     payload.get("member_sha256",{}).get(WRITER_PATH)!=payload["probe_sha256"]):
                     raise ValueError("Same-head original linkage and device label controls required for dynamic PID1")
-            extras["galwear-property-guest-mode"]=b"writer-entry" if writer_entry else b"linkage"
+            if writer_area:
+                prior=property_area_control
+                if (prior.get("status")!="VIRT_WEAR51_ORIGINAL_BIONIC_DYNAMIC_PID1_ENTRY_ONLY" or
+                    prior.get("source_sha")!=inventory["source_sha"] or prior.get("policy_sha256")!=sha(raw) or
+                    prior.get("property_info_sha256")!=sha(blob) or prior.get("property_payload_sha256")!=payload["image_sha256"] or
+                    prior.get("property_probe_sha256")!=payload["probe_sha256"] or
+                    prior.get("property_area_initialized") is not False or
+                    not all(prior.get(k) is True for k in ("property_writer_entry_verified","enforcing_verified",
+                        "property_writer_early_device_open_verified","property_payload_hash_unchanged")) or
+                    info.get("context_count")!=393 or len(blob)!=105468 or
+                    info.get("probe_lookup")!={"name":"debug.galwear.property_probe","context":"u:object_r:debug_prop:s0","type":"string"}):
+                    raise ValueError("Same-head dynamic PID1 and exact serialized property input required")
+            extras["galwear-property-guest-mode"]=b"writer-area" if writer_area else b"writer-entry" if writer_entry else b"linkage"
         archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",raw,extras)
         with tempfile.TemporaryDirectory(prefix="wear51-init-transition-",dir=root) as tmp:
             work=Path(tmp)
@@ -664,7 +698,7 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                         raise ValueError("Missing guest ARM32 EL0 capability evidence")
                     markers["arm32_el0_log_observed"]=True
                 if writer_entry:
-                    markers.update(inspect_property_writer_entry(data))
+                    markers.update(inspect_property_writer_area(data) if writer_area else inspect_property_writer_entry(data))
                 if sm_prerequisites and not writer_entry:
                     markers.update(inspect_sm_prerequisites(data))
                 if ueventd_creation and not writer_entry:
@@ -732,7 +766,9 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
                 verify_payload()
                 result["property_payload_hash_unchanged"]=True
                 if writer_entry:
-                    status="VIRT_WEAR51_ORIGINAL_BIONIC_DYNAMIC_PID1_ENTRY_ONLY" if markers["property_writer_entry_verified"] else "REVIEW_REQUIRED"
+                    status=("VIRT_WEAR51_ORIGINAL_BIONIC_PROPERTY_AREA_ONLY" if writer_area and markers["property_area_initialized"]
+                            else "VIRT_WEAR51_ORIGINAL_BIONIC_DYNAMIC_PID1_ENTRY_ONLY" if not writer_area and markers["property_writer_entry_verified"]
+                            else "REVIEW_REQUIRED")
                 else:
                     status=("VIRT_WEAR51_ORIGINAL_BIONIC_GUEST_LINKAGE_ONLY" if
                             status=="VIRT_WEAR51_PROPERTY_STORAGE_ONLY" and markers["property_guest_linkage_verified"]
