@@ -968,7 +968,8 @@ static int property_disk_prepare(void)
     if ((!read_equals("/galwear-property-guest-mode","linkage") &&
          !read_equals("/galwear-property-guest-mode","writer-entry") &&
          !read_equals("/galwear-property-guest-mode","writer-area") &&
-         !read_equals("/galwear-property-guest-mode","writer-lifecycle")) ||
+         !read_equals("/galwear-property-guest-mode","writer-lifecycle") &&
+         !read_equals("/galwear-property-guest-mode","writer-wait")) ||
         mount("devtmpfs","/dev","devtmpfs",MS_NOSUID|MS_NOEXEC,NULL) ||
         mkdir("/mnt",0755) || mkdir(PROP_ROOT,0755)) return 1;
     if (!read_equals("/sys/block/vda/serial","galwear-property")) return 2;
@@ -1507,7 +1508,8 @@ int main(int argc, char **argv)
     if (mount("proc","/proc","proc",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL) ||
         mount("sysfs","/sys","sysfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,NULL)) return 3;
 #ifdef GALWEAR_WEAR51_PROPERTY_DISK
-    int writer_lifecycle=read_equals("/galwear-property-guest-mode","writer-lifecycle");
+    int writer_wait=read_equals("/galwear-property-guest-mode","writer-wait");
+    int writer_lifecycle=writer_wait || read_equals("/galwear-property-guest-mode","writer-lifecycle");
     int writer_area=writer_lifecycle || read_equals("/galwear-property-guest-mode","writer-area");
     int writer_entry=writer_area || read_equals("/galwear-property-guest-mode","writer-entry");
     int prop_disk=property_disk_prepare();
@@ -1557,7 +1559,7 @@ int main(int argc, char **argv)
          * Leave inherited descriptors to the normal exec-time SELinux
          * revalidation. Bionic can repair closed stdio via labeled null.
          * Do not assume kernel-domain stdout is usable after policy load. */
-        char *const writer_args[]={PROP_WRITER,writer_lifecycle?"--writer-lifecycle":writer_area?"--writer-area":"--writer-entry",NULL};
+        char *const writer_args[]={PROP_WRITER,writer_wait?"--writer-wait":writer_lifecycle?"--writer-lifecycle":writer_area?"--writer-area":"--writer-entry",NULL};
         char *const writer_env[]={"ANDROID_ROOT=/system","ANDROID_RUNTIME_ROOT=/apex/com.android.runtime",NULL};
         execve(PROP_WRITER,writer_args,writer_env);
         int err=errno;

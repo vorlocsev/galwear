@@ -1118,6 +1118,42 @@ jobs:
           assert result["property_reader_count"]==3
           assert result["property_service_ready_verified"] is False
           PY
+      - name: Verify original property wait timeout and change across fresh shell processes
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_policy_boot import experiment_init_transition
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          private=root/"private-property-guest"
+          def load(name):
+              return evidence_json(evidence/name,16*1024*1024)
+          boot=load("selinux-boot.json")
+          result=experiment_init_transition(load("selinux-intake.json"),private,root/"system-guest",
+              load("selinux-init-permissions.json"),profile="compat-policy-block",
+              sm_prerequisites=True,ueventd_creation=True,dev_root_label=True,
+              property_input=(load("wear51-property-intake.json"),private/"property_info"),
+              property_create_mode="device",property_control=boot["property_storage_comparison"],
+              property_payload=(load("property-runtime-payload.json"),root/"property-runtime-payload/property-runtime.ext4",
+                  boot["property_storage_device_comparison"]),
+              property_writer_entry_control=load("property-guest-linkage.json"),
+              property_area_control=load("property-writer-entry.json"),
+              property_lifecycle_control=load("property-writer-area.json"),
+              property_wait_control=load("property-lifecycle.json"))
+          (evidence/"property-wait.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_PROPERTY_WAIT",json.dumps(result,sort_keys=True))
+          assert result["status"]=="VIRT_WEAR51_ORIGINAL_BIONIC_PROPERTY_WAIT_ONLY",result.get("reason")
+          assert result["property_area_initialized"] is True
+          assert result["property_lifecycle_verified"] is True
+          assert result["property_reader_count"]==3
+          assert result["property_wait_verified"] is True
+          assert result["property_wait_reader_count"]==2
+          assert result["property_service_ready_verified"] is False
+          PY
       - name: Remove original and extracted binary images
         if: always()
         shell: bash
@@ -1159,6 +1195,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/property-writer-entry.json
             ${{ runner.temp }}/wear51-evidence/property-writer-area.json
             ${{ runner.temp }}/wear51-evidence/property-lifecycle.json
+            ${{ runner.temp }}/wear51-evidence/property-wait.json
             ${{ runner.temp }}/wear51-evidence/selinux-compile.json
             ${{ runner.temp }}/wear51-evidence/selinux-init-permissions.json
             ${{ runner.temp }}/wear51-evidence/selinux-boot.json

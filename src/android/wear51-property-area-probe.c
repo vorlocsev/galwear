@@ -268,11 +268,12 @@ static int area_test(int fd) {
 
 /* Fresh exec readers must map the actual shared area through original libc.
  * A child exit code alone is accepted only for its explicitly selected phase. */
-static int lifecycle_reader(int fd,unsigned phase) {
-    static const char *args[]={"--lifecycle-absent","--lifecycle-ready","--lifecycle-updated"};
-    if (phase>2) return 1;
+static pid_t lifecycle_spawn(unsigned phase) {
+    static const char *args[]={"--lifecycle-absent","--lifecycle-ready","--lifecycle-updated",
+                               "--wait-timeout","--wait-change"};
+    if (phase>4) return -1;
     pid_t pid=fork();
-    if (pid<0) return 2;
+    if (pid<0) return -1;
     if (!pid) {
         int input=open("/dev/null",O_RDWR|O_NOFOLLOW|O_CLOEXEC);
         if (input<0) _exit(80);
@@ -288,6 +289,13 @@ static int lifecycle_reader(int fd,unsigned phase) {
         execve(argv[0],argv,env);
         _exit(81);
     }
+    return pid;
+}
+
+static int lifecycle_reader(int fd,unsigned phase) {
+    if (phase>2) return 1;
+    pid_t pid=lifecycle_spawn(phase);
+    if (pid<0) return 2;
     int status;
     if (waitpid(pid,&status,0)!=pid || !WIFEXITED(status)) return 3;
     int code=WEXITSTATUS(status);
@@ -325,6 +333,71 @@ static int lifecycle_read_mode(unsigned phase) {
     uint32_t serial=0;
     if (!check(pi,phase==1?"ready":"updated",&serial)) return 56;
     return (int)(90+phase);
+}
+
+/* The wait controls use independent execs and the public Bionic API.
+ * The positive reader must observe the old value before calling wait,
+ * spend measurable time in the call, and read the matching new serial. */
+static int wait_read_mode(int change) {
+    if (getppid()!=1 || getuid()!=2000 || getgid()!=2000 ||
+        !exact_domain("u:r:shell:s0") || linkage_only()) return 32;
+    const prop_info *pi=__system_property_find(name);
+    uint32_t old=0,current=0,reported=0;
+    if (!check(pi,"updated",&old)) return 57;
+    const struct timespec timeout=change?(struct timespec){4,0}:(struct timespec){0,200000000};
+    struct timespec start,end;
+    if (clock_gettime(CLOCK_MONOTONIC,&start)) return 58;
+    int changed=__system_property_wait(pi,old,&reported,&timeout);
+    if (clock_gettime(CLOCK_MONOTONIC,&end)) return 58;
+    int64_t elapsed=(int64_t)(end.tv_sec-start.tv_sec)*1000000000+
+        (int64_t)end.tv_nsec-start.tv_nsec;
+    if (elapsed<100000000 || elapsed>4500000000LL) return 59;
+    if (!change) {
+        if (changed || !check(pi,"updated",&current) || current!=old ||
+            elapsed<180000000) return 60;
+        return 93;
+    }
+    if (!changed || reported==old || !check(pi,"notified",&current) ||
+        current!=reported) return 61;
+    return 94;
+}
+
+static int wait_child_result(int fd,pid_t pid,int change) {
+    int status;
+    if (pid<0 || waitpid(pid,&status,0)!=pid || !WIFEXITED(status)) return 1;
+    int code=WEXITSTATUS(status);
+    if (dprintf(fd,"<6>r800-property-wait-reader: phase=%s exit=%d\n",
+                change?"change":"timeout",code)<0) return 2;
+    return code==(change?94:93)?0:3;
+}
+static int property_wait_test(int fd) {
+    update_fn update=(update_fn)dlsym(RTLD_DEFAULT,"__system_property_update");
+    const prop_info *pi=__system_property_find(name);
+    uint32_t before=0,after=0;
+    if (!update || !check(pi,"updated",&before) || !enforcing() ||
+        !exact_domain("u:r:init:s0") || !safe_area()) return 1;
+    if (wait_child_result(fd,lifecycle_spawn(3),0)) return 2;
+    if (!check(pi,"updated",&after) || after!=before) return 3;
+    pid_t pid=lifecycle_spawn(4);
+    if (pid<0) return 4;
+    struct timespec delay={1,0},remaining;
+    while (nanosleep(&delay,&remaining)) {
+        if (errno!=EINTR) return 5;
+        delay=remaining;
+    }
+    int status;
+    /* Early exit is not a successful wait. No writes in the timeout control. */
+    if (waitpid(pid,&status,WNOHANG)!=0) return 6;
+    if (update((prop_info *)pi,"notified",8) ||
+        !check(pi,"notified",&after) || after==before) return 7;
+    if (dprintf(fd,"<6>r800-property-wait: update-issued old=%u new=%u\n",before,after)<0) return 8;
+    if (wait_child_result(fd,pid,1)) return 9;
+    unsigned count=0;
+    if (area_inventory(&count) || !area_info_matches() || !safe_area() ||
+        !enforcing() || !exact_domain("u:r:init:s0")) return 10;
+    if (dprintf(fd,"<6>r800-property-wait: PASS timeout=1 changed=1 serial-before=%u serial-after=%u readers=2 labels=1 socket=absent\n",
+                before,after)<0) return 11;
+    return 0;
 }
 
 static int writer_entry(int initialize_area) {
@@ -372,11 +445,18 @@ static int writer_entry(int initialize_area) {
             return 60+rc;
         }
     }
-    if (initialize_area==2) {
+    if (initialize_area>=2) {
         int rc=lifecycle_test(fd);
         if (rc) {
             dprintf(fd,"<6>r800-property-lifecycle: FAIL exit=%d\n",rc);
             return 100+rc;
+        }
+    }
+    if (initialize_area==3) {
+        int rc=property_wait_test(fd);
+        if (rc) {
+            dprintf(fd,"<6>r800-property-wait: FAIL exit=%d\n",rc);
+            return 120+rc;
         }
     }
     const struct timespec delay={5,0};
@@ -396,6 +476,9 @@ int main(int argc,char **argv) {
     if (argc==2 && !strcmp(argv[1],"--writer-entry")) return writer_entry(0);
     if (argc==2 && !strcmp(argv[1],"--writer-area")) return writer_entry(1);
     if (argc==2 && !strcmp(argv[1],"--writer-lifecycle")) return writer_entry(2);
+    if (argc==2 && !strcmp(argv[1],"--writer-wait")) return writer_entry(3);
+    if (argc==2 && !strcmp(argv[1],"--wait-timeout")) return wait_read_mode(0);
+    if (argc==2 && !strcmp(argv[1],"--wait-change")) return wait_read_mode(1);
     if (argc==2 && !strcmp(argv[1],"--lifecycle-absent")) return lifecycle_read_mode(0);
     if (argc==2 && !strcmp(argv[1],"--lifecycle-ready")) return lifecycle_read_mode(1);
     if (argc==2 && !strcmp(argv[1],"--lifecycle-updated")) return lifecycle_read_mode(2);

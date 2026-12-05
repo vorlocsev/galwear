@@ -239,6 +239,35 @@ class PolicyBoot(unittest.TestCase):
         with self.assertRaises(ValueError):
             p.inspect_property_writer_area(good)
 
+    def test_property_wait_requires_timeout_and_ordered_change_evidence(self):
+        prefix=(b"r800-property-platform: PASS cmdline=1 compatible=linux,dummy-virt\n"
+                b"r800-property-disk: PASS block-ro=1 ext4-ro=1 same-inode=1 backing-nosuid=1 system-nosuid=0 nodev=1\n"
+                b"r800-property-writer-devices: nodes=PASS null=1 urandom=1\n"+
+                b"\n".join(p.TRANSITION_MARKERS)+b"\n"
+                b"r800-property-writer-devices: init-verified=PASS null=1 urandom=1\n"
+                b"r800-property-writer-entry: PASS pid=1 abi=arm domain=init uid=0 symbols=6 area=not-initialized\n"
+                b"r800-property-area-call: rc=0 errno=0 fscreate-reset=1\n"
+                b"r800-property-area: PASS contexts=393 serial=1 labels=1 probe=absent socket=absent\n"+
+                b"".join(f"r800-property-lifecycle-reader: phase={i} exit={90+i}\n".encode() for i in range(3))+
+                b"r800-property-lifecycle: PASS add=1 update=1 serial-before=10 serial-after=12 readers=3 labels=1 socket=absent\n")
+        timeout=b"r800-property-wait-reader: phase=timeout exit=93\n"
+        update=b"r800-property-wait: update-issued old=12 new=14\n"
+        change=b"r800-property-wait-reader: phase=change exit=94\n"
+        final=b"r800-property-wait: PASS timeout=1 changed=1 serial-before=12 serial-after=14 readers=2 labels=1 socket=absent\n"
+        good=prefix+timeout+update+change+final
+        result=p.inspect_property_wait(good)
+        self.assertTrue(result["property_wait_verified"])
+        self.assertTrue(result["property_wait_timeout_verified"])
+        self.assertFalse(result["property_service_ready_verified"])
+        for bad in (prefix+update+change+final,prefix+timeout+change+update+final,
+                    good.replace(b"exit=94",b"exit=0"),good.replace(b"new=14",b"new=12"),
+                    good.replace(b"old=12",b"old=11"),good+final,
+                    prefix+timeout+update+change+final.replace(b"serial-after=14",b"serial-after=15")):
+            with self.assertRaises(ValueError):
+                p.inspect_property_wait(bad)
+        with self.assertRaises(ValueError):
+            p.inspect_property_lifecycle(good)
+
     def test_device_label_failure_preserves_stage_without_claiming_success(self):
         default=b"r800-property-writer-label: exit=0\n"
         fail=(b"r800-property-device-label: target=serial failure child=0 label=1 metadata=1 "
