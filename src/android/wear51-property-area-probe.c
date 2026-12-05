@@ -151,11 +151,13 @@ static int area_fscreate(const char *context) {
     rc=close(fd);
     if (rc) return 0;
     if (!*context) return n==0 || (n==1 && !actual[0]);
-    return n==(ssize_t)len && !memcmp(actual,context,len);
+    return (n==(ssize_t)len && !memcmp(actual,context,len)) ||
+           (n==(ssize_t)(len-1) && !memcmp(actual,context,len-1));
 }
 static int area_copy_info(void) {
     struct stat st;
-    if (!absent(area) || !area_fscreate("u:object_r:properties_device:s0") ||
+    if (!absent(area) || !area_label("/dev","u:object_r:device:s0",1) ||
+        !area_fscreate("u:object_r:properties_device:s0") ||
         mkdir(area,0711) || !area_label(area,"u:object_r:properties_device:s0",0) ||
         !area_fscreate("u:object_r:device:s0")) return 1;
     int in=open("/galwear-property-info",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
@@ -172,6 +174,23 @@ static int area_copy_info(void) {
     if (n<0 || total!=INFO_BYTES || close(in) || close(out) ||
         !area_label(info,"u:object_r:property_info:s0",1) || !safe_area()) return 5;
     return 0;
+}
+static int area_info_matches(void) {
+    int a=open("/galwear-property-info",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    int b=open(info,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    int ok=a>=0 && b>=0;
+    char x[4096],y[4096];
+    size_t total=0;
+    while (ok) {
+        ssize_t n=read(a,x,sizeof(x)),m=read(b,y,sizeof(y));
+        if (n<0 || m!=n || memcmp(x,y,(size_t)n)) { ok=0; break; }
+        if (!n) break;
+        total+=(size_t)n;
+        if (total>INFO_BYTES) { ok=0; break; }
+    }
+    if (a>=0 && close(a)) ok=0;
+    if (b>=0 && close(b)) ok=0;
+    return ok && total==INFO_BYTES;
 }
 static int area_inventory(unsigned *count) {
     DIR *dir=opendir(area);
@@ -238,7 +257,7 @@ static int area_test(int fd) {
     unsigned count=0;
     rc=area_inventory(&count);
     if (rc) { dprintf(fd,"<6>r800-property-area: FAIL stage=inventory code=%d count=%u\n",rc,count); return 5; }
-    if (!safe_area() || !enforcing() || !exact_domain("u:r:init:s0") ||
+    if (!safe_area() || !area_info_matches() || !enforcing() || !exact_domain("u:r:init:s0") ||
         __system_property_find(name)) return 6;
     const char marker[]="<6>r800-property-area: PASS contexts=393 serial=1 labels=1 probe=absent socket=absent\n";
     if (write(fd,marker,sizeof(marker)-1)!=(ssize_t)(sizeof(marker)-1)) return 7;
