@@ -421,13 +421,12 @@ def inspect_property_writer_entry(log):
     platform=b"r800-property-platform: PASS cmdline=1 compatible=linux,dummy-virt"
     disk=b"r800-property-disk: PASS block-ro=1 ext4-ro=1 same-inode=1 backing-nosuid=1 system-nosuid=0 nodev=1"
     marker=b"r800-property-writer-entry: PASS pid=1 abi=arm domain=init uid=0 symbols=6 area=not-initialized"
-    nodes=b"r800-property-writer-devices: nodes=PASS null=1 urandom=1 console=1"
-    labels=b"r800-property-writer-devices: labels=PASS null=1 urandom=1 console=1"
-    stdio=b"r800-property-writer-devices: console-fds=PASS"
-    if (lines.count(disk)!=1 or any(lines.count(x)!=1 for x in TRANSITION_MARKERS) or
-            [x for x in lines if x.startswith(b"r800-property-writer-devices:")]!=[nodes,labels,stdio] or
+    nodes=b"r800-property-writer-devices: nodes=PASS null=1 urandom=1"
+    verified=b"r800-property-writer-devices: init-verified=PASS null=1 urandom=1"
+    if (lines.count(disk)!=1 or lines.count(marker)!=1 or any(lines.count(x)!=1 for x in TRANSITION_MARKERS) or
+            [x for x in lines if x.startswith(b"r800-property-writer-devices:")]!=[nodes,verified] or
             not lines.index(disk)<lines.index(nodes)<lines.index(TRANSITION_MARKERS[0])<
-                lines.index(labels)<lines.index(stdio)<lines.index(TRANSITION_MARKERS[1])):
+                lines.index(TRANSITION_MARKERS[-1])<lines.index(verified)<lines.index(marker)):
         raise ValueError("Invalid dynamic PID1 early device evidence")
     if (lines.count(platform)!=1 or lines.count(disk)!=1 or
             [x for x in lines if x.startswith(b"r800-property-writer-entry:")]!=[marker] or
@@ -439,6 +438,7 @@ def inspect_property_writer_entry(log):
         raise ValueError("Invalid isolated dynamic PID1 entry evidence")
     return {"property_writer_entry_verified":True,"property_writer_entry_domain":"init",
             "property_writer_early_device_labels_verified":True,
+            "property_writer_early_device_open_verified":True,
             "property_writer_entry_symbols_resolved":6,"property_area_initialized":False,
             "property_service_ready_verified":False}
 
@@ -601,6 +601,17 @@ def experiment_init_transition(inventory,root,inputs,permissions,*,profile="prop
             result.update(property_payload_sha256=payload["image_sha256"],property_probe_sha256=payload["probe_sha256"],
                           property_guest_linkage_verified=False,property_area_initialized=False)
             if writer_entry:
+                early_rules={("kernel","tmpfs","chr_file","relabelfrom"),
+                    ("kernel","null_device","chr_file","relabelto"),
+                    ("kernel","random_device","chr_file","relabelto"),
+                    ("init","null_device","chr_file","open"),
+                    ("init","null_device","chr_file","read"),
+                    ("init","null_device","chr_file","write"),
+                    ("init","random_device","chr_file","open"),
+                    ("init","random_device","chr_file","read")}
+                result["missing_property_writer_early_rules"]=[list(x) for x in sorted(early_rules-transition_rules)]
+                if not early_rules<=transition_rules:
+                    raise ValueError("Original early null/random device rules not verified")
                 prior=property_writer_entry_control
                 if (prior.get("status")!="VIRT_WEAR51_ORIGINAL_BIONIC_GUEST_LINKAGE_ONLY" or
                     prior.get("source_sha")!=inventory["source_sha"] or prior.get("policy_sha256")!=sha(raw) or

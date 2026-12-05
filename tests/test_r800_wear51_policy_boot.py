@@ -167,20 +167,20 @@ class PolicyBoot(unittest.TestCase):
     def test_dynamic_writer_entry_is_separate_from_property_area(self):
         platform=b"r800-property-platform: PASS cmdline=1 compatible=linux,dummy-virt\n"
         disk=b"r800-property-disk: PASS block-ro=1 ext4-ro=1 same-inode=1 backing-nosuid=1 system-nosuid=0 nodev=1\n"
-        nodes=b"r800-property-writer-devices: nodes=PASS null=1 urandom=1 console=1\n"
-        labels=b"r800-property-writer-devices: labels=PASS null=1 urandom=1 console=1\n"
-        stdio=b"r800-property-writer-devices: console-fds=PASS\n"
-        transition=nodes+p.TRANSITION_MARKERS[0]+b"\n"+labels+stdio+b"\n".join(p.TRANSITION_MARKERS[1:])+b"\n"
+        nodes=b"r800-property-writer-devices: nodes=PASS null=1 urandom=1\n"
+        verified=b"r800-property-writer-devices: init-verified=PASS null=1 urandom=1\n"
+        transition=nodes+b"\n".join(p.TRANSITION_MARKERS)+b"\n"+verified
         entry=b"r800-property-writer-entry: PASS pid=1 abi=arm domain=init uid=0 symbols=6 area=not-initialized\n"
         result=p.inspect_property_writer_entry(platform+disk+transition+entry)
         self.assertTrue(result["property_writer_entry_verified"])
         self.assertTrue(result["property_writer_early_device_labels_verified"])
+        self.assertTrue(result["property_writer_early_device_open_verified"])
         self.assertFalse(result["property_area_initialized"])
         self.assertFalse(result["property_service_ready_verified"])
         for bad in (disk+transition+entry,platform+disk+entry+transition,
                     platform+disk+transition.replace(nodes,b"")+entry,
-                    platform+disk+transition.replace(labels,labels+labels)+entry,
-                    platform+disk+transition.replace(stdio,b"")+entry,
+                    platform+disk+transition.replace(verified,verified+verified)+entry,
+                    platform+disk+transition.replace(verified,b"")+entry,
                     platform+disk+transition+entry+entry,
                     platform+disk+transition+entry.replace(b"pid=1",b"pid=2"),
                     platform+disk+transition+entry.replace(b"domain=init",b"domain=shell"),

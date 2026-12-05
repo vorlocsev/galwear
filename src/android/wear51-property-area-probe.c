@@ -144,6 +144,22 @@ static int writer_entry(void) {
     const char transition[]="<6>r800-wear51-transition: PASS diagnostic-only stock-init=not-started\n";
     if (write(fd,domain,sizeof(domain)-1)!=(ssize_t)(sizeof(domain)-1) ||
         write(fd,transition,sizeof(transition)-1)!=(ssize_t)(sizeof(transition)-1)) return 44;
+    static const char *paths[]={"/dev/null","/dev/urandom"};
+    static const char *labels[]={"u:object_r:null_device:s0","u:object_r:random_device:s0"};
+    static const unsigned minors[]={3,9};
+    for (unsigned i=0;i<2;++i) {
+        size_t len=strlen(labels[i])+1;
+        if (lgetxattr(paths[i],"security.selinux",actual,sizeof(actual))!=(ssize_t)len ||
+            memcmp(actual,labels[i],len)) return 50;
+        int dev=open(paths[i],(i?O_RDONLY:O_RDWR)|O_NOFOLLOW|O_CLOEXEC);
+        if (dev<0) return 51;
+        int bad=fstat(dev,&st) || !S_ISCHR(st.st_mode) ||
+            major(st.st_rdev)!=1 || minor(st.st_rdev)!=minors[i] ||
+            st.st_uid!=0 || st.st_gid!=0 || (st.st_mode&07777)!=0666;
+        if (close(dev) || bad) return 52;
+    }
+    const char devices[]="<6>r800-property-writer-devices: init-verified=PASS null=1 urandom=1\n";
+    if (write(fd,devices,sizeof(devices)-1)!=(ssize_t)(sizeof(devices)-1)) return 53;
     if (linkage_only()) return 45;
     const char marker[]="<6>r800-property-writer-entry: PASS pid=1 abi=arm domain=init uid=0 symbols=6 area=not-initialized\n";
     if (write(fd,marker,sizeof(marker)-1)!=(ssize_t)(sizeof(marker)-1)) return 46;
