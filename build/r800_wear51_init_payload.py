@@ -394,6 +394,72 @@ def inspect_guest_linker_list(log,report):
             "android_init_started":False,"property_service_ready_verified":False,"safe_to_flash":False}
 
 
+def inspect_guest_linker_denial(log,report):
+    """Distinguish a real enforcing direct-exec rejection from a linker crash."""
+    from r800_qemu_user_init import HEARTBEAT_PREFIX
+    result=inspect_policy_transport(log,report,linker_list=True)
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    prefix=b"r800-init-linker: "
+    events=[line for line in lines if line.startswith(prefix)]
+    expected=[prefix+b"fork=PASS mode=list-only",prefix+b"output=execve errno=13",
+              prefix+b"exit=126 signal=0 bytes=16"]
+    if events!=expected:
+        raise ValueError("Unexpected direct linker denial markers")
+    access=[line for line in lines if line.startswith(b"r800-init-policy: PASS ")]
+    pattern=re.compile(rb'audit: type=1400 audit\([0-9]+\.[0-9]+:[0-9]+\): avc:\s+denied\s+"?\s*\{\s*"?\s*execute_no_trans\s*"?\s*\}\s*"?\s+for\s+"?\s*pid=([1-9][0-9]*) comm="galwear-diagnos" path="/system/bin/bootstrap/linker" dev="vda" ino=[1-9][0-9]* scontext=u:r:init:s0 tcontext=u:object_r:system_linker_exec:s0 tclass=file permissive=0')
+    matches=[(i,m) for i,line in enumerate(lines) if (m:=pattern.fullmatch(line))]
+    if (len(access)!=1 or len(matches)!=1 or int(matches[0][1][1])<=1 or
+            not lines.index(access[0])<lines.index(events[0])<matches[0][0]<lines.index(events[1])<lines.index(events[2]) or
+            any(line.startswith(HEARTBEAT_PREFIX) for line in lines[:lines.index(events[2])])):
+        raise ValueError("Missing ordered enforcing execute_no_trans denial")
+    return {**result,"original_executable_launched":False,"original_linker_list_verified":False,
+            "direct_exec_denial_verified":True,"direct_exec_errno":13,"direct_exec_exit":126,
+            "direct_exec_avc_permission":"execute_no_trans","direct_exec_avc_pid":int(matches[0][1][1]),
+            "backing_mount_noexec_verified":True,"canonical_exec_mount_verified":True,
+            "original_init_main_executed":False,"symbol_resolution_verified":False,
+            "namespace_resolution_verified":False,"synthetic_linker_namespace":True,
+            "android_init_started":False,"property_service_ready_verified":False,"safe_to_flash":False}
+
+
+def pt_interp_preflight(report,observation,permissions,denial):
+    """Read-only rule observations for a future direct PT_INTERP probe, not proof of exec."""
+    transport_manifest(report)
+    if (observation["pt_interp"]!=INIT_LINKER or
+            observation["selected"]["sha256"]!=report["original_init_sha256"] or
+            permissions["status"]!="ORIGINAL_INIT_POLICY_RULES_OBSERVED_ONLY" or
+            permissions["source_sha"]!=report["source_sha"] or permissions["factory_sha256"]!=report["factory_sha256"] or
+            denial["status"]!="VIRT_WEAR51_ORIGINAL_INIT_LINKER_DIRECT_EXEC_DENIAL_ONLY" or
+            denial["source_sha"]!=report["source_sha"] or denial["image_sha256"]!=report["image_sha256"] or
+            denial["policy_sha256"]!=permissions["policy_sha256"] or denial["direct_exec_denial_verified"] is not True):
+        raise ValueError("Matching original init interpreter and denial evidence required")
+    labels=report["source_inode_labels"]
+    if labels[INIT_LINKER]["context"]!="u:object_r:system_linker_exec:s0":
+        raise ValueError("Original interpreter label mismatch")
+    from r800_wear51_policy_boot import INIT_INTERPRETER_RULES
+    checks={}
+    for row in permissions["checks"]:
+        key=(row["source"],row["target"],row["class"],row["permission"])
+        if key in INIT_INTERPRETER_RULES:
+            if key in checks or type(row["unconditional_rule_observed"]) is not bool:
+                raise ValueError("Ambiguous interpreter rule evidence")
+            checks[key]=row["unconditional_rule_observed"]
+    if set(checks)!=set(INIT_INTERPRETER_RULES):
+        raise ValueError("Incomplete interpreter policy query")
+    direct=("init","system_linker_exec","file","execute_no_trans")
+    if checks[direct]:
+        raise ValueError("Direct linker rule conflicts with observed denial")
+    return {"status":"ORIGINAL_INIT_PT_INTERP_POLICY_PREFLIGHT_ONLY",
+            "source_sha":report["source_sha"],"system_sha256":report["system_sha256"],
+            "policy_sha256":permissions["policy_sha256"],"pt_interp":INIT_LINKER,
+            "original_init_sha256":report["original_init_sha256"],
+            "interpreter_sha256":report["original_interpreter_sha256"],
+            "direct_exec_denial_verified":True,
+            "rule_observations":[{"source":key[0],"target":key[1],"class":key[2],"permission":key[3],
+                                  "unconditional_rule_observed":value} for key,value in sorted(checks.items())],
+            "interpreter_mapping_runtime_verified":False,"original_init_main_executed":False,
+            "android_init_started":False,"property_service_ready_verified":False,"safe_to_flash":False}
+
+
 def experiment_policy_transport(image,report,transport,inventory,policy_root,inputs,scratch,source,*,linker_control=None):
     from r800_graphics_donor_binding import checkout_sha
     from r800_wear51_policy_boot import verified_blob
@@ -466,7 +532,7 @@ def experiment_policy_transport(image,report,transport,inventory,policy_root,inp
                           guest_launch_attempted=True)
             try:
                 live=observe_boot(original_command(command(kernel,cpio,[{"name":"init_payload","path":image}])),log)
-                markers=(inspect_guest_linker_list(log.read_bytes(),report) if linker_control is not None
+                markers=(inspect_guest_linker_denial(log.read_bytes(),report) if linker_control is not None
                          else inspect_policy_transport(log.read_bytes(),report))
             finally:
                 if log.is_file():
@@ -477,7 +543,7 @@ def experiment_policy_transport(image,report,transport,inventory,policy_root,inp
             if sha(kernel_bytes(kernel))!=kpin or verified_blob(inventory,policy_root)!=policy:
                 raise ValueError("Original init policy inputs changed")
             checkout_sha(source)
-            result.update(live,**markers,status=("VIRT_WEAR51_ORIGINAL_INIT_LINKER_LIST_ONLY" if linker_control is not None
+            result.update(live,**markers,status=("VIRT_WEAR51_ORIGINAL_INIT_LINKER_DIRECT_EXEC_DENIAL_ONLY" if linker_control is not None
                           else "VIRT_WEAR51_ORIGINAL_INIT_EXT4_ENFORCING_ACCESS_ONLY"))
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)

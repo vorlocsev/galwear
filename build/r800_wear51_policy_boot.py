@@ -1122,6 +1122,14 @@ TRANSITION_ALLOW_CHECKS=(
                             ("random_device","open"),("random_device","read"),
                             ("console_device","read")))
 
+# Record both interpreter mapping permissions and direct execution separately.
+# An absent unconditional allow is an observation, not a complete policy proof.
+INIT_INTERPRETER_RULES=tuple((domain,target,"file",perm)
+    for domain,target in (("kernel","system_linker_exec"),("init","system_linker_exec"),
+                          ("init","system_bootstrap_lib_file"),("init","system_lib_file"))
+    for perm in ("getattr","open","read","execute","map","execute_no_trans"))
+TRANSITION_ALLOW_CHECKS+=INIT_INTERPRETER_RULES
+
 def unconditional_allow(lines,klass,permission):
     pattern=re.compile(r"allow\s+\w+\s+\w+:"+re.escape(klass)+r"\s+(\{[^}]+\}|\w+)\s*;")
     return [line.strip() for line in lines if (m:=pattern.fullmatch(line.strip()))

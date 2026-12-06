@@ -1328,7 +1328,7 @@ jobs:
           for key in ("android_init_started","property_service_ready_verified","safe_to_flash"):
               assert result[key] is False,key
           PY
-      - name: Execute original ARM32 bootstrap linker list in enforcing ARM64 QEMU
+      - name: Verify direct bootstrap linker exec denial in enforcing ARM64 QEMU
         shell: bash
         run: |
           set -euo pipefail
@@ -1336,7 +1336,7 @@ jobs:
           import json,os
           from pathlib import Path
           from r800_wear51_property_area_linkage import evidence_json
-          from r800_wear51_init_payload import experiment_policy_transport,INIT_LIST_CONFIG,sha
+          from r800_wear51_init_payload import experiment_policy_transport,INIT_LIST_CONFIG,sha,pt_interp_preflight
           root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
           evidence=root.parent/"wear51-evidence"
           load=lambda name:evidence_json(evidence/name,16*1024*1024)
@@ -1349,13 +1349,19 @@ jobs:
               linker_control=load("original-init-policy-transport.json"))
           (evidence/"original-init-guest-linker.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
           print("WEAR51_ORIGINAL_INIT_GUEST_LINKER",json.dumps(result,sort_keys=True))
-          assert result["status"]=="VIRT_WEAR51_ORIGINAL_INIT_LINKER_LIST_ONLY",result.get("reason")
-          assert result["guest_resolved_paths"]==probe["case"]["resolved_paths"]
-          for key in ("original_linker_list_verified","enforcing_verified","disk_hash_unchanged",
+          assert result["status"]=="VIRT_WEAR51_ORIGINAL_INIT_LINKER_DIRECT_EXEC_DENIAL_ONLY",result.get("reason")
+          for key in ("direct_exec_denial_verified","enforcing_verified","disk_hash_unchanged",
                       "backing_mount_noexec_verified","canonical_exec_mount_verified"):
               assert result[key] is True,key
-          for key in ("android_init_started","symbol_resolution_verified","property_service_ready_verified","safe_to_flash"):
+          for key in ("original_linker_list_verified","original_executable_launched","android_init_started",
+                      "symbol_resolution_verified","property_service_ready_verified","safe_to_flash"):
               assert result[key] is False,key
+          preflight=pt_interp_preflight(report,load("wear51-property-intake.json")["init"],
+              load("selinux-init-permissions.json"),result)
+          (evidence/"original-init-pt-interp-preflight.json").write_text(json.dumps(preflight,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_ORIGINAL_INIT_PT_INTERP_PREFLIGHT",json.dumps(preflight,sort_keys=True))
+          assert preflight["status"]=="ORIGINAL_INIT_PT_INTERP_POLICY_PREFLIGHT_ONLY"
+          assert preflight["interpreter_mapping_runtime_verified"] is False
           PY
       - name: Remove original and extracted binary images
         if: always()
@@ -1393,6 +1399,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/original-init-transport.json
             ${{ runner.temp }}/wear51-evidence/original-init-policy-transport.json
             ${{ runner.temp }}/wear51-evidence/original-init-guest-linker.json
+            ${{ runner.temp }}/wear51-evidence/original-init-pt-interp-preflight.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json

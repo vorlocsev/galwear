@@ -267,6 +267,29 @@ class TestPropertyIntake(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     inspect_guest_linker_list(bad,report)
 
+    def test_guest_init_linker_denial_requires_exact_avc_and_exit(self):
+        from unittest.mock import patch
+        from r800_wear51_init_payload import inspect_guest_linker_denial
+        before=b"r800-init-policy: PASS labels=38 files=33 bytes=9505516 domain=init enforcing=1\n"
+        fork=b"r800-init-linker: fork=PASS mode=list-only\n"
+        avc=(b'audit: type=1400 audit(0.432:6): avc:  denied " {" execute_no_trans" } for " '
+             b'pid=28 comm="galwear-diagnos" path="/system/bin/bootstrap/linker" dev="vda" ino=15 '
+             b'scontext=u:r:init:s0 tcontext=u:object_r:system_linker_exec:s0 tclass=file permissive=0\n')
+        output=b"r800-init-linker: output=execve errno=13\n"
+        end=b"r800-init-linker: exit=126 signal=0 bytes=16\n"
+        good=before+fork+avc+output+end
+        with patch("r800_wear51_init_payload.inspect_policy_transport",return_value={"enforcing_verified":True}):
+            result=inspect_guest_linker_denial(good,{})
+            self.assertTrue(result["direct_exec_denial_verified"])
+            self.assertFalse(result["original_linker_list_verified"])
+            for bad in (before+fork+output+end,good.replace(b"permissive=0",b"permissive=1"),
+                        good.replace(b"execute_no_trans",b"execute"),good.replace(b"pid=28",b"pid=1"),
+                        good.replace(b"errno=13",b"errno=2"),good.replace(b"exit=126",b"exit=0"),
+                        good.replace(b"dev=\"vda\"",b"dev=\"vdb\""),before+avc+fork+output+end,
+                        before+fork+avc+avc+output+end,good+end):
+                with self.assertRaises(ValueError):
+                    inspect_guest_linker_denial(bad,{})
+
     def test_property_symbol_contract_does_not_claim_runtime(self):
         init={"abi":"arm","symbol_imports":[{"name":"__system_property_area_init"},{"name":"unrelated"}]}
         libc={"abi":"arm","soname":"libc.so","symbol_exports":[{"name":n} for n in m.PROPERTY_AREA_APIS]}
