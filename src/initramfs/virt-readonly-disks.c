@@ -24,11 +24,15 @@
 #error "Transition requires label probe"
 #endif
 
-#ifdef GALWEAR_WEAR51_PAYLOAD_TRANSPORT
-#if defined(GALWEAR_LABEL_PROBE) || defined(GALWEAR_TRANSITION_PROBE) || defined(GALWEAR_SERVICE_PROBE)
+#if defined(GALWEAR_WEAR51_PAYLOAD_TRANSPORT) || defined(GALWEAR_WEAR51_INIT_TRANSPORT)
+#if defined(GALWEAR_LABEL_PROBE) || defined(GALWEAR_TRANSITION_PROBE) || defined(GALWEAR_SERVICE_PROBE) || (defined(GALWEAR_WEAR51_PAYLOAD_TRANSPORT) && defined(GALWEAR_WEAR51_INIT_TRANSPORT))
 #error "Wear51 transport must never execute Android or load policy"
 #endif
+#ifdef GALWEAR_WEAR51_INIT_TRANSPORT
+static const char *const names[] = {"init_payload"};
+#else
 static const char *const names[] = {"sm_payload"};
+#endif
 #else
 static const char *const names[] = {"system", "system_ext", "product", "vendor", "odm", "runtime"};
 #endif
@@ -220,6 +224,62 @@ static int check_arm32(const char *path)
 }
 #endif
 
+#ifdef GALWEAR_WEAR51_INIT_TRANSPORT
+static int check_init_members(void)
+{
+    FILE *list=fopen("/galwear-init-members.list","r");
+    if (!list) return 1;
+    char line[256], path[160], previous[160]="", target[256];
+    unsigned count=0, init_seen=0, linker_seen=0;
+    unsigned long long total=0;
+    while (fgets(line,sizeof(line),list)) {
+        unsigned long long size;
+        unsigned mode;
+        char extra;
+        if (!strchr(line,'\n') || sscanf(line,"%159s %llu %o %c",path,&size,&mode,&extra)!=3 ||
+            !size || size>16ULL*1024*1024 || ++count>128 || strcmp(previous,path)>=0 ||
+            strstr(path,"..") || strspn(path,"/ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.+~@-")!=strlen(path))
+            return 2;
+        int init=!strcmp(path,"/system/bin/init");
+        int linker=!strcmp(path,"/system/bin/bootstrap/linker");
+        if (!init && !linker) {
+            const char *base="/system/lib/";
+            if (strncmp(path,base,strlen(base))) return 3;
+            const char *name=path+strlen(base);
+            if (!strncmp(name,"bootstrap/",10)) name+=10;
+            size_t len=strlen(name);
+            if (len<=3 || strchr(name,'/') || strcmp(name+len-3,".so") ||
+                !strcmp(name,"ld-android.so")) return 3;
+        }
+        if (mode!=(init||linker?0555U:0444U) ||
+            snprintf(target,sizeof(target),"/mnt/init_payload%s",path)>=(int)sizeof(target)) return 4;
+        int fd=open(target,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+        struct stat st;
+        unsigned char buf[4096];
+        if (fd<0 || fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_uid || st.st_gid ||
+            (unsigned)(st.st_mode&07777)!=mode || (unsigned long long)st.st_size!=size) return 5;
+        ssize_t n=read(fd,buf,sizeof(buf));
+        if (n<52 || memcmp(buf,"\x7f""ELF\x01\x01\x01",7) || buf[18]!=40 || buf[19]!=0)
+            return 6;
+        unsigned long long actual=(unsigned long long)n;
+        while ((n=read(fd,buf,sizeof(buf)))>0) {
+            actual+=(unsigned long long)n;
+            if (actual>size) return 7;
+        }
+        if (n<0 || close(fd) || actual!=size) return 7;
+        total+=actual;
+        if (total>48ULL*1024*1024) return 8;
+        init_seen+=(unsigned)init;
+        linker_seen+=(unsigned)linker;
+        strcpy(previous,path);
+        printf("r800-init-disk: member=%s bytes=%llu mode=%04o arm32=1 read=1\n",path,size,mode);
+    }
+    if (ferror(list) || fclose(list) || count<3 || init_seen!=1 || linker_seen!=1) return 9;
+    printf("r800-init-disk: PASS count=%u bytes=%llu noexec=1 policy=not-loaded init=not-started\n",count,total);
+    return 0;
+}
+#endif
+
 int main(void)
 {
     if (getpid() != 1 || setvbuf(stdout, NULL, _IONBF, 0)) return 1;
@@ -258,7 +318,7 @@ int main(void)
         ++count;
     }
     if (ferror(list) || fclose(list) || !count) return fail("disk-manifest-end", 5);
-#ifdef GALWEAR_WEAR51_PAYLOAD_TRANSPORT
+#if defined(GALWEAR_WEAR51_PAYLOAD_TRANSPORT) || defined(GALWEAR_WEAR51_INIT_TRANSPORT)
     if (count!=1) return fail("wear51-disk-count",10);
 #endif
     /* No unlisted device is mounted; images stay mounted read-only. */
@@ -300,6 +360,10 @@ int main(void)
         return fail("wear51-arm32-header",11);
     puts("r800-sm-disk: arm32=PASS servicemanager bootstrap-linker bionic-libc");
     puts("r800-sm-disk: PASS transport-only noexec policy=not-loaded");
+#endif
+#ifdef GALWEAR_WEAR51_INIT_TRANSPORT
+    int init_members=check_init_members();
+    if (init_members) return fail("wear51-init-members",init_members);
 #endif
     const struct timespec delay = {5, 0};
     unsigned sequence = 0;

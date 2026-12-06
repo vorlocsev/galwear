@@ -168,3 +168,120 @@ def stage(tool,image,scratch,output,observation,source,pin,factory):
             "ld_android_stub_omitted":True,"synthetic_linker_config_included":False,
             "complete_android_rootfs":False,"guest_mounted":False,"android_init_started":False,
             "property_service_ready_verified":False,"safe_to_flash":False}
+
+
+def transport_manifest(report):
+    """Bound the guest manifest to verified original ELF files."""
+    rows=report["members"]
+    if (report["status"]!="PRIVATE_ORIGINAL_INIT_BOOTSTRAP_EXT4_READBACK_ONLY" or
+            report["image_bytes"]!=SIZE or report["member_count"]!=len(rows) or
+            not 3<=len(rows)<=MAX_FILES or not {INIT_PATH,INIT_LINKER}<=set(rows) or STUB in rows or
+            any(report.get(k) is not True for k in ("payload_readback_verified",
+                "original_xattr_readback_verified","ownership_readback_verified","original_system_unchanged")) or
+            any(report.get(k) is not False for k in ("guest_mounted","android_init_started",
+                "property_service_ready_verified","safe_to_flash"))):
+        raise ValueError("Verified original init image required")
+    total=0
+    lines=[]
+    for path,row in sorted(rows.items()):
+        if path not in (INIT_PATH,INIT_LINKER) and not LIB.fullmatch(path):
+            raise ValueError("Unexpected transport member")
+        validate_path(path)
+        size=row["bytes"]
+        mode=0o555 if path in (INIT_PATH,INIT_LINKER) else 0o444
+        if (len(path)>159 or type(size) is not int or not 52<=size<=MAX_INIT or
+                row["mode"]!=mode or not SHA.fullmatch(row["sha256"])):
+            raise ValueError("Unexpected transport member metadata")
+        total+=size
+        lines.append(f"{path} {size} {mode:04o}\n")
+    if total>MAX_BYTES or report["original_init_sha256"]!=rows[INIT_PATH]["sha256"] or \
+            report["original_interpreter_sha256"]!=rows[INIT_LINKER]["sha256"]:
+        raise ValueError("Original init transport identity mismatch")
+    return "".join(lines).encode("ascii")
+
+
+def inspect_transport(log,report,disks):
+    from r800_qemu_readonly_disks import inspect_console
+    from r800_qemu_user_init import HEARTBEAT_PREFIX
+    result=inspect_console(log,disks)
+    transport_manifest(report)
+    rows=report["members"]
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    markers=[f"r800-init-disk: member={path} bytes={row['bytes']} mode={row['mode']:04o} arm32=1 read=1".encode()
+             for path,row in sorted(rows.items())]
+    total=sum(row["bytes"] for row in rows.values())
+    markers.append(f"r800-init-disk: PASS count={len(rows)} bytes={total} noexec=1 policy=not-loaded init=not-started".encode())
+    disk_end=b"r800-virt-disk: PASS count=1 policy=not-loaded android=not-started"
+    if ([line for line in lines if line.startswith(b"r800-init-disk:")]!=markers or
+            not lines.index(disk_end)<lines.index(markers[0]) or
+            any(line.startswith(HEARTBEAT_PREFIX) for line in lines[:lines.index(markers[-1])])):
+        raise ValueError("Incomplete or out-of-order original init transport evidence")
+    return {**result,"guest_arm32_member_count":len(rows),"guest_member_bytes_read":total,
+            "guest_all_member_headers_verified":True,"guest_member_metadata_verified":True,
+            "mount_noexec_verified":True,"original_executable_launched":False,
+            "property_service_ready_verified":False,"safe_to_flash":False}
+
+
+def experiment_transport(image,report,inputs,scratch,source):
+    from r800_graphics_donor_binding import checkout_sha
+    from r800_qemu_readonly_disks import command,disk_archive
+    from r800_qemu_guest_abi import verify_baseline,read_bounded_json
+    from r800_qemu_system_init import observe_boot,kernel_bytes
+    from r800_qemu_rootfs_preflight import verify_archive
+    from r800_initramfs_spec import validate_init
+    from r800_wear51_sm_disk_transport import verify_config
+    result={"status":"REVIEW_REQUIRED","source_sha":source,"guest_mounted":False,
+            "guest_selinux_labels_verified":False,"android_init_started":False,
+            "property_service_ready_verified":False,"safe_to_flash":False}
+    try:
+        checkout_sha(source)
+        manifest=transport_manifest(report)
+        if report["source_sha"]!=source:
+            raise ValueError("Original init payload must match current checkout")
+        image,inputs,scratch=map(Path,(image,inputs,scratch))
+        pin=report["image_sha256"]
+        def verify_disk():
+            if (not SHA.fullmatch(pin) or image.is_symlink() or not image.is_file() or
+                    image.resolve()!=image.absolute() or image.stat().st_size!=SIZE):
+                raise ValueError("Invalid private original init disk")
+            with image.open("rb") as stream:
+                if stream_sha256(stream)!=pin:
+                    raise ValueError("Original init disk identity mismatch")
+        verify_disk()
+        kernel=inputs/"compat-policy-block-kernel/arch/arm64/boot/Image"
+        kpin=verify_baseline(inputs/"compat-policy-block-baseline.json",kernel)
+        cfg=read_bounded_json(inputs/"compat-policy-block-kernel/virt-config-evidence.json")
+        verify_config(cfg,kpin)
+        pid1=inputs/"init-disk-pid1"
+        init=validate_init(pid1/"init")
+        spec=read_bounded_json(pid1/"initramfs-evidence.json")
+        if spec.get("status")!="NON_RELEASE_INITRAMFS_SPEC_ONLY" or spec.get("init")!=init:
+            raise ValueError("Original init transport PID1 provenance mismatch")
+        binary=(pid1/"init").read_bytes()
+        if sha(binary)!=init["sha256"] or len(binary)>2*1024**2:
+            raise ValueError("Diagnostic PID1 identity mismatch")
+        disks=[{"name":"init_payload","path":image,"bytes":SIZE,"sha256":pin,"manifest_slot":"vda"}]
+        archive=disk_archive(binary,disks,[("galwear-init-members.list",(0o100400,manifest,0,0))])
+        with tempfile.TemporaryDirectory(prefix="wear51-init-transport-",dir=scratch) as temp:
+            work=Path(temp)
+            cpio,log=work/"transport.cpio",work/"console.log"
+            cpio.write_bytes(archive)
+            verify_archive(cpio,archive)
+            result.update(image_sha256=pin,kernel_sha256=kpin,config_sha256=cfg["config_sha256"],
+                          init_sha256=init["sha256"],archive_sha256=sha(archive),guest_launch_attempted=True)
+            try:
+                live=observe_boot(command(kernel,cpio,disks),log)
+                markers=inspect_transport(log.read_bytes(),report,disks)
+            finally:
+                if log.is_file():
+                    result["console_tail"]=log.read_bytes()[-16384:].decode("utf-8","replace")
+                verify_disk()
+                result["disk_hash_unchanged"]=True
+            verify_archive(cpio,archive)
+            if sha(kernel_bytes(kernel))!=kpin or validate_init(pid1/"init")!=init:
+                raise ValueError("Original init transport inputs changed")
+            checkout_sha(source)
+            result.update(live,**markers,status="VIRT_WEAR51_ORIGINAL_INIT_EXT4_TRANSPORT_ONLY",guest_mounted=True)
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
+        result["reason"]=str(exc)
+    return result

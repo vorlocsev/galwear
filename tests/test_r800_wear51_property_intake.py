@@ -181,6 +181,40 @@ class TestPropertyIntake(unittest.TestCase):
         with self.assertRaises(ValueError):
             manifest(observation)
 
+    def test_original_init_transport_rejects_missing_or_mixed_guest_evidence(self):
+        from r800_wear51_init_payload import SIZE, transport_manifest, inspect_transport
+        from r800_qemu_user_init import EXPECTED
+        init,linker=m.INIT_PATH,m.INIT_LINKER
+        rows={path:{"bytes":64,"mode":mode,"sha256":"a"*64} for path,mode in
+              ((init,0o555),(linker,0o555),("/system/lib/libz.so",0o444))}
+        report={"status":"PRIVATE_ORIGINAL_INIT_BOOTSTRAP_EXT4_READBACK_ONLY",
+                "image_bytes":SIZE,"member_count":3,"members":rows,
+                "original_init_sha256":"a"*64,"original_interpreter_sha256":"a"*64,
+                "payload_readback_verified":True,"original_xattr_readback_verified":True,
+                "ownership_readback_verified":True,"original_system_unchanged":True,
+                "guest_mounted":False,"android_init_started":False,
+                "property_service_ready_verified":False,"safe_to_flash":False}
+        self.assertIn(b"/system/bin/init 64 0555\n",transport_manifest(report))
+        disks=[{"name":"init_payload"}]
+        prefix=(EXPECTED.rstrip(b"\n")+b"\n"
+                b"r800-virt-disk: init_payload serial=PASS block-ro=1 ext4-ro=1\n"
+                b"r800-virt-disk: PASS count=1 policy=not-loaded android=not-started\n")
+        members=b"".join(f"r800-init-disk: member={path} bytes=64 mode={row['mode']:04o} arm32=1 read=1\n".encode()
+                         for path,row in sorted(rows.items()))
+        end=b"r800-init-disk: PASS count=3 bytes=192 noexec=1 policy=not-loaded init=not-started\n"
+        good=prefix+members+end
+        result=inspect_transport(good,report,disks)
+        self.assertEqual(result["guest_arm32_member_count"],3)
+        self.assertTrue(result["mount_noexec_verified"])
+        self.assertFalse(result["android_init_started"])
+        for bad in (prefix+end,good.replace(b"bytes=192",b"bytes=191"),
+                    good.replace(b"noexec=1",b"noexec=0"),good+end,
+                    prefix+b"r800-readonly-init: heartbeat 00000001\n"+members+end,
+                    prefix+members.replace(b"arm32=1",b"arm32=0",1)+end,
+                    prefix+members.replace(b"mode=0555",b"mode=0444",1)+end):
+            with self.assertRaises(ValueError):
+                inspect_transport(bad,report,disks)
+
     def test_property_symbol_contract_does_not_claim_runtime(self):
         init={"abi":"arm","symbol_imports":[{"name":"__system_property_area_init"},{"name":"unrelated"}]}
         libc={"abi":"arm","soname":"libc.so","symbol_exports":[{"name":n} for n in m.PROPERTY_AREA_APIS]}
