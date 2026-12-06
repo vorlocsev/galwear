@@ -653,3 +653,156 @@ def experiment_policy_transport(image,report,transport,inventory,policy_root,inp
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
     return result
+
+
+STOCK_MOUNT=b"r800-stock-init: mount=PASS block-ro=1 ext4-ro=1 nodev=1 same-inode=1 backing-noexec=1 backing-nosuid=1 system-nosuid=0"
+STOCK_PREPARED=b"r800-stock-init: prepared pid=1 target=/system/bin/init argument=second_stage"
+STOCK_ENTRY=b"init: init second stage started!"
+STOCK_TOKEN="galwear.stock_init_entry=1"
+
+
+def inspect_stock_init_entry(log):
+    """Only original second-stage entry; not a successful Android boot."""
+    from r800_qemu_user_init import EXPECTED,HEARTBEAT_PREFIX
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    # QEMU console normally omits printk timestamps; allow a numeric prefix only.
+    clean=[re.sub(rb"^\[\s*[0-9]+\.[0-9]+\]\s*",b"",line) for line in lines]
+    startup=EXPECTED.rstrip(b"\n")
+    transition=b"r800-wear51-transition: tmpfs-dev=ready"
+    loads=[i for i,line in enumerate(clean) if line.startswith(b"audit: type=1403 ")]
+    cmdlines=[line for line in clean if line.startswith(b"Kernel command line: ")]
+    if (len(cmdlines)!=1 or cmdlines[0].split().count(STOCK_TOKEN.encode())!=1 or
+            cmdlines[0].split().count(b"printk.devkmsg=on")!=1 or
+            b"Machine model: linux,dummy-virt" not in clean or
+            b"CPU features: detected: 32-bit EL0 Support" not in clean or
+            any(clean.count(x)!=1 for x in (startup,STOCK_MOUNT,STOCK_PREPARED,transition,STOCK_ENTRY)) or
+            [x for x in clean if x.startswith(b"r800-stock-init:")]!=[STOCK_MOUNT,STOCK_PREPARED] or
+            len(loads)!=1 or not clean[loads[0]].endswith(b"lsm=selinux res=1") or
+            not clean.index(startup)<clean.index(STOCK_MOUNT)<clean.index(STOCK_PREPARED)<
+                clean.index(transition)<loads[0]<clean.index(STOCK_ENTRY) or
+            any(x.startswith((HEARTBEAT_PREFIX,b"r800-init-interp:",b"r800-init-linker:",
+                b"r800-wear51-transition: domain=",b"r800-wear51-transition: PASS")) for x in clean)):
+        raise ValueError("Missing or mixed original second-stage entry evidence")
+    i=clean.index(STOCK_ENTRY)
+    if any(b"Kernel panic" in x or b"Attempted to kill init" in x for x in clean[:i]):
+        raise ValueError("Guest failed before original init entry")
+    return {"original_init_main_executed":True,"original_second_stage_entry_verified":True,
+            "android_init_started":True,"original_policy_load_observed":True,
+            "original_pid1_handoff_prepared":True,"stock_init_entry_log":STOCK_ENTRY.decode("ascii"),
+            "post_entry_failure_observed":any(b"Kernel panic" in x or b"Attempted to kill init" in x for x in clean[i+1:]),
+            "property_service_ready_verified":False,"android_framework_started_verified":False,
+            "full_android_boot_verified":False,"safe_to_flash":False}
+
+
+def observe_stock_init_entry(args,log):
+    """Stop the disposable VM as soon as its original entry is observed."""
+    import time
+    from r800_qemu_system_init import MAX_LOG
+    if args.count("-nic")!=1 or args[args.index("-nic")+1]!="none" or args.count("-blockdev")!=1:
+        raise ValueError("Stock init observation requires isolated single-disk VM")
+    deadline=time.monotonic()+25
+    observed=False
+    with log.open("wb") as stream:
+        proc=subprocess.Popen(args,stdin=subprocess.DEVNULL,stdout=stream,stderr=subprocess.STDOUT)
+        try:
+            while True:
+                if log.stat().st_size>MAX_LOG:
+                    raise ValueError("Stock init console exceeded bound")
+                raw=log.read_bytes().replace(b"\r\n",b"\n")
+                # Require a full line, not a substring or truncated marker.
+                observed=any(re.sub(rb"^\[\s*[0-9]+\.[0-9]+\]\s*",b"",line)==STOCK_ENTRY
+                             for line in raw.split(b"\n")[:-1])
+                if observed or proc.poll() is not None or time.monotonic()>=deadline:
+                    break
+                time.sleep(0.02)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+            if log.stat().st_size>MAX_LOG:
+                stream.truncate(MAX_LOG)
+                raise ValueError("Stock init console exceeded bound; truncated")
+    result=inspect_stock_init_entry(log.read_bytes())
+    if not observed:
+        raise ValueError("Original entry not observed by live monitor")
+    return {**result,"host_stopped_vm_after_entry_observation":True,
+            "guest_shutdown_graceful_verified":False,"heartbeat_required":False}
+
+
+def experiment_stock_init_entry(image,report,inventory,policy_root,inputs,scratch,source,control):
+    from r800_graphics_donor_binding import checkout_sha
+    from r800_wear51_policy_boot import verified_blob,verified_transition_contexts
+    from r800_qemu_selinux_transition import make_archive
+    from r800_qemu_readonly_disks import command
+    from r800_qemu_guest_abi import verify_baseline,read_bounded_json
+    from r800_qemu_system_init import kernel_bytes
+    from r800_qemu_rootfs_preflight import verify_archive
+    from r800_wear51_sm_disk_transport import verify_config
+    from r800_wear51_sm_disk_policy import original_command
+    result={"status":"REVIEW_REQUIRED","source_sha":source,"original_init_main_executed":False,
+            "android_init_started":False,"property_service_ready_verified":False,
+            "full_android_boot_verified":False,"device_contacted":False,
+            "exynos9110_emulated":False,"safe_to_flash":False}
+    try:
+        checkout_sha(source)
+        manifest=policy_manifest(report)
+        image,policy_root,inputs,scratch=map(Path,(image,policy_root,inputs,scratch))
+        pin=report["image_sha256"]
+        if (report["source_sha"]!=source or inventory["source_sha"]!=source or
+                inventory["factory_sha256"]!=report["factory_sha256"] or
+                control["status"]!="VIRT_WEAR51_BOOTSTRAP_PT_INTERP_DIAGNOSTIC_ONLY" or
+                control["source_sha"]!=source or control["image_sha256"]!=pin or
+                any(control.get(k) is not True for k in ("diagnostic_pid1_verified","enforcing_verified",
+                    "original_interpreter_mapping_verified","original_bootstrap_libc_mapping_verified",
+                    "auxv_at_base_verified","disk_hash_unchanged","guest_selinux_labels_verified")) or
+                control["original_init_main_executed"] is not False):
+            raise ValueError("Matching original bootstrap diagnostic control required")
+        def verify_disk():
+            if (not SHA.fullmatch(pin) or image.is_symlink() or not image.is_file() or
+                    image.resolve()!=image.absolute() or image.stat().st_size!=SIZE):
+                raise ValueError("Invalid private original init disk")
+            with image.open("rb") as stream:
+                if stream_sha256(stream)!=pin:
+                    raise ValueError("Original init disk identity mismatch")
+        verify_disk()
+        policy=verified_blob(inventory,policy_root)
+        verified_transition_contexts(inventory,policy_root)
+        kernel=inputs/"compat-policy-block-kernel/arch/arm64/boot/Image"
+        kpin=verify_baseline(inputs/"compat-policy-block-baseline.json",kernel)
+        cfg=read_bounded_json(inputs/"compat-policy-block-kernel/virt-config-evidence.json")
+        verify_config(cfg,kpin)
+        if control["policy_sha256"]!=sha(policy) or control["kernel_sha256"]!=kpin or \
+                control["config_sha256"]!=cfg["config_sha256"]:
+            raise ValueError("Bootstrap control used different policy or kernel")
+        pid1=inputs/"policy-pid1-stock-init"
+        extras={"galwear-init-policy.list":manifest,"linkerconfig/ld.config.txt":INIT_LIST_CONFIG.encode("ascii")}
+        archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",policy,extras)
+        with tempfile.TemporaryDirectory(prefix="wear51-stock-init-entry-",dir=scratch) as temp:
+            work=Path(temp)
+            cpio,log=work/"stock-entry.cpio",work/"console.log"
+            cpio.write_bytes(archive)
+            verify_archive(cpio,archive)
+            args=original_command(command(kernel,cpio,[{"name":"init_payload","path":image}]))
+            args[args.index("-append")+1]+=" "+STOCK_TOKEN
+            result.update(image_sha256=pin,kernel_sha256=kpin,config_sha256=cfg["config_sha256"],
+                          init_sha256=init_sha,archive_sha256=sha(archive),policy_sha256=sha(policy),
+                          original_init_sha256=report["original_init_sha256"],
+                          original_interpreter_sha256=report["original_interpreter_sha256"],
+                          synthetic_config_sha256=sha(extras["linkerconfig/ld.config.txt"]),
+                          synthetic_linker_namespace=True,guest_launch_attempted=True,
+                          first_stage_original_verified=False,stock_selinux_setup_verified=False)
+            try:
+                observed=observe_stock_init_entry(args,log)
+            finally:
+                if log.is_file():
+                    result["console_tail"]=log.read_bytes()[-16384:].decode("utf-8","replace")
+                verify_disk()
+                result["disk_hash_unchanged"]=True
+            verify_archive(cpio,archive)
+            if sha(kernel_bytes(kernel))!=kpin or verified_blob(inventory,policy_root)!=policy:
+                raise ValueError("Stock init entry inputs changed")
+            checkout_sha(source)
+            result.update(observed,status="VIRT_WEAR51_ORIGINAL_INIT_SECOND_STAGE_ENTRY_ONLY")
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
+        result["reason"]=str(exc)
+    return result

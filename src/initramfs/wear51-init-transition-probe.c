@@ -1339,22 +1339,27 @@ static int property_guest_linkage(int logfd)
 #error "Original init disk policy is a separate noexec experiment"
 #endif
 #define INIT_DISK "/mnt/init_payload"
-#if defined(GALWEAR_WEAR51_INIT_LINKER_LIST) && defined(GALWEAR_WEAR51_INIT_INTERP)
-#error "Direct linker control and PT_INTERP probe must be separate"
+#if (defined(GALWEAR_WEAR51_INIT_LINKER_LIST) + defined(GALWEAR_WEAR51_INIT_INTERP) + defined(GALWEAR_WEAR51_INIT_STOCK)) > 1
+#error "Direct linker, diagnostic PT_INTERP and stock init must be separate"
 #endif
 #ifdef GALWEAR_WEAR51_INIT_INTERP
 #define INTERP_PROBE "/galwear-init-interp-probe"
 #endif
 #define INIT_CHILD_PREFIX "r800-init-linker: "
 #define INIT_CHILD_MODE "list-only"
-#if defined(GALWEAR_WEAR51_INIT_LINKER_LIST) || defined(GALWEAR_WEAR51_INIT_INTERP)
+#if defined(GALWEAR_WEAR51_INIT_STOCK)
+/* Like the normal property PID1 transition, the original init_exec
+ * inode needs a canonical mount that permits the policy transition.
+ * The underlying private disk stays read-only, noexec, nosuid. */
+#define INIT_SYSTEM_FLAGS (ST_RDONLY|ST_NODEV)
+#elif defined(GALWEAR_WEAR51_INIT_LINKER_LIST) || defined(GALWEAR_WEAR51_INIT_INTERP)
 #define INIT_SYSTEM_FLAGS (ST_RDONLY|ST_NOSUID|ST_NODEV)
 #else
 #define INIT_SYSTEM_FLAGS (ST_RDONLY|ST_NOSUID|ST_NODEV|ST_NOEXEC)
 #endif
 static char init_manifest[16384];
 
-#ifdef GALWEAR_WEAR51_INIT_INTERP
+#if defined(GALWEAR_WEAR51_INIT_INTERP) || defined(GALWEAR_WEAR51_INIT_STOCK)
 static int init_interp_devices(int loaded)
 {
     const char *paths[]={"/dev/null","/dev/urandom"};
@@ -1390,7 +1395,9 @@ static int init_disk_prepare(void)
     if (mount("/dev/vda",INIT_DISK,"ext4",flags,"noload") || umount("/dev") ||
         rename("/system/bin/init",TARGET) ||
         mount(INIT_DISK "/system","/system",NULL,MS_BIND,NULL)) return 4;
-#if defined(GALWEAR_WEAR51_INIT_LINKER_LIST) || defined(GALWEAR_WEAR51_INIT_INTERP)
+#if defined(GALWEAR_WEAR51_INIT_STOCK)
+    if (mount(NULL,"/system",NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NODEV,NULL)) return 7;
+#elif defined(GALWEAR_WEAR51_INIT_LINKER_LIST) || defined(GALWEAR_WEAR51_INIT_INTERP)
     if (mount(NULL,"/system",NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL)) return 7;
 #endif
     if (statfs("/system",&fs) || (unsigned long)fs.f_type!=0xef53UL ||
@@ -1409,7 +1416,9 @@ static int init_disk_prepare(void)
     }
     if (close(fd) || memchr(init_manifest,0,size) || init_manifest[size-1]!='\n') return 6;
     init_manifest[size]=0;
-#if defined(GALWEAR_WEAR51_INIT_LINKER_LIST) || defined(GALWEAR_WEAR51_INIT_INTERP)
+#if defined(GALWEAR_WEAR51_INIT_STOCK)
+    puts("r800-stock-init: mount=PASS block-ro=1 ext4-ro=1 nodev=1 same-inode=1 backing-noexec=1 backing-nosuid=1 system-nosuid=0");
+#elif defined(GALWEAR_WEAR51_INIT_LINKER_LIST) || defined(GALWEAR_WEAR51_INIT_INTERP)
     puts("r800-init-policy: mount=PASS block-ro=1 ext4-ro=1 nosuid=1 nodev=1 noexec=0 same-inode=1 backing-noexec=1");
 #else
     puts("r800-init-policy: mount=PASS block-ro=1 ext4-ro=1 nosuid=1 nodev=1 noexec=1 same-inode=1");
@@ -1779,7 +1788,30 @@ int main(int argc, char **argv)
     if (writer_entry && writer_early_devices(0)) return 9;
     if (writer_socket && (mkdir("/dev/socket",0755) || chmod("/dev/socket",0755))) return 9;
 #endif
-#ifdef GALWEAR_WEAR51_INIT_INTERP
+#if defined(GALWEAR_WEAR51_INIT_STOCK)
+    if (init_interp_devices(0) || mkdir("/dev/socket",0755)) return 9;
+    /* Only the disposable generic virt guest with a fixed boot token
+     * is permitted to hand over to the original init binary. */
+    char cmdline[1024],compat[512];
+    int platform=open("/proc/cmdline",O_RDONLY|O_CLOEXEC);
+    if (platform<0) return 11;
+    ssize_t pn=read(platform,cmdline,sizeof(cmdline)-1);
+    if (close(platform) || pn<=0 || pn>=(ssize_t)sizeof(cmdline)-1) return 11;
+    cmdline[pn]=0;
+    char *save=NULL;
+    unsigned tokens=0;
+    for (char *p=strtok_r(cmdline," \t\r\n",&save);p;p=strtok_r(NULL," \t\r\n",&save))
+        if (!strcmp(p,"galwear.stock_init_entry=1")) ++tokens;
+    platform=open("/proc/device-tree/compatible",O_RDONLY|O_CLOEXEC);
+    if (platform<0) return 11;
+    pn=read(platform,compat,sizeof(compat));
+    if (close(platform) || pn<=0 || pn>=(ssize_t)sizeof(compat) || compat[pn-1]) return 11;
+    unsigned matches=0;
+    for (size_t i=0;i<(size_t)pn;i+=strlen(compat+i)+1)
+        if (!strcmp(compat+i,"linux,dummy-virt")) ++matches;
+    if (tokens!=1 || matches!=1) return 11;
+    puts("r800-stock-init: prepared pid=1 target=/system/bin/init argument=second_stage");
+#elif defined(GALWEAR_WEAR51_INIT_INTERP)
     if (init_interp_devices(0)) return 9;
     puts("r800-init-interp: devices=PASS null=1 urandom=1");
 #endif
@@ -1802,7 +1834,18 @@ int main(int argc, char **argv)
         return 80+(err>0 && err<128?err:0);
     }
 #endif
-#ifdef GALWEAR_WEAR51_INIT_INTERP
+#if defined(GALWEAR_WEAR51_INIT_STOCK)
+    if (init_interp_devices(1) || label("/dev/kmsg","u:object_r:kmsg_device:s0")) return 10;
+    /* The original read-only inode is already labelled; never relabel it. */
+    char context[128];
+    static const char init_context[]="u:object_r:init_exec:s0";
+    if (lgetxattr("/system/bin/init","security.selinux",context,sizeof(context))!=(ssize_t)sizeof(init_context) ||
+        memcmp(context,init_context,sizeof(init_context))) return 12;
+    char *const stock_args[]={"/system/bin/init","second_stage",NULL};
+    char *const stock_env[]={"ANDROID_ROOT=/system","PATH=/system/bin:/system/xbin",NULL};
+    execve(stock_args[0],stock_args,stock_env);
+    return 80+(errno>0 && errno<128?errno:0);
+#elif defined(GALWEAR_WEAR51_INIT_INTERP)
     if (init_interp_devices(1) || label(INTERP_PROBE,"u:object_r:init_exec:s0")) return 10;
     /* Use the original kernel-to-init transition, not init-to-init exec.
      * The synthetic ELF is the only permitted target in this build. */

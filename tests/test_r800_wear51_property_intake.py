@@ -314,6 +314,27 @@ class TestPropertyIntake(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     inspect_guest_interp(bad,{})
 
+    def test_stock_init_entry_requires_original_ordered_log(self):
+        from r800_wear51_init_payload import (inspect_stock_init_entry,STOCK_MOUNT,
+                                                STOCK_PREPARED,STOCK_ENTRY,STOCK_TOKEN)
+        from r800_qemu_user_init import EXPECTED
+        good=b"\n".join([b"Machine model: linux,dummy-virt",
+            b"Kernel command line: console=ttyAMA0 printk.devkmsg=on "+STOCK_TOKEN.encode(),
+            b"CPU features: detected: 32-bit EL0 Support",EXPECTED.rstrip(b"\n"),
+            STOCK_MOUNT,STOCK_PREPARED,b"r800-wear51-transition: tmpfs-dev=ready",
+            b"audit: type=1403 audit(0.1:2): lsm=selinux res=1",STOCK_ENTRY])+b"\n"
+        result=inspect_stock_init_entry(good)
+        self.assertTrue(result["original_init_main_executed"])
+        self.assertFalse(result["full_android_boot_verified"])
+        self.assertTrue(inspect_stock_init_entry(good+b"Kernel panic - not syncing\n")["post_entry_failure_observed"])
+        for bad in (good.replace(STOCK_ENTRY,b""),good.replace(STOCK_ENTRY,b"r800-fake: "+STOCK_ENTRY),
+                    good.replace(b"res=1",b"res=0"),good.replace(STOCK_TOKEN.encode(),b"other=1"),
+                    good.replace(STOCK_PREPARED,b""),good+STOCK_ENTRY+b"\n",
+                    good.replace(STOCK_ENTRY,b"Kernel panic\n"+STOCK_ENTRY),
+                    good+b"r800-readonly-init: heartbeat 00000001\n"):
+            with self.assertRaises(ValueError):
+                inspect_stock_init_entry(bad)
+
     def test_property_symbol_contract_does_not_claim_runtime(self):
         init={"abi":"arm","symbol_imports":[{"name":"__system_property_area_init"},{"name":"unrelated"}]}
         libc={"abi":"arm","soname":"libc.so","symbol_exports":[{"name":n} for n in m.PROPERTY_AREA_APIS]}
