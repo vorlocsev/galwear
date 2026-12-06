@@ -460,7 +460,69 @@ def pt_interp_preflight(report,observation,permissions,denial):
             "android_init_started":False,"property_service_ready_verified":False,"safe_to_flash":False}
 
 
-def experiment_policy_transport(image,report,transport,inventory,policy_root,inputs,scratch,source,*,linker_control=None):
+
+INTERP_PROBE="galwear-init-interp-probe"
+INTERP_CONFIG=INIT_LIST_CONFIG.replace("dir.system = /system/bin","dir.system = /")
+INTERP_MARKER=b"bootstrap-pt-interp: PASS arm32=1 at-base=1 linker-map=1 libc-map=1 domain=init enforcing=1"
+
+
+def inspect_interp_binary(raw):
+    from r800_android_linker_audit import inspect
+    from r800_wear51_sm_system import elf_interpreter
+    if not 0<len(raw)<=1024*1024:
+        raise ValueError("PT_INTERP diagnostic exceeds bound")
+    info=inspect(raw)
+    if (info["abi"]!="arm" or info["elf_type"]!="ET_DYN" or not info["has_dynamic"] or
+            elf_interpreter(raw)!=INIT_LINKER or "libc.so" not in info["needed"] or
+            not set(info["needed"])<={"libc.so","libdl.so","libm.so"}):
+        raise ValueError("Unexpected ARM32 bootstrap diagnostic ELF")
+    return {"abi":"arm","pt_interp":INIT_LINKER,"needed":info["needed"],"bytes":len(raw),"sha256":sha(raw)}
+
+
+def compile_interp_probe(ndk,output,source):
+    from r800_graphics_donor_binding import checkout_sha
+    import json
+    checkout_sha(source)
+    ndk,output=map(Path,(ndk,output))
+    if not re.search(r"^Pkg.Revision\s*=\s*27\.2\.12479018\s*$",(ndk/"source.properties").read_text(),re.M):
+        raise ValueError("Pinned NDK r27c required")
+    cc=ndk/"toolchains/llvm/prebuilt/linux-x86_64/bin/armv7a-linux-androideabi28-clang"
+    driver=Path(__file__).resolve().parents[1]/"src/android/wear51-init-interp-probe.c"
+    output.mkdir(mode=0o700,exist_ok=False)
+    target=output/INTERP_PROBE
+    subprocess.run([str(cc),"-std=gnu11","-O2","-Wall","-Wextra","-Werror","-fPIE","-pie",
+                    "-Wl,--no-undefined","-Wl,--dynamic-linker="+INIT_LINKER,str(driver),"-o",str(target)],
+                   check=True,timeout=60)
+    result={"status":"WEAR51_BOOTSTRAP_INTERP_DIAGNOSTIC_COMPILED_ONLY","source_sha":source,
+            "source_file_sha256":sha(driver.read_bytes()),"elf":inspect_interp_binary(target.read_bytes()),
+            "diagnostic_executed":False,"android_init_started":False,"safe_to_flash":False}
+    checkout_sha(source)
+    (output/"compile.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+    return result
+
+
+def inspect_guest_interp(log,report):
+    from r800_qemu_user_init import HEARTBEAT_PREFIX
+    result=inspect_policy_transport(log,report,linker_list=True)
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    prefix=b"r800-init-interp: "
+    events=[line for line in lines if line.startswith(prefix)]
+    expected=[prefix+b"fork=PASS mode=pt-interp-only",prefix+b"output="+INTERP_MARKER,
+              prefix+f"exit=0 signal=0 bytes={len(INTERP_MARKER)+1}".encode()]
+    access=[line for line in lines if line.startswith(b"r800-init-policy: PASS ")]
+    if (events!=expected or len(access)!=1 or not lines.index(access[0])<lines.index(events[0])<lines.index(events[-1]) or
+            any(line.startswith(HEARTBEAT_PREFIX) for line in lines[:lines.index(events[-1])]) or
+            any(line.startswith(b"r800-init-linker:") for line in lines)):
+        raise ValueError("Incomplete original bootstrap PT_INTERP diagnostic evidence")
+    return {**result,"diagnostic_arm32_exec_verified":True,"original_interpreter_mapping_verified":True,
+            "original_bootstrap_libc_mapping_verified":True,"auxv_at_base_verified":True,
+            "synthetic_linker_namespace":True,"namespace_resolution_verified":False,
+            "full_init_symbol_resolution_verified":False,"backing_mount_noexec_verified":True,
+            "canonical_exec_mount_verified":True,"original_init_main_executed":False,
+            "android_init_started":False,"property_service_ready_verified":False,"safe_to_flash":False}
+
+
+def experiment_policy_transport(image,report,transport,inventory,policy_root,inputs,scratch,source,*,linker_control=None,interp_control=None):
     from r800_graphics_donor_binding import checkout_sha
     from r800_wear51_policy_boot import verified_blob
     from r800_qemu_selinux_transition import make_archive
@@ -510,6 +572,8 @@ def experiment_policy_transport(image,report,transport,inventory,policy_root,inp
         if transport["kernel_sha256"]!=kpin or transport["config_sha256"]!=cfg["config_sha256"]:
             raise ValueError("Noexec transport used different kernel")
         extras={"galwear-init-policy.list":manifest}
+        if interp_control is not None and linker_control is None:
+            raise ValueError("Original enforcing access control required for PT_INTERP")
         if linker_control is not None:
             if (linker_control["status"]!="VIRT_WEAR51_ORIGINAL_INIT_EXT4_ENFORCING_ACCESS_ONLY" or
                     linker_control["source_sha"]!=source or linker_control["image_sha256"]!=pin or
@@ -520,8 +584,41 @@ def experiment_policy_transport(image,report,transport,inventory,policy_root,inp
                 raise ValueError("Same-head original enforcing access control required")
             extras["linkerconfig/ld.config.txt"]=INIT_LIST_CONFIG.encode("ascii")
             result["synthetic_config_sha256"]=sha(extras["linkerconfig/ld.config.txt"])
-        pid1=inputs/("policy-pid1-init-linker" if linker_control is not None else "policy-pid1-original-init")
-        archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",policy,extras)
+        executable_contexts=()
+        if interp_control is not None:
+            preflight,denial,compiled,probe=interp_control
+            if (preflight["status"]!="ORIGINAL_INIT_PT_INTERP_POLICY_PREFLIGHT_ONLY" or
+                    denial["status"]!="VIRT_WEAR51_ORIGINAL_INIT_LINKER_DIRECT_EXEC_DENIAL_ONLY" or
+                    any(x["source_sha"]!=source or x["policy_sha256"]!=sha(policy) for x in (preflight,denial)) or
+                    preflight["interpreter_sha256"]!=report["original_interpreter_sha256"] or
+                    preflight["original_init_sha256"]!=report["original_init_sha256"] or
+                    denial["image_sha256"]!=pin or denial["direct_exec_denial_verified"] is not True or
+                    preflight["pt_interp"]!=INIT_LINKER or
+                    any(x["android_init_started"] is not False for x in (preflight,denial))):
+                raise ValueError("Same-head original PT_INTERP preflight and denial required")
+            from r800_wear51_policy_boot import INIT_INTERPRETER_RULES
+            rules={(r["source"],r["target"],r["class"],r["permission"]):r["unconditional_rule_observed"]
+                   for r in preflight["rule_observations"]}
+            if set(rules)!=set(INIT_INTERPRETER_RULES) or any(
+                    rules[k] is not True for k in INIT_INTERPRETER_RULES if k[-1]!="execute_no_trans"):
+                raise ValueError("Original interpreter mapping rule observations incomplete")
+            probe=Path(probe)
+            driver=Path(__file__).resolve().parents[1]/"src/android/wear51-init-interp-probe.c"
+            if probe.is_symlink() or not probe.is_file() or not 0<probe.stat().st_size<=1024*1024:
+                raise ValueError("Missing compiled PT_INTERP diagnostic")
+            raw=probe.read_bytes()
+            if (compiled["status"]!="WEAR51_BOOTSTRAP_INTERP_DIAGNOSTIC_COMPILED_ONLY" or
+                    compiled["source_sha"]!=source or compiled["source_file_sha256"]!=sha(driver.read_bytes()) or
+                    compiled["elf"]!=inspect_interp_binary(raw) or compiled["diagnostic_executed"] is not False):
+                raise ValueError("PT_INTERP diagnostic compile provenance mismatch")
+            extras[INTERP_PROBE]=raw
+            extras["linkerconfig/ld.config.txt"]=INTERP_CONFIG.encode("ascii")
+            executable_contexts=(INTERP_PROBE,)
+            result.update(probe_sha256=sha(raw),synthetic_config_sha256=sha(extras["linkerconfig/ld.config.txt"]))
+        pid1=inputs/("policy-pid1-init-interp" if interp_control is not None else
+                     "policy-pid1-init-linker" if linker_control is not None else "policy-pid1-original-init")
+        archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",policy,extras,
+                                      executable_contexts=executable_contexts)
         with tempfile.TemporaryDirectory(prefix="wear51-init-policy-",dir=scratch) as temp:
             work=Path(temp)
             cpio,log=work/"policy.cpio",work/"console.log"
@@ -532,7 +629,8 @@ def experiment_policy_transport(image,report,transport,inventory,policy_root,inp
                           guest_launch_attempted=True)
             try:
                 live=observe_boot(original_command(command(kernel,cpio,[{"name":"init_payload","path":image}])),log)
-                markers=(inspect_guest_linker_denial(log.read_bytes(),report) if linker_control is not None
+                markers=(inspect_guest_interp(log.read_bytes(),report) if interp_control is not None else
+                         inspect_guest_linker_denial(log.read_bytes(),report) if linker_control is not None
                          else inspect_policy_transport(log.read_bytes(),report))
             finally:
                 if log.is_file():
@@ -543,7 +641,8 @@ def experiment_policy_transport(image,report,transport,inventory,policy_root,inp
             if sha(kernel_bytes(kernel))!=kpin or verified_blob(inventory,policy_root)!=policy:
                 raise ValueError("Original init policy inputs changed")
             checkout_sha(source)
-            result.update(live,**markers,status=("VIRT_WEAR51_ORIGINAL_INIT_LINKER_DIRECT_EXEC_DENIAL_ONLY" if linker_control is not None
+            result.update(live,**markers,status=("VIRT_WEAR51_BOOTSTRAP_PT_INTERP_DIAGNOSTIC_ONLY" if interp_control is not None else
+                          "VIRT_WEAR51_ORIGINAL_INIT_LINKER_DIRECT_EXEC_DENIAL_ONLY" if linker_control is not None
                           else "VIRT_WEAR51_ORIGINAL_INIT_EXT4_ENFORCING_ACCESS_ONLY"))
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)

@@ -20,6 +20,7 @@ on:
       - build/r800_wear51_property_info.py
       - src/android/wear51-property-info.cpp
       - src/android/wear51-property-area-probe.c
+      - src/android/wear51-init-interp-probe.c
       - build/r800_wear51_property_area_compile.py
       - build/r800_wear51_property_area_linkage.py
       - build/r800_wear51_property_runtime_payload.py
@@ -179,6 +180,8 @@ jobs:
           rm -f "$archive"
           python3 build/r800_wear51_property_area_compile.py --ndk "$root/android-ndk-r27c" --source-sha "$GITHUB_SHA" --output "$root/property-area-probe"
           cp "$root/property-area-probe/property-area-compile.json" "$evidence/property-area-compile.json"
+          PYTHONPATH=build python3 -c 'import sys; from r800_wear51_init_payload import compile_interp_probe; compile_interp_probe(*sys.argv[1:])' "$root/android-ndk-r27c" "$root/init-interp-probe" "$GITHUB_SHA"
+          cp "$root/init-interp-probe/compile.json" "$evidence/init-interp-compile.json"
       - name: Compile disk transport before expensive kernel builds
         shell: bash
         run: |
@@ -212,6 +215,9 @@ jobs:
           mkdir "$out/policy-pid1-init-linker"
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_INIT_DISK_POLICY -DGALWEAR_WEAR51_INIT_LINKER_LIST src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-init-linker/init"
           python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-init-linker/init" --list "$out/policy-pid1-init-linker/initramfs.list" --report "$out/policy-pid1-init-linker/initramfs-evidence.json"
+          mkdir "$out/policy-pid1-init-interp"
+          aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_INIT_DISK_POLICY -DGALWEAR_WEAR51_INIT_INTERP src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-init-interp/init"
+          python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-init-interp/init" --list "$out/policy-pid1-init-interp/initramfs.list" --report "$out/policy-pid1-init-interp/initramfs-evidence.json"
           mkdir "$out/policy-pid1-sm-disk"
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_SM_PREREQUISITES -DGALWEAR_WEAR51_UEVENTD_BINDER -DGALWEAR_WEAR51_DEV_ROOT_LABEL -DGALWEAR_WEAR51_DISK_POLICY src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-sm-disk/init"
           python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-sm-disk/init" --list "$out/policy-pid1-sm-disk/initramfs.list" --report "$out/policy-pid1-sm-disk/initramfs-evidence.json"
@@ -1363,6 +1369,37 @@ jobs:
           assert preflight["status"]=="ORIGINAL_INIT_PT_INTERP_POLICY_PREFLIGHT_ONLY"
           assert preflight["interpreter_mapping_runtime_verified"] is False
           PY
+      - name: Execute synthetic ARM32 ELF through original bootstrap PT_INTERP under enforcing policy
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_init_payload import experiment_policy_transport,INTERP_PROBE
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          load=lambda name:evidence_json(evidence/name,16*1024*1024)
+          report=load("original-init-payload.json")
+          result=experiment_policy_transport(root/"private-original-init/init-bootstrap.ext4",report,
+              load("original-init-transport.json"),load("selinux-intake.json"),root/"private-property-guest",
+              root/"system-guest",root,os.environ["GITHUB_SHA"],
+              linker_control=load("original-init-policy-transport.json"),
+              interp_control=(load("original-init-pt-interp-preflight.json"),
+                  load("original-init-guest-linker.json"),load("init-interp-compile.json"),
+                  root/"init-interp-probe"/INTERP_PROBE))
+          (evidence/"original-init-interp-runtime.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_ORIGINAL_INIT_INTERP_RUNTIME",json.dumps(result,sort_keys=True))
+          assert result["status"]=="VIRT_WEAR51_BOOTSTRAP_PT_INTERP_DIAGNOSTIC_ONLY",result.get("reason")
+          for key in ("diagnostic_arm32_exec_verified","original_interpreter_mapping_verified",
+                      "original_bootstrap_libc_mapping_verified","auxv_at_base_verified",
+                      "enforcing_verified","disk_hash_unchanged"):
+              assert result[key] is True,key
+          for key in ("original_init_main_executed","android_init_started","full_init_symbol_resolution_verified",
+                      "property_service_ready_verified","safe_to_flash"):
+              assert result[key] is False,key
+          PY
       - name: Remove original and extracted binary images
         if: always()
         shell: bash
@@ -1400,6 +1437,8 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/original-init-policy-transport.json
             ${{ runner.temp }}/wear51-evidence/original-init-guest-linker.json
             ${{ runner.temp }}/wear51-evidence/original-init-pt-interp-preflight.json
+            ${{ runner.temp }}/wear51-evidence/init-interp-compile.json
+            ${{ runner.temp }}/wear51-evidence/original-init-interp-runtime.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json

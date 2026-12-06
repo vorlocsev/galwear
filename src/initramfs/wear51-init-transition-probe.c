@@ -1339,12 +1339,42 @@ static int property_guest_linkage(int logfd)
 #error "Original init disk policy is a separate noexec experiment"
 #endif
 #define INIT_DISK "/mnt/init_payload"
-#ifdef GALWEAR_WEAR51_INIT_LINKER_LIST
+#if defined(GALWEAR_WEAR51_INIT_LINKER_LIST) && defined(GALWEAR_WEAR51_INIT_INTERP)
+#error "Direct linker control and PT_INTERP probe must be separate"
+#endif
+#ifdef GALWEAR_WEAR51_INIT_INTERP
+#define INTERP_PROBE "/galwear-init-interp-probe"
+#define INIT_CHILD_PREFIX "r800-init-interp: "
+#define INIT_CHILD_MODE "pt-interp-only"
+#else
+#define INIT_CHILD_PREFIX "r800-init-linker: "
+#define INIT_CHILD_MODE "list-only"
+#endif
+#if defined(GALWEAR_WEAR51_INIT_LINKER_LIST) || defined(GALWEAR_WEAR51_INIT_INTERP)
 #define INIT_SYSTEM_FLAGS (ST_RDONLY|ST_NOSUID|ST_NODEV)
 #else
 #define INIT_SYSTEM_FLAGS (ST_RDONLY|ST_NOSUID|ST_NODEV|ST_NOEXEC)
 #endif
 static char init_manifest[16384];
+
+#ifdef GALWEAR_WEAR51_INIT_INTERP
+static int init_interp_devices(int loaded)
+{
+    const char *paths[]={"/dev/null","/dev/urandom"};
+    const char *contexts[]={"u:object_r:null_device:s0","u:object_r:random_device:s0"};
+    const unsigned minors[]={3,9};
+    for (unsigned i=0;i<2;++i) {
+        struct stat st;
+        int rc=loaded?label(paths[i],contexts[i]):
+            (mknod(paths[i],S_IFCHR|0666,makedev(1,minors[i])) || chmod(paths[i],0666));
+        if (rc || lstat(paths[i],&st) || !S_ISCHR(st.st_mode) ||
+            major(st.st_rdev)!=1 || minor(st.st_rdev)!=minors[i] ||
+            st.st_uid || st.st_gid || (st.st_mode&07777)!=0666) return 1;
+    }
+    return 0;
+}
+#endif
+
 
 static int init_disk_prepare(void)
 {
@@ -1363,7 +1393,7 @@ static int init_disk_prepare(void)
     if (mount("/dev/vda",INIT_DISK,"ext4",flags,"noload") || umount("/dev") ||
         rename("/system/bin/init",TARGET) ||
         mount(INIT_DISK "/system","/system",NULL,MS_BIND,NULL)) return 4;
-#ifdef GALWEAR_WEAR51_INIT_LINKER_LIST
+#if defined(GALWEAR_WEAR51_INIT_LINKER_LIST) || defined(GALWEAR_WEAR51_INIT_INTERP)
     if (mount(NULL,"/system",NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL)) return 7;
 #endif
     if (statfs("/system",&fs) || (unsigned long)fs.f_type!=0xef53UL ||
@@ -1382,7 +1412,7 @@ static int init_disk_prepare(void)
     }
     if (close(fd) || memchr(init_manifest,0,size) || init_manifest[size-1]!='\n') return 6;
     init_manifest[size]=0;
-#ifdef GALWEAR_WEAR51_INIT_LINKER_LIST
+#if defined(GALWEAR_WEAR51_INIT_LINKER_LIST) || defined(GALWEAR_WEAR51_INIT_INTERP)
     puts("r800-init-policy: mount=PASS block-ro=1 ext4-ro=1 nosuid=1 nodev=1 noexec=0 same-inode=1 backing-noexec=1");
 #else
     puts("r800-init-policy: mount=PASS block-ro=1 ext4-ro=1 nosuid=1 nodev=1 noexec=1 same-inode=1");
@@ -1441,7 +1471,7 @@ denied:
     return emit(logfd,end);
 }
 
-#ifdef GALWEAR_WEAR51_INIT_LINKER_LIST
+#if defined(GALWEAR_WEAR51_INIT_LINKER_LIST) || defined(GALWEAR_WEAR51_INIT_INTERP)
 static int init_linker_list(int logfd)
 {
     /* Fixed --list only. No init main, no service startup. Child output is
@@ -1459,14 +1489,21 @@ static int init_linker_list(int logfd)
             dup2(p[1],STDERR_FILENO)<0) _exit(125);
         close(p[1]);
         alarm(10);
+#ifdef GALWEAR_WEAR51_INIT_INTERP
+        int nullfd=open("/dev/null",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+        if (nullfd<0 || dup2(nullfd,STDIN_FILENO)<0) _exit(125);
+        if (nullfd!=STDIN_FILENO) close(nullfd);
+        char *const args[]={INTERP_PROBE,"--bootstrap-interp-only",NULL};
+#else
         char *const args[]={"/system/bin/bootstrap/linker","--list","/system/bin/init",NULL};
+#endif
         char *const env[]={"ANDROID_ROOT=/system",NULL};
         execve(args[0],args,env);
         dprintf(STDERR_FILENO,"execve errno=%d\n",errno);
         _exit(126);
     }
     close(p[1]);
-    if (emit(logfd,"r800-init-linker: fork=PASS mode=list-only")) {
+    if (emit(logfd,INIT_CHILD_PREFIX "fork=PASS mode=" INIT_CHILD_MODE)) {
         close(p[0]); kill(pid,SIGKILL); waitpid(pid,NULL,0); return 3;
     }
     size_t off=0;
@@ -1496,7 +1533,7 @@ static int init_linker_list(int logfd)
     }
     if (got!=pid) { kill(pid,SIGKILL); waitpid(pid,NULL,0); failed=1; }
     if (failed || !off || data[off-1]!='\n' || memchr(data,0,off)) {
-        emit(logfd,"r800-init-linker: FAIL bounded-output-or-child");
+        emit(logfd,INIT_CHILD_PREFIX "FAIL bounded-output-or-child");
         return 4;
     }
     data[off]=0;
@@ -1505,10 +1542,10 @@ static int init_linker_list(int logfd)
         if (strlen(line)>200) return 5;
         /* Kernel messages may trim a leading tab; preserve content after prefix. */
         while (*line=='\t' || *line==' ') ++line;
-        snprintf(message,sizeof(message),"r800-init-linker: output=%s",line);
+        snprintf(message,sizeof(message),INIT_CHILD_PREFIX "output=%s",line);
         if (emit(logfd,message)) return 6;
     }
-    snprintf(message,sizeof(message),"r800-init-linker: exit=%d signal=%d bytes=%zu",
+    snprintf(message,sizeof(message),INIT_CHILD_PREFIX "exit=%d signal=%d bytes=%zu",
              WIFEXITED(status)?WEXITSTATUS(status):-1,WIFSIGNALED(status)?WTERMSIG(status):0,off);
     if (emit(logfd,message) || !read_equals("/proc/self/attr/current","u:r:init:s0") ||
         !read_equals("/sys/fs/selinux/enforce","1")) return 7;
@@ -1539,7 +1576,7 @@ static int second_stage(const char *minor_arg,char *labels)
         emit(fd, "r800-wear51-transition: PASS diagnostic-only stock-init=not-started")) return 24;
 #ifdef GALWEAR_WEAR51_INIT_DISK_POLICY
     if (!labels || init_disk_access(fd,labels)) return 54;
-#ifdef GALWEAR_WEAR51_INIT_LINKER_LIST
+#if defined(GALWEAR_WEAR51_INIT_LINKER_LIST) || defined(GALWEAR_WEAR51_INIT_INTERP)
     if (init_linker_list(fd)) return 55;
 #endif
 #endif
@@ -1752,6 +1789,9 @@ int main(int argc, char **argv)
     if (writer_entry && writer_early_devices(0)) return 9;
     if (writer_socket && (mkdir("/dev/socket",0755) || chmod("/dev/socket",0755))) return 9;
 #endif
+#ifdef GALWEAR_WEAR51_INIT_INTERP
+    if (init_interp_devices(0)) return 9;
+#endif
     puts("r800-wear51-transition: tmpfs-dev=ready");
     if (!read_equals("/sys/fs/selinux/enforce","1") || load_policy() ||
         !read_equals("/sys/fs/selinux/enforce","1") ||
@@ -1770,6 +1810,9 @@ int main(int argc, char **argv)
         printf("r800-property-writer-devices: FAIL stage=exec errno=%d\n",err);
         return 80+(err>0 && err<128?err:0);
     }
+#endif
+#ifdef GALWEAR_WEAR51_INIT_INTERP
+    if (init_interp_devices(1) || label(INTERP_PROBE,"u:object_r:init_exec:s0")) return 10;
 #endif
     if (label(TARGET,"u:object_r:init_exec:s0")) return 5;
 #ifdef GALWEAR_WEAR51_UEVENTD_BINDER

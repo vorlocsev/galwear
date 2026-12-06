@@ -41,7 +41,7 @@ def inspect_console(log):
             "property_service_started": False}
 
 
-def make_archive(init, compile_report, policy, contexts):
+def make_archive(init, compile_report, policy, contexts, *, executable_contexts=()):
     info = validate_init(init)
     evidence = read_bounded_json(compile_report)
     if evidence.get("status") != "NON_RELEASE_INITRAMFS_SPEC_ONLY" or evidence.get("init") != info:
@@ -57,7 +57,10 @@ def make_archive(init, compile_report, policy, contexts):
                 ("init", (0o100755, binary, 0, 0)),
                 ("system/bin/init", (0o100755, binary, 0, 0)),
                 ("galwear-policy", (0o100400, policy, 0, 0))]
-    entries += [(rel, (0o100644, blob, 0, 0)) for rel, blob in sorted(contexts.items())]
+    if set(executable_contexts)-{"galwear-init-interp-probe"} or not set(executable_contexts)<=set(contexts):
+        raise ValueError("Unexpected diagnostic executable archive entry")
+    entries += [(rel, (0o100555 if rel in executable_contexts else 0o100644, blob, 0, 0))
+                for rel, blob in sorted(contexts.items())]
     return newc(entries), info["sha256"]
 
 
