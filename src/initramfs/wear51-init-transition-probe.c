@@ -1835,12 +1835,15 @@ int main(int argc, char **argv)
     }
 #endif
 #if defined(GALWEAR_WEAR51_INIT_STOCK)
-    if (init_interp_devices(1) || label("/dev/kmsg","u:object_r:kmsg_device:s0")) return 10;
-    /* The original read-only inode is already labelled; never relabel it. */
-    char context[128];
-    static const char init_context[]="u:object_r:init_exec:s0";
-    if (lgetxattr("/system/bin/init","security.selinux",context,sizeof(context))!=(ssize_t)sizeof(init_context) ||
-        memcmp(context,init_context,sizeof(init_context))) return 12;
+    if (init_interp_devices(1)) return 10;
+    /* The original kernel domain can set the kmsg type but cannot read it
+     * back (getattr denial). Stock init must open it after the transition.
+     * Do not turn a forbidden kernel-domain read into a handoff prerequisite.
+     * The same-head enforcing diagnostic has already read back the donor
+     * init_exec inode from the exact read-only image, and init_disk_prepare
+     * has checked canonical/backing inode identity. Never relabel that inode. */
+    static const char kmsg_context[]="u:object_r:kmsg_device:s0";
+    if (lsetxattr("/dev/kmsg","security.selinux",kmsg_context,sizeof(kmsg_context),0)) return 12;
     char *const stock_args[]={"/system/bin/init","second_stage",NULL};
     char *const stock_env[]={"ANDROID_ROOT=/system","PATH=/system/bin:/system/xbin",NULL};
     execve(stock_args[0],stock_args,stock_env);

@@ -1129,6 +1129,13 @@ INIT_INTERPRETER_RULES=tuple((domain,target,"file",perm)
                           ("init","system_bootstrap_lib_file"),("init","system_lib_file"))
     for perm in ("getattr","open","read","execute","map","execute_no_trans"))
 TRANSITION_ALLOW_CHECKS+=INIT_INTERPRETER_RULES
+# Distinguish the kernel's early device relabel capability from init's
+# subsequent logging access. Do not require kernel getattr of kmsg.
+STOCK_INIT_KMSG_RULES=tuple((domain,"kmsg_device","chr_file",perm)
+    for domain in ("kernel","init")
+    for perm in ("getattr","open","write","relabelto")
+    if (domain,"kmsg_device","chr_file",perm) not in TRANSITION_ALLOW_CHECKS)
+TRANSITION_ALLOW_CHECKS+=STOCK_INIT_KMSG_RULES
 
 def unconditional_allow(lines,klass,permission):
     pattern=re.compile(r"allow\s+\w+\s+\w+:"+re.escape(klass)+r"\s+(\{[^}]+\}|\w+)\s*;")

@@ -755,7 +755,11 @@ def experiment_stock_init_entry(image,report,inventory,policy_root,inputs,scratc
                 any(control.get(k) is not True for k in ("diagnostic_pid1_verified","enforcing_verified",
                     "original_interpreter_mapping_verified","original_bootstrap_libc_mapping_verified",
                     "auxv_at_base_verified","disk_hash_unchanged","guest_selinux_labels_verified")) or
-                control["original_init_main_executed"] is not False):
+                control["original_init_main_executed"] is not False or
+                control["canonical_system_same_inode_verified"] is not True or
+                control["guest_canonical_label_count"]!=len(report["source_inode_labels"])-1 or
+                control["guest_member_count"]!=report["member_count"] or
+                report["source_inode_labels"][INIT_PATH]["context"]!="u:object_r:init_exec:s0"):
             raise ValueError("Matching original bootstrap diagnostic control required")
         def verify_disk():
             if (not SHA.fullmatch(pin) or image.is_symlink() or not image.is_file() or
@@ -790,7 +794,10 @@ def experiment_stock_init_entry(image,report,inventory,policy_root,inputs,scratc
                           original_interpreter_sha256=report["original_interpreter_sha256"],
                           synthetic_config_sha256=sha(extras["linkerconfig/ld.config.txt"]),
                           synthetic_linker_namespace=True,guest_launch_attempted=True,
-                          first_stage_original_verified=False,stock_selinux_setup_verified=False)
+                          first_stage_original_verified=False,stock_selinux_setup_verified=False,
+                          prior_same_image_init_label_verified=True,
+                          kernel_kmsg_label_readback_requested=False,
+                          stock_init_kmsg_label_readback_verified=False)
             try:
                 observed=observe_stock_init_entry(args,log)
             finally:
