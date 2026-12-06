@@ -285,3 +285,128 @@ def experiment_transport(image,report,inputs,scratch,source):
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
     return result
+
+
+def policy_manifest(report):
+    transport_manifest(report)
+    rows=report["members"]
+    labels=report["source_inode_labels"]
+    expected=set(rows)
+    for path in rows:
+        expected.update(str(p) for p in PurePosixPath(path).parents)
+    if set(labels)!=expected or len(labels)>257:
+        raise ValueError("Incomplete original inode label inventory")
+    lines=[]
+    for path in sorted(expected-{"/"}):
+        validate_path(path)
+        row=rows.get(path,{"bytes":0,"mode":0o755})
+        label=labels[path]
+        context=label["context"]
+        if (len(path)>159 or not re.fullmatch(r"u:object_r:[A-Za-z0-9_]+:s0",context) or
+                len(context)>95 or not SHA.fullmatch(label["xattr_sha256"])):
+            raise ValueError("Invalid original inode label")
+        lines.append(f"{path} {context} {row['bytes']} {row['mode']:04o}\n")
+    if labels[INIT_PATH]["context"]!="u:object_r:init_exec:s0":
+        raise ValueError("Original init label missing")
+    raw="".join(lines).encode("ascii")
+    if not 0<len(raw)<16384:
+        raise ValueError("Policy manifest exceeds private argv budget")
+    return raw
+
+
+def inspect_policy_transport(log,report):
+    from r800_wear51_policy_boot import inspect_init_transition,TRANSITION_MARKERS
+    from r800_qemu_user_init import HEARTBEAT_PREFIX,EXPECTED
+    result=inspect_init_transition(log)
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    manifest=policy_manifest(report).decode("ascii").splitlines()
+    mount=b"r800-init-policy: mount=PASS block-ro=1 ext4-ro=1 nosuid=1 nodev=1 noexec=1 same-inode=1"
+    markers=[mount]
+    for row in manifest:
+        path,context,size,mode=row.split()
+        markers.append(f"r800-init-policy: path={path} label=PASS bytes={size}".encode())
+    total=sum(row["bytes"] for row in report["members"].values())
+    markers.append(f"r800-init-policy: PASS labels={len(manifest)} files={report['member_count']} bytes={total} domain=init enforcing=1".encode())
+    if ([line for line in lines if line.startswith(b"r800-init-policy:")]!=markers or
+            not lines.index(EXPECTED.rstrip(b"\n"))<lines.index(mount)<lines.index(TRANSITION_MARKERS[0]) or
+            not lines.index(TRANSITION_MARKERS[-1])<lines.index(markers[1]) or
+            any(line.startswith(HEARTBEAT_PREFIX) for line in lines[:lines.index(markers[-1])])):
+        raise ValueError("Incomplete or out-of-order original init enforcing access evidence")
+    if (b"CPU features: detected: 32-bit EL0 Support" not in log or
+            any(line.startswith((b"r800-property-protocol:",b"r800-init-disk:")) for line in lines)):
+        raise ValueError("Unexpected original init policy guest evidence")
+    return {**result,"policy_loaded":True,"enforcing_verified":True,
+            "guest_selinux_labels_verified":True,"guest_canonical_label_count":len(manifest),
+            "guest_member_count":report["member_count"],"guest_member_bytes_read":total,
+            "canonical_system_same_inode_verified":True,"mount_noexec_verified":True,
+            "original_executable_launched":False,"property_service_ready_verified":False,"safe_to_flash":False}
+
+
+def experiment_policy_transport(image,report,transport,inventory,policy_root,inputs,scratch,source):
+    from r800_graphics_donor_binding import checkout_sha
+    from r800_wear51_policy_boot import verified_blob
+    from r800_qemu_selinux_transition import make_archive
+    from r800_qemu_readonly_disks import command
+    from r800_qemu_guest_abi import verify_baseline,read_bounded_json
+    from r800_qemu_system_init import observe_boot,kernel_bytes
+    from r800_qemu_rootfs_preflight import verify_archive
+    from r800_wear51_sm_disk_transport import verify_config
+    from r800_wear51_sm_disk_policy import original_command
+    result={"status":"REVIEW_REQUIRED","source_sha":source,"policy_loaded":False,
+            "enforcing_verified":False,"guest_selinux_labels_verified":False,
+            "android_init_started":False,"property_service_ready_verified":False,"safe_to_flash":False}
+    try:
+        checkout_sha(source)
+        manifest=policy_manifest(report)
+        if (report["source_sha"]!=source or inventory["source_sha"]!=source or
+                inventory["factory_sha256"]!=report["factory_sha256"] or
+                transport["source_sha"]!=source or transport["image_sha256"]!=report["image_sha256"] or
+                transport["status"]!="VIRT_WEAR51_ORIGINAL_INIT_EXT4_TRANSPORT_ONLY" or
+                transport["disk_hash_unchanged"] is not True or transport["mount_noexec_verified"] is not True or
+                transport["guest_arm32_member_count"]!=report["member_count"] or
+                transport["android_init_started"] is not False):
+            raise ValueError("Same-head original noexec transport and policy inputs required")
+        image,policy_root,inputs,scratch=map(Path,(image,policy_root,inputs,scratch))
+        pin=report["image_sha256"]
+        def verify_disk():
+            if (not SHA.fullmatch(pin) or image.is_symlink() or not image.is_file() or
+                    image.resolve()!=image.absolute() or image.stat().st_size!=SIZE):
+                raise ValueError("Invalid private original init disk")
+            with image.open("rb") as stream:
+                if stream_sha256(stream)!=pin:
+                    raise ValueError("Original init disk identity mismatch")
+        verify_disk()
+        policy=verified_blob(inventory,policy_root)
+        kernel=inputs/"compat-policy-block-kernel/arch/arm64/boot/Image"
+        kpin=verify_baseline(inputs/"compat-policy-block-baseline.json",kernel)
+        cfg=read_bounded_json(inputs/"compat-policy-block-kernel/virt-config-evidence.json")
+        verify_config(cfg,kpin)
+        if transport["kernel_sha256"]!=kpin or transport["config_sha256"]!=cfg["config_sha256"]:
+            raise ValueError("Noexec transport used different kernel")
+        pid1=inputs/"policy-pid1-original-init"
+        archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",policy,
+                                      {"galwear-init-policy.list":manifest})
+        with tempfile.TemporaryDirectory(prefix="wear51-init-policy-",dir=scratch) as temp:
+            work=Path(temp)
+            cpio,log=work/"policy.cpio",work/"console.log"
+            cpio.write_bytes(archive)
+            verify_archive(cpio,archive)
+            result.update(image_sha256=pin,kernel_sha256=kpin,config_sha256=cfg["config_sha256"],
+                          init_sha256=init_sha,archive_sha256=sha(archive),policy_sha256=sha(policy),
+                          guest_launch_attempted=True)
+            try:
+                live=observe_boot(original_command(command(kernel,cpio,[{"name":"init_payload","path":image}])),log)
+                markers=inspect_policy_transport(log.read_bytes(),report)
+            finally:
+                if log.is_file():
+                    result["console_tail"]=log.read_bytes()[-16384:].decode("utf-8","replace")
+                verify_disk()
+                result["disk_hash_unchanged"]=True
+            verify_archive(cpio,archive)
+            if sha(kernel_bytes(kernel))!=kpin or verified_blob(inventory,policy_root)!=policy:
+                raise ValueError("Original init policy inputs changed")
+            checkout_sha(source)
+            result.update(live,**markers,status="VIRT_WEAR51_ORIGINAL_INIT_EXT4_ENFORCING_ACCESS_ONLY")
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
+        result["reason"]=str(exc)
+    return result

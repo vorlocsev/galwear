@@ -21,7 +21,7 @@
 #include <grp.h>
 #include <signal.h>
 #include <sys/resource.h>
-#if defined(GALWEAR_WEAR51_DISK_POLICY) || defined(GALWEAR_WEAR51_PROPERTY_DISK)
+#if defined(GALWEAR_WEAR51_DISK_POLICY) || defined(GALWEAR_WEAR51_PROPERTY_DISK) || defined(GALWEAR_WEAR51_INIT_DISK_POLICY)
 #include "virt-block-uapi.h"
 #endif
 #ifdef GALWEAR_WEAR51_DISK_POLICY
@@ -35,7 +35,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#if defined(GALWEAR_WEAR51_DISK_POLICY) || defined(GALWEAR_WEAR51_PROPERTY_DISK)
+#if defined(GALWEAR_WEAR51_DISK_POLICY) || defined(GALWEAR_WEAR51_PROPERTY_DISK) || defined(GALWEAR_WEAR51_INIT_DISK_POLICY)
 #define TARGET "/galwear-diagnostic-init"
 #else
 #define TARGET "/system/bin/init"
@@ -157,7 +157,7 @@ static int write_context(const char *path,const char *context)
 
 static int ueventd_create(const char *arg)
 {
-#if defined(GALWEAR_WEAR51_DISK_POLICY) || defined(GALWEAR_WEAR51_PROPERTY_DISK)
+#if defined(GALWEAR_WEAR51_DISK_POLICY) || defined(GALWEAR_WEAR51_PROPERTY_DISK) || defined(GALWEAR_WEAR51_INIT_DISK_POLICY)
     if (!strcmp(arg,"null") || !strcmp(arg,"urandom")) {
         int random=!strcmp(arg,"urandom");
         const char *path=random?"/dev/urandom":"/dev/null";
@@ -1334,6 +1334,102 @@ static int property_guest_linkage(int logfd)
 #endif
 #endif
 
+#ifdef GALWEAR_WEAR51_INIT_DISK_POLICY
+#if defined(GALWEAR_WEAR51_DISK_POLICY) || defined(GALWEAR_WEAR51_PROPERTY_DISK) || defined(GALWEAR_WEAR51_SM_PREREQUISITES) || defined(GALWEAR_WEAR51_UEVENTD_BINDER)
+#error "Original init disk policy is a separate noexec experiment"
+#endif
+#define INIT_DISK "/mnt/init_payload"
+static char init_manifest[16384];
+
+static int init_disk_prepare(void)
+{
+    struct stat st,a,b;
+    struct statvfs vfs;
+    struct statfs fs;
+    unsigned long flags=MS_RDONLY|MS_NOSUID|MS_NODEV|MS_NOEXEC;
+    unsigned long expected=ST_RDONLY|ST_NOSUID|ST_NODEV|ST_NOEXEC;
+    if (mount("devtmpfs","/dev","devtmpfs",MS_NOSUID|MS_NOEXEC,NULL) ||
+        mkdir("/mnt",0755) || mkdir(INIT_DISK,0755)) return 1;
+    if (!read_equals("/sys/block/vda/serial","galwear-init_payload") ||
+        !lstat("/dev/vdb",&st) || errno!=ENOENT) return 2;
+    int fd=open("/dev/vda",O_RDONLY|O_NOFOLLOW|O_CLOEXEC),ro=0;
+    if (fd<0 || fstat(fd,&st) || !S_ISBLK(st.st_mode) ||
+        ioctl(fd,GALWEAR_BLKROGET,&ro) || ro!=1 || close(fd)) return 3;
+    if (mount("/dev/vda",INIT_DISK,"ext4",flags,"noload") || umount("/dev") ||
+        rename("/system/bin/init",TARGET) ||
+        mount(INIT_DISK "/system","/system",NULL,MS_BIND,NULL)) return 4;
+    if (statfs("/system",&fs) || (unsigned long)fs.f_type!=0xef53UL ||
+        statvfs("/system",&vfs) || (vfs.f_flag&expected)!=expected ||
+        statvfs(INIT_DISK,&vfs) || (vfs.f_flag&expected)!=expected ||
+        lstat(INIT_DISK "/system/bin/init",&a) || lstat("/system/bin/init",&b) ||
+        !S_ISREG(b.st_mode) || a.st_dev!=b.st_dev || a.st_ino!=b.st_ino) return 5;
+    fd=open("/galwear-init-policy.list",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if (fd<0 || fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_size<=0 ||
+        st.st_size>=(off_t)sizeof(init_manifest)) return 6;
+    size_t size=(size_t)st.st_size,off=0;
+    while (off<size) {
+        ssize_t n=read(fd,init_manifest+off,size-off);
+        if (n<=0) return 6;
+        off+=(size_t)n;
+    }
+    if (close(fd) || memchr(init_manifest,0,size) || init_manifest[size-1]!='\n') return 6;
+    init_manifest[size]=0;
+    puts("r800-init-policy: mount=PASS block-ro=1 ext4-ro=1 nosuid=1 nodev=1 noexec=1 same-inode=1");
+    return 0;
+}
+
+static int init_disk_access(int logfd,char *manifest_data)
+{
+    char *save=NULL,previous[160]="";
+    unsigned count=0,files=0;
+    unsigned long long total=0;
+    for (char *line=strtok_r(manifest_data,"\n",&save);line;line=strtok_r(NULL,"\n",&save)) {
+        char path[160],expected[96],actual[128],message[256],extra;
+        unsigned long long size;
+        unsigned mode;
+        if (sscanf(line,"%159s %95s %llu %o %c",path,expected,&size,&mode,&extra)!=4 ||
+            (strcmp(path,"/system") && strncmp(path,"/system/",8)) || strstr(path,"..") ||
+            strcmp(previous,path)>=0 || ++count>256 || size>16ULL*1024*1024) return 1;
+        struct stat st;
+        ssize_t got=lgetxattr(path,"security.selinux",actual,sizeof(actual));
+        if (got<=0 || got>=(ssize_t)sizeof(actual)) goto denied;
+        if (actual[got-1]=='\0') --got;
+        actual[got]='\0';
+        if (strcmp(actual,expected) || lstat(path,&st) || st.st_uid || st.st_gid ||
+            (unsigned)(st.st_mode&07777)!=mode) goto denied;
+        if (size) {
+            if (!S_ISREG(st.st_mode) || (unsigned long long)st.st_size!=size) goto denied;
+            int fd=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+            if (fd<0) goto denied;
+            unsigned char buf[4096];
+            ssize_t n;
+            unsigned long long read_bytes=0;
+            while ((n=read(fd,buf,sizeof(buf)))>0) {
+                read_bytes+=(unsigned long long)n;
+                if (read_bytes>size) { close(fd); return 2; }
+            }
+            if (close(fd) || n<0 || read_bytes!=size) goto denied;
+            ++files;
+            total+=read_bytes;
+            if (total>48ULL*1024*1024) return 2;
+        } else if (!S_ISDIR(st.st_mode)) goto denied;
+        snprintf(message,sizeof(message),"r800-init-policy: path=%s label=PASS bytes=%llu",path,size);
+        if (emit(logfd,message)) return 3;
+        strcpy(previous,path);
+        continue;
+denied:
+        snprintf(message,sizeof(message),"r800-init-policy: FAIL path=%s errno=%d",path,errno);
+        emit(logfd,message);
+        return 4;
+    }
+    if (!count || files<3 || !read_equals("/proc/self/attr/current","u:r:init:s0") ||
+        !read_equals("/sys/fs/selinux/enforce","1")) return 5;
+    char end[160];
+    snprintf(end,sizeof(end),"r800-init-policy: PASS labels=%u files=%u bytes=%llu domain=init enforcing=1",count,files,total);
+    return emit(logfd,end);
+}
+#endif
+
 static int second_stage(const char *minor_arg,char *labels)
 {
 #ifndef GALWEAR_WEAR51_DISK_POLICY
@@ -1352,6 +1448,9 @@ static int second_stage(const char *minor_arg,char *labels)
         major(st.st_rdev) != 1 || minor(st.st_rdev) != 11) return 23;
     if (emit(fd, "r800-wear51-transition: domain=u:r:init:s0 enforce=1") ||
         emit(fd, "r800-wear51-transition: PASS diagnostic-only stock-init=not-started")) return 24;
+#ifdef GALWEAR_WEAR51_INIT_DISK_POLICY
+    if (!labels || init_disk_access(fd,labels)) return 54;
+#endif
 #ifdef GALWEAR_WEAR51_SM_PREREQUISITES
     /* Retain independent observations even if one interface is denied. */
     if (emit(fd,status_page() ? "r800-sm-prereq: selinux-status=FAIL" :
@@ -1502,7 +1601,11 @@ int main(int argc, char **argv)
     if (argc==3 && !strcmp(argv[1],"--diagnostic-second-stage")) return second_stage(argv[2],NULL);
 #endif
 #else
+#ifdef GALWEAR_WEAR51_INIT_DISK_POLICY
+    if (argc==3 && !strcmp(argv[1],"--diagnostic-second-stage")) return second_stage(NULL,argv[2]);
+#else
     if (argc==2 && !strcmp(argv[1],"--diagnostic-second-stage")) return second_stage(NULL,NULL);
+#endif
 #endif
     if (argc!=1) return 2;
     puts("r800-readonly-init: NON-RELEASE smoke image; no eMMC mount, no Wear OS handover");
@@ -1522,6 +1625,10 @@ int main(int argc, char **argv)
 #ifdef GALWEAR_WEAR51_DISK_POLICY
     int disk=disk_prepare();
     if (disk) { printf("r800-sm-policy-disk: mount=FAIL exit=%d\n",disk); return 8; }
+#endif
+#ifdef GALWEAR_WEAR51_INIT_DISK_POLICY
+    int init_disk=init_disk_prepare();
+    if (init_disk) { printf("r800-init-policy: FAIL mount=%d\n",init_disk); return 8; }
 #endif
     const char *dev_options="mode=0755,size=4m";
 #ifdef GALWEAR_WEAR51_PROPERTY_DISK
@@ -1580,7 +1687,11 @@ int main(int argc, char **argv)
     char *const args[]={TARGET,"--diagnostic-second-stage",minor_arg,NULL};
 #endif
 #else
+#ifdef GALWEAR_WEAR51_INIT_DISK_POLICY
+    char *const args[]={TARGET,"--diagnostic-second-stage",init_manifest,NULL};
+#else
     char *const args[]={TARGET,"--diagnostic-second-stage",NULL};
+#endif
 #endif
     char *const env[]={NULL};
     execve(TARGET,args,env);

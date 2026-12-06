@@ -215,6 +215,36 @@ class TestPropertyIntake(unittest.TestCase):
             with self.assertRaises(ValueError):
                 inspect_transport(bad,report,disks)
 
+    def test_original_init_policy_manifest_requires_complete_labels(self):
+        from r800_wear51_init_payload import SIZE,policy_manifest
+        from pathlib import PurePosixPath
+        init,linker=m.INIT_PATH,m.INIT_LINKER
+        rows={path:{"bytes":64,"mode":mode,"sha256":"a"*64} for path,mode in
+              ((init,0o555),(linker,0o555),("/system/lib/libz.so",0o444))}
+        paths=set(rows)
+        for path in rows:
+            paths.update(str(p) for p in PurePosixPath(path).parents)
+        labels={p:{"context":"u:object_r:system_file:s0","xattr_sha256":"b"*64} for p in paths}
+        labels[init]["context"]="u:object_r:init_exec:s0"
+        report={"status":"PRIVATE_ORIGINAL_INIT_BOOTSTRAP_EXT4_READBACK_ONLY",
+                "image_bytes":SIZE,"member_count":3,"members":rows,"source_inode_labels":labels,
+                "original_init_sha256":"a"*64,"original_interpreter_sha256":"a"*64,
+                "payload_readback_verified":True,"original_xattr_readback_verified":True,
+                "ownership_readback_verified":True,"original_system_unchanged":True,
+                "guest_mounted":False,"android_init_started":False,
+                "property_service_ready_verified":False,"safe_to_flash":False}
+        raw=policy_manifest(report)
+        self.assertIn(b"/system/bin/init u:object_r:init_exec:s0 64 0555\n",raw)
+        self.assertIn(b"/system u:object_r:system_file:s0 0 0755\n",raw)
+        self.assertFalse(raw.startswith(b"/ "))
+        saved=labels.pop("/system/bin")
+        with self.assertRaises(ValueError):
+            policy_manifest(report)
+        labels["/system/bin"]=saved
+        labels[init]["context"]="u:object_r:system_file:s0"
+        with self.assertRaises(ValueError):
+            policy_manifest(report)
+
     def test_property_symbol_contract_does_not_claim_runtime(self):
         init={"abi":"arm","symbol_imports":[{"name":"__system_property_area_init"},{"name":"unrelated"}]}
         libc={"abi":"arm","soname":"libc.so","symbol_exports":[{"name":n} for n in m.PROPERTY_AREA_APIS]}
