@@ -290,23 +290,27 @@ class TestPropertyIntake(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     inspect_guest_linker_denial(bad,{})
 
-    def test_guest_interp_requires_mapping_marker_and_successful_exit(self):
+    def test_guest_interp_requires_ordered_pid1_mapping_evidence(self):
         from unittest.mock import patch
         from r800_wear51_init_payload import inspect_guest_interp,INTERP_MARKER
-        before=b"r800-init-policy: PASS labels=38 files=33 bytes=9505516 domain=init enforcing=1\n"
-        fork=b"r800-init-interp: fork=PASS mode=pt-interp-only\n"
-        output=b"r800-init-interp: output="+INTERP_MARKER+b"\n"
-        end=f"r800-init-interp: exit=0 signal=0 bytes={len(INTERP_MARKER)+1}\n".encode()
-        good=before+fork+output+end
+        from r800_wear51_policy_boot import TRANSITION_MARKERS
+        mount=b"r800-init-policy: mount=PASS block-ro=1 ext4-ro=1 nosuid=1 nodev=1 noexec=0 same-inode=1 backing-noexec=1\n"
+        early=b"r800-init-interp: devices=PASS null=1 urandom=1\n"
+        late=b"r800-init-interp: devices=verified null=1 urandom=1\n"
+        access=b"r800-init-policy: PASS labels=38 files=33 bytes=9505516 domain=init enforcing=1\n"
+        transition=b"\n".join(TRANSITION_MARKERS)+b"\n"
+        marker=INTERP_MARKER+b"\n"
+        good=mount+early+transition+late+access+marker
         with patch("r800_wear51_init_payload.inspect_policy_transport",return_value={"enforcing_verified":True}):
             result=inspect_guest_interp(good,{})
             self.assertTrue(result["original_interpreter_mapping_verified"])
+            self.assertTrue(result["diagnostic_pid1_verified"])
             self.assertFalse(result["android_init_started"])
-            for bad in (before+fork+end,good.replace(b"at-base=1",b"at-base=0"),
-                        good.replace(b"libc-map=1",b"libc-map=0"),
-                        good.replace(b"exit=0",b"exit=1"),good.replace(b"enforcing=1",b"enforcing=0",2),
-                        before+fork+b"r800-readonly-init: heartbeat 00000001\n"+output+end,
-                        good+end,good+b"r800-init-linker: fork=PASS mode=list-only\n"):
+            for bad in (good.replace(marker,b""),good.replace(b"at-base=1",b"at-base=0"),
+                        good.replace(b"libc-map=1",b"libc-map=0"),good.replace(b"pid=1",b"pid=2"),
+                        mount+transition+early+late+access+marker,
+                        mount+early+transition+late+access+b"r800-readonly-init: heartbeat 00000001\n"+marker,
+                        good+marker,good+b"r800-init-linker: fork=PASS mode=list-only\n"):
                 with self.assertRaises(ValueError):
                     inspect_guest_interp(bad,{})
 

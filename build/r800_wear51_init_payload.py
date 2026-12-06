@@ -463,7 +463,7 @@ def pt_interp_preflight(report,observation,permissions,denial):
 
 INTERP_PROBE="galwear-init-interp-probe"
 INTERP_CONFIG=INIT_LIST_CONFIG.replace("dir.system = /system/bin","dir.system = /")
-INTERP_MARKER=b"bootstrap-pt-interp: PASS arm32=1 at-base=1 linker-map=1 libc-map=1 domain=init enforcing=1"
+INTERP_MARKER=b"r800-init-interp: PASS pid=1 arm32=1 at-base=1 linker-map=1 libc-map=1 domain=init enforcing=1"
 
 
 def inspect_interp_binary(raw):
@@ -503,18 +503,24 @@ def compile_interp_probe(ndk,output,source):
 
 def inspect_guest_interp(log,report):
     from r800_qemu_user_init import HEARTBEAT_PREFIX
+    from r800_wear51_policy_boot import TRANSITION_MARKERS
     result=inspect_policy_transport(log,report,linker_list=True)
     lines=log.replace(b"\r\n",b"\n").splitlines()
     prefix=b"r800-init-interp: "
     events=[line for line in lines if line.startswith(prefix)]
-    expected=[prefix+b"fork=PASS mode=pt-interp-only",prefix+b"output="+INTERP_MARKER,
-              prefix+f"exit=0 signal=0 bytes={len(INTERP_MARKER)+1}".encode()]
+    expected=[prefix+b"devices=PASS null=1 urandom=1",
+              prefix+b"devices=verified null=1 urandom=1",INTERP_MARKER]
     access=[line for line in lines if line.startswith(b"r800-init-policy: PASS ")]
-    if (events!=expected or len(access)!=1 or not lines.index(access[0])<lines.index(events[0])<lines.index(events[-1]) or
+    mount=b"r800-init-policy: mount=PASS block-ro=1 ext4-ro=1 nosuid=1 nodev=1 noexec=0 same-inode=1 backing-noexec=1"
+    if (events!=expected or len(access)!=1 or lines.count(mount)!=1 or
+            any(lines.count(x)!=1 for x in TRANSITION_MARKERS) or
+            not lines.index(mount)<lines.index(events[0])<lines.index(TRANSITION_MARKERS[0])<
+                lines.index(TRANSITION_MARKERS[-1])<lines.index(events[1])<lines.index(access[0])<lines.index(events[-1]) or
             any(line.startswith(HEARTBEAT_PREFIX) for line in lines[:lines.index(events[-1])]) or
             any(line.startswith(b"r800-init-linker:") for line in lines)):
-        raise ValueError("Incomplete original bootstrap PT_INTERP diagnostic evidence")
-    return {**result,"diagnostic_arm32_exec_verified":True,"original_interpreter_mapping_verified":True,
+        raise ValueError("Incomplete original bootstrap PT_INTERP PID1 evidence")
+    return {**result,"diagnostic_arm32_exec_verified":True,"diagnostic_pid1_verified":True,
+            "original_interpreter_mapping_verified":True,
             "original_bootstrap_libc_mapping_verified":True,"auxv_at_base_verified":True,
             "synthetic_linker_namespace":True,"namespace_resolution_verified":False,
             "full_init_symbol_resolution_verified":False,"backing_mount_noexec_verified":True,

@@ -1344,12 +1344,9 @@ static int property_guest_linkage(int logfd)
 #endif
 #ifdef GALWEAR_WEAR51_INIT_INTERP
 #define INTERP_PROBE "/galwear-init-interp-probe"
-#define INIT_CHILD_PREFIX "r800-init-interp: "
-#define INIT_CHILD_MODE "pt-interp-only"
-#else
+#endif
 #define INIT_CHILD_PREFIX "r800-init-linker: "
 #define INIT_CHILD_MODE "list-only"
-#endif
 #if defined(GALWEAR_WEAR51_INIT_LINKER_LIST) || defined(GALWEAR_WEAR51_INIT_INTERP)
 #define INIT_SYSTEM_FLAGS (ST_RDONLY|ST_NOSUID|ST_NODEV)
 #else
@@ -1471,7 +1468,7 @@ denied:
     return emit(logfd,end);
 }
 
-#if defined(GALWEAR_WEAR51_INIT_LINKER_LIST) || defined(GALWEAR_WEAR51_INIT_INTERP)
+#ifdef GALWEAR_WEAR51_INIT_LINKER_LIST
 static int init_linker_list(int logfd)
 {
     /* Fixed --list only. No init main, no service startup. Child output is
@@ -1489,14 +1486,7 @@ static int init_linker_list(int logfd)
             dup2(p[1],STDERR_FILENO)<0) _exit(125);
         close(p[1]);
         alarm(10);
-#ifdef GALWEAR_WEAR51_INIT_INTERP
-        int nullfd=open("/dev/null",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
-        if (nullfd<0 || dup2(nullfd,STDIN_FILENO)<0) _exit(125);
-        if (nullfd!=STDIN_FILENO) close(nullfd);
-        char *const args[]={INTERP_PROBE,"--bootstrap-interp-only",NULL};
-#else
         char *const args[]={"/system/bin/bootstrap/linker","--list","/system/bin/init",NULL};
-#endif
         char *const env[]={"ANDROID_ROOT=/system",NULL};
         execve(args[0],args,env);
         dprintf(STDERR_FILENO,"execve errno=%d\n",errno);
@@ -1576,7 +1566,7 @@ static int second_stage(const char *minor_arg,char *labels)
         emit(fd, "r800-wear51-transition: PASS diagnostic-only stock-init=not-started")) return 24;
 #ifdef GALWEAR_WEAR51_INIT_DISK_POLICY
     if (!labels || init_disk_access(fd,labels)) return 54;
-#if defined(GALWEAR_WEAR51_INIT_LINKER_LIST) || defined(GALWEAR_WEAR51_INIT_INTERP)
+#ifdef GALWEAR_WEAR51_INIT_LINKER_LIST
     if (init_linker_list(fd)) return 55;
 #endif
 #endif
@@ -1791,6 +1781,7 @@ int main(int argc, char **argv)
 #endif
 #ifdef GALWEAR_WEAR51_INIT_INTERP
     if (init_interp_devices(0)) return 9;
+    puts("r800-init-interp: devices=PASS null=1 urandom=1");
 #endif
     puts("r800-wear51-transition: tmpfs-dev=ready");
     if (!read_equals("/sys/fs/selinux/enforce","1") || load_policy() ||
@@ -1813,6 +1804,12 @@ int main(int argc, char **argv)
 #endif
 #ifdef GALWEAR_WEAR51_INIT_INTERP
     if (init_interp_devices(1) || label(INTERP_PROBE,"u:object_r:init_exec:s0")) return 10;
+    /* Use the original kernel-to-init transition, not init-to-init exec.
+     * The synthetic ELF is the only permitted target in this build. */
+    char *const interp_args[]={INTERP_PROBE,"--bootstrap-interp-pid1",init_manifest,NULL};
+    char *const interp_env[]={"ANDROID_ROOT=/system",NULL};
+    execve(INTERP_PROBE,interp_args,interp_env);
+    return 80+(errno>0 && errno<128?errno:0);
 #endif
     if (label(TARGET,"u:object_r:init_exec:s0")) return 5;
 #ifdef GALWEAR_WEAR51_UEVENTD_BINDER

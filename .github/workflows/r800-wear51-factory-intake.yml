@@ -1369,7 +1369,7 @@ jobs:
           assert preflight["status"]=="ORIGINAL_INIT_PT_INTERP_POLICY_PREFLIGHT_ONLY"
           assert preflight["interpreter_mapping_runtime_verified"] is False
           PY
-      - name: Execute synthetic ARM32 ELF through original bootstrap PT_INTERP under enforcing policy
+      - name: Execute synthetic ARM32 PID1 through original bootstrap PT_INTERP under enforcing policy
         shell: bash
         run: |
           set -euo pipefail
@@ -1392,7 +1392,7 @@ jobs:
           (evidence/"original-init-interp-runtime.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
           print("WEAR51_ORIGINAL_INIT_INTERP_RUNTIME",json.dumps(result,sort_keys=True))
           assert result["status"]=="VIRT_WEAR51_BOOTSTRAP_PT_INTERP_DIAGNOSTIC_ONLY",result.get("reason")
-          for key in ("diagnostic_arm32_exec_verified","original_interpreter_mapping_verified",
+          for key in ("diagnostic_arm32_exec_verified","diagnostic_pid1_verified","original_interpreter_mapping_verified",
                       "original_bootstrap_libc_mapping_verified","auxv_at_base_verified",
                       "enforcing_verified","disk_hash_unchanged"):
               assert result[key] is True,key
