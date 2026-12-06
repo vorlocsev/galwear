@@ -314,13 +314,15 @@ def policy_manifest(report):
     return raw
 
 
-def inspect_policy_transport(log,report):
+def inspect_policy_transport(log,report,*,linker_list=False):
     from r800_wear51_policy_boot import inspect_init_transition,TRANSITION_MARKERS
     from r800_qemu_user_init import HEARTBEAT_PREFIX,EXPECTED
     result=inspect_init_transition(log)
     lines=log.replace(b"\r\n",b"\n").splitlines()
     manifest=policy_manifest(report).decode("ascii").splitlines()
     mount=b"r800-init-policy: mount=PASS block-ro=1 ext4-ro=1 nosuid=1 nodev=1 noexec=1 same-inode=1"
+    if linker_list:
+        mount=mount.replace(b"noexec=1",b"noexec=0")+b" backing-noexec=1"
     markers=[mount]
     for row in manifest:
         path,context,size,mode=row.split()
@@ -338,11 +340,61 @@ def inspect_policy_transport(log,report):
     return {**result,"policy_loaded":True,"enforcing_verified":True,
             "guest_selinux_labels_verified":True,"guest_canonical_label_count":len(manifest),
             "guest_member_count":report["member_count"],"guest_member_bytes_read":total,
-            "canonical_system_same_inode_verified":True,"mount_noexec_verified":True,
+            "canonical_system_same_inode_verified":True,"mount_noexec_verified":not linker_list,
             "original_executable_launched":False,"property_service_ready_verified":False,"safe_to_flash":False}
 
 
-def experiment_policy_transport(image,report,transport,inventory,policy_root,inputs,scratch,source):
+
+INIT_LIST_CONFIG=("dir.system = /system/bin\n[system]\n"
+                  "namespace.default.isolated = true\n"
+                  "namespace.default.search.paths = /system/lib/bootstrap:/system/lib\n"
+                  "namespace.default.permitted.paths = /system/lib:/system/bin/bootstrap\n")
+
+
+def inspect_guest_linker_list(log,report):
+    from r800_qemu_user_init import HEARTBEAT_PREFIX
+    result=inspect_policy_transport(log,report,linker_list=True)
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    prefix=b"r800-init-linker: "
+    events=[line for line in lines if line.startswith(prefix)]
+    fork=prefix+b"fork=PASS mode=list-only"
+    if len(events)<3 or events[0]!=fork:
+        raise ValueError("Missing original guest linker child evidence")
+    end=re.fullmatch(rb"r800-init-linker: exit=0 signal=0 bytes=([1-9][0-9]{0,4})",events[-1])
+    if not end or int(end[1])>=16384:
+        raise ValueError("Original guest linker did not exit successfully")
+    access=[line for line in lines if line.startswith(b"r800-init-policy: PASS ")]
+    if (len(access)!=1 or not lines.index(access[0])<lines.index(fork)<lines.index(events[-1]) or
+            any(line.startswith(HEARTBEAT_PREFIX) for line in lines[:lines.index(events[-1])])):
+        raise ValueError("Original guest linker evidence outside diagnostic window")
+    providers={}
+    vdso=0
+    for line in events[1:-1]:
+        if not line.startswith(prefix+b"output="):
+            raise ValueError("Unexpected original guest linker marker")
+        raw=line[len(prefix+b"output="):]
+        if re.fullmatch(rb"linux-vdso[.]so[.]1 => \[vdso\] \(0x[0-9a-fA-F]+\)",raw):
+            vdso+=1
+            continue
+        match=re.fullmatch(rb"([A-Za-z0-9_.+~@-]+[.]so) => (/system/lib/(?:bootstrap/)?[A-Za-z0-9_.+~@-]+[.]so) \(0x[0-9a-fA-F]+\)",raw)
+        if not match:
+            raise ValueError("Unexpected original guest linker output: "+raw.decode("ascii","replace"))
+        name,path=(part.decode("ascii") for part in match.groups())
+        if name!=PurePosixPath(path).name or name in providers or path in providers.values():
+            raise ValueError("Ambiguous original guest linker provider")
+        providers[name]=path
+    expected=set(report["members"])-{INIT_PATH,INIT_LINKER}
+    if set(providers.values())!=expected or vdso>1:
+        raise ValueError("Original guest linker provider closure mismatch")
+    return {**result,"original_executable_launched":True,"original_linker_list_verified":True,
+            "guest_resolved_paths":sorted(providers.values()),"guest_provider_count":len(providers),
+            "synthetic_linker_namespace":True,"namespace_resolution_verified":False,
+            "symbol_resolution_verified":False,"original_init_main_executed":False,
+            "backing_mount_noexec_verified":True,"canonical_exec_mount_verified":True,
+            "android_init_started":False,"property_service_ready_verified":False,"safe_to_flash":False}
+
+
+def experiment_policy_transport(image,report,transport,inventory,policy_root,inputs,scratch,source,*,linker_control=None):
     from r800_graphics_donor_binding import checkout_sha
     from r800_wear51_policy_boot import verified_blob
     from r800_qemu_selinux_transition import make_archive
@@ -391,9 +443,19 @@ def experiment_policy_transport(image,report,transport,inventory,policy_root,inp
         verify_config(cfg,kpin)
         if transport["kernel_sha256"]!=kpin or transport["config_sha256"]!=cfg["config_sha256"]:
             raise ValueError("Noexec transport used different kernel")
-        pid1=inputs/"policy-pid1-original-init"
-        archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",policy,
-                                      {"galwear-init-policy.list":manifest})
+        extras={"galwear-init-policy.list":manifest}
+        if linker_control is not None:
+            if (linker_control["status"]!="VIRT_WEAR51_ORIGINAL_INIT_EXT4_ENFORCING_ACCESS_ONLY" or
+                    linker_control["source_sha"]!=source or linker_control["image_sha256"]!=pin or
+                    linker_control["policy_sha256"]!=sha(policy) or linker_control["kernel_sha256"]!=kpin or
+                    any(linker_control.get(k) is not True for k in ("enforcing_verified","init_domain_entered",
+                        "mount_noexec_verified","disk_hash_unchanged","guest_selinux_labels_verified")) or
+                    linker_control["android_init_started"] is not False):
+                raise ValueError("Same-head original enforcing access control required")
+            extras["linkerconfig/ld.config.txt"]=INIT_LIST_CONFIG.encode("ascii")
+            result["synthetic_config_sha256"]=sha(extras["linkerconfig/ld.config.txt"])
+        pid1=inputs/("policy-pid1-init-linker" if linker_control is not None else "policy-pid1-original-init")
+        archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",policy,extras)
         with tempfile.TemporaryDirectory(prefix="wear51-init-policy-",dir=scratch) as temp:
             work=Path(temp)
             cpio,log=work/"policy.cpio",work/"console.log"
@@ -404,7 +466,8 @@ def experiment_policy_transport(image,report,transport,inventory,policy_root,inp
                           guest_launch_attempted=True)
             try:
                 live=observe_boot(original_command(command(kernel,cpio,[{"name":"init_payload","path":image}])),log)
-                markers=inspect_policy_transport(log.read_bytes(),report)
+                markers=(inspect_guest_linker_list(log.read_bytes(),report) if linker_control is not None
+                         else inspect_policy_transport(log.read_bytes(),report))
             finally:
                 if log.is_file():
                     result["console_tail"]=log.read_bytes()[-16384:].decode("utf-8","replace")
@@ -414,7 +477,8 @@ def experiment_policy_transport(image,report,transport,inventory,policy_root,inp
             if sha(kernel_bytes(kernel))!=kpin or verified_blob(inventory,policy_root)!=policy:
                 raise ValueError("Original init policy inputs changed")
             checkout_sha(source)
-            result.update(live,**markers,status="VIRT_WEAR51_ORIGINAL_INIT_EXT4_ENFORCING_ACCESS_ONLY")
+            result.update(live,**markers,status=("VIRT_WEAR51_ORIGINAL_INIT_LINKER_LIST_ONLY" if linker_control is not None
+                          else "VIRT_WEAR51_ORIGINAL_INIT_EXT4_ENFORCING_ACCESS_ONLY"))
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
     return result

@@ -245,6 +245,28 @@ class TestPropertyIntake(unittest.TestCase):
         with self.assertRaises(ValueError):
             policy_manifest(report)
 
+    def test_guest_init_linker_list_requires_exact_providers_and_exit(self):
+        from unittest.mock import patch
+        from r800_wear51_init_payload import inspect_guest_linker_list
+        report={"members":{m.INIT_PATH:{},m.INIT_LINKER:{},
+                           "/system/lib/libz.so":{},"/system/lib/bootstrap/libc.so":{}}}
+        before=b"r800-init-policy: PASS labels=5 files=4 bytes=256 domain=init enforcing=1\n"
+        fork=b"r800-init-linker: fork=PASS mode=list-only\n"
+        output=(b"r800-init-linker: output=libz.so => /system/lib/libz.so (0x1234)\n"
+                b"r800-init-linker: output=libc.so => /system/lib/bootstrap/libc.so (0x4567)\n")
+        end=b"r800-init-linker: exit=0 signal=0 bytes=123\n"
+        good=before+fork+output+end
+        with patch("r800_wear51_init_payload.inspect_policy_transport",return_value={"enforcing_verified":True}):
+            result=inspect_guest_linker_list(good,report)
+            self.assertEqual(result["guest_provider_count"],2)
+            self.assertFalse(result["android_init_started"])
+            for bad in (before+fork+end,good.replace(b"exit=0",b"exit=1"),
+                        good.replace(b"signal=0",b"signal=11"),good.replace(b"/system/lib/libz.so",b"/system/lib/libother.so"),
+                        before+fork+output+output+end,good+end,
+                        before+fork+b"r800-readonly-init: heartbeat 00000001\n"+output+end):
+                with self.assertRaises(ValueError):
+                    inspect_guest_linker_list(bad,report)
+
     def test_property_symbol_contract_does_not_claim_runtime(self):
         init={"abi":"arm","symbol_imports":[{"name":"__system_property_area_init"},{"name":"unrelated"}]}
         libc={"abi":"arm","soname":"libc.so","symbol_exports":[{"name":n} for n in m.PROPERTY_AREA_APIS]}

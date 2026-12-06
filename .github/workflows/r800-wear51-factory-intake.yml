@@ -209,6 +209,9 @@ jobs:
           mkdir "$out/policy-pid1-original-init"
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_INIT_DISK_POLICY src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-original-init/init"
           python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-original-init/init" --list "$out/policy-pid1-original-init/initramfs.list" --report "$out/policy-pid1-original-init/initramfs-evidence.json"
+          mkdir "$out/policy-pid1-init-linker"
+          aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_INIT_DISK_POLICY -DGALWEAR_WEAR51_INIT_LINKER_LIST src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-init-linker/init"
+          python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-init-linker/init" --list "$out/policy-pid1-init-linker/initramfs.list" --report "$out/policy-pid1-init-linker/initramfs-evidence.json"
           mkdir "$out/policy-pid1-sm-disk"
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_SM_PREREQUISITES -DGALWEAR_WEAR51_UEVENTD_BINDER -DGALWEAR_WEAR51_DEV_ROOT_LABEL -DGALWEAR_WEAR51_DISK_POLICY src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-sm-disk/init"
           python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-sm-disk/init" --list "$out/policy-pid1-sm-disk/initramfs.list" --report "$out/policy-pid1-sm-disk/initramfs-evidence.json"
@@ -1325,6 +1328,35 @@ jobs:
           for key in ("android_init_started","property_service_ready_verified","safe_to_flash"):
               assert result[key] is False,key
           PY
+      - name: Execute original ARM32 bootstrap linker list in enforcing ARM64 QEMU
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_init_payload import experiment_policy_transport,INIT_LIST_CONFIG,sha
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          load=lambda name:evidence_json(evidence/name,16*1024*1024)
+          report=load("original-init-payload.json")
+          probe=load("wear51-property-intake.json")["init"]["bootstrap_linker_probe"]
+          assert sha(INIT_LIST_CONFIG.encode("ascii"))==probe["config_sha256"]
+          result=experiment_policy_transport(root/"private-original-init/init-bootstrap.ext4",report,
+              load("original-init-transport.json"),load("selinux-intake.json"),root/"private-property-guest",
+              root/"system-guest",root,os.environ["GITHUB_SHA"],
+              linker_control=load("original-init-policy-transport.json"))
+          (evidence/"original-init-guest-linker.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_ORIGINAL_INIT_GUEST_LINKER",json.dumps(result,sort_keys=True))
+          assert result["status"]=="VIRT_WEAR51_ORIGINAL_INIT_LINKER_LIST_ONLY",result.get("reason")
+          assert result["guest_resolved_paths"]==probe["case"]["resolved_paths"]
+          for key in ("original_linker_list_verified","enforcing_verified","disk_hash_unchanged",
+                      "backing_mount_noexec_verified","canonical_exec_mount_verified"):
+              assert result[key] is True,key
+          for key in ("android_init_started","symbol_resolution_verified","property_service_ready_verified","safe_to_flash"):
+              assert result[key] is False,key
+          PY
       - name: Remove original and extracted binary images
         if: always()
         shell: bash
@@ -1360,6 +1392,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/original-init-payload.json
             ${{ runner.temp }}/wear51-evidence/original-init-transport.json
             ${{ runner.temp }}/wear51-evidence/original-init-policy-transport.json
+            ${{ runner.temp }}/wear51-evidence/original-init-guest-linker.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json

@@ -1339,6 +1339,11 @@ static int property_guest_linkage(int logfd)
 #error "Original init disk policy is a separate noexec experiment"
 #endif
 #define INIT_DISK "/mnt/init_payload"
+#ifdef GALWEAR_WEAR51_INIT_LINKER_LIST
+#define INIT_SYSTEM_FLAGS (ST_RDONLY|ST_NOSUID|ST_NODEV)
+#else
+#define INIT_SYSTEM_FLAGS (ST_RDONLY|ST_NOSUID|ST_NODEV|ST_NOEXEC)
+#endif
 static char init_manifest[16384];
 
 static int init_disk_prepare(void)
@@ -1358,8 +1363,11 @@ static int init_disk_prepare(void)
     if (mount("/dev/vda",INIT_DISK,"ext4",flags,"noload") || umount("/dev") ||
         rename("/system/bin/init",TARGET) ||
         mount(INIT_DISK "/system","/system",NULL,MS_BIND,NULL)) return 4;
+#ifdef GALWEAR_WEAR51_INIT_LINKER_LIST
+    if (mount(NULL,"/system",NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL)) return 7;
+#endif
     if (statfs("/system",&fs) || (unsigned long)fs.f_type!=0xef53UL ||
-        statvfs("/system",&vfs) || (vfs.f_flag&expected)!=expected ||
+        statvfs("/system",&vfs) || (vfs.f_flag&expected)!=INIT_SYSTEM_FLAGS ||
         statvfs(INIT_DISK,&vfs) || (vfs.f_flag&expected)!=expected ||
         lstat(INIT_DISK "/system/bin/init",&a) || lstat("/system/bin/init",&b) ||
         !S_ISREG(b.st_mode) || a.st_dev!=b.st_dev || a.st_ino!=b.st_ino) return 5;
@@ -1374,7 +1382,11 @@ static int init_disk_prepare(void)
     }
     if (close(fd) || memchr(init_manifest,0,size) || init_manifest[size-1]!='\n') return 6;
     init_manifest[size]=0;
+#ifdef GALWEAR_WEAR51_INIT_LINKER_LIST
+    puts("r800-init-policy: mount=PASS block-ro=1 ext4-ro=1 nosuid=1 nodev=1 noexec=0 same-inode=1 backing-noexec=1");
+#else
     puts("r800-init-policy: mount=PASS block-ro=1 ext4-ro=1 nosuid=1 nodev=1 noexec=1 same-inode=1");
+#endif
     return 0;
 }
 
@@ -1428,6 +1440,83 @@ denied:
     snprintf(end,sizeof(end),"r800-init-policy: PASS labels=%u files=%u bytes=%llu domain=init enforcing=1",count,files,total);
     return emit(logfd,end);
 }
+
+#ifdef GALWEAR_WEAR51_INIT_LINKER_LIST
+static int init_linker_list(int logfd)
+{
+    /* Fixed --list only. No init main, no service startup. Child output is
+     * bounded and forwarded as data, never interpreted as shell commands. */
+    int p[2],status=0;
+    char data[16384],message[256];
+    if (pipe2(p,O_CLOEXEC)) return 1;
+    pid_t pid=fork();
+    if (pid<0) { close(p[0]); close(p[1]); return 2; }
+    if (!pid) {
+        close(p[0]);
+        close(logfd);
+        struct rlimit core={0,0};
+        if (setrlimit(RLIMIT_CORE,&core) || dup2(p[1],STDOUT_FILENO)<0 ||
+            dup2(p[1],STDERR_FILENO)<0) _exit(125);
+        close(p[1]);
+        alarm(10);
+        char *const args[]={"/system/bin/bootstrap/linker","--list","/system/bin/init",NULL};
+        char *const env[]={"ANDROID_ROOT=/system",NULL};
+        execve(args[0],args,env);
+        dprintf(STDERR_FILENO,"execve errno=%d\n",errno);
+        _exit(126);
+    }
+    close(p[1]);
+    if (emit(logfd,"r800-init-linker: fork=PASS mode=list-only")) {
+        close(p[0]); kill(pid,SIGKILL); waitpid(pid,NULL,0); return 3;
+    }
+    size_t off=0;
+    int failed=0,eof=0;
+    struct timespec start,now;
+    if (clock_gettime(CLOCK_MONOTONIC,&start)) failed=1;
+    while (!failed && !eof) {
+        if (clock_gettime(CLOCK_MONOTONIC,&now) || now.tv_sec-start.tv_sec>=12 ||
+            off>=sizeof(data)-1) { failed=1; break; }
+        struct pollfd f={.fd=p[0],.events=POLLIN};
+        int rc=poll(&f,1,100);
+        if (rc<0) { if (errno==EINTR) continue; failed=1; break; }
+        if (!rc) continue;
+        ssize_t n=read(p[0],data+off,sizeof(data)-1-off);
+        if (n<0) { if (errno==EINTR) continue; failed=1; break; }
+        if (!n) eof=1;
+        else off+=(size_t)n;
+    }
+    close(p[0]);
+    pid_t got=0;
+    for (unsigned i=0;!failed && i<120;++i) {
+        got=waitpid(pid,&status,WNOHANG);
+        if (got==pid) break;
+        if (got<0 && errno!=EINTR) { failed=1; break; }
+        const struct timespec delay={0,100000000};
+        nanosleep(&delay,NULL);
+    }
+    if (got!=pid) { kill(pid,SIGKILL); waitpid(pid,NULL,0); failed=1; }
+    if (failed || !off || data[off-1]!='\n' || memchr(data,0,off)) {
+        emit(logfd,"r800-init-linker: FAIL bounded-output-or-child");
+        return 4;
+    }
+    data[off]=0;
+    char *save=NULL;
+    for (char *line=strtok_r(data,"\n",&save);line;line=strtok_r(NULL,"\n",&save)) {
+        if (strlen(line)>200) return 5;
+        /* Kernel messages may trim a leading tab; preserve content after prefix. */
+        while (*line=='\t' || *line==' ') ++line;
+        snprintf(message,sizeof(message),"r800-init-linker: output=%s",line);
+        if (emit(logfd,message)) return 6;
+    }
+    snprintf(message,sizeof(message),"r800-init-linker: exit=%d signal=%d bytes=%zu",
+             WIFEXITED(status)?WEXITSTATUS(status):-1,WIFSIGNALED(status)?WTERMSIG(status):0,off);
+    if (emit(logfd,message) || !read_equals("/proc/self/attr/current","u:r:init:s0") ||
+        !read_equals("/sys/fs/selinux/enforce","1")) return 7;
+    /* The host parser, not the diagnostic process, decides whether the list
+     * proves the expected dependency closure. Keep heartbeat on linker error. */
+    return 0;
+}
+#endif
 #endif
 
 static int second_stage(const char *minor_arg,char *labels)
@@ -1450,6 +1539,9 @@ static int second_stage(const char *minor_arg,char *labels)
         emit(fd, "r800-wear51-transition: PASS diagnostic-only stock-init=not-started")) return 24;
 #ifdef GALWEAR_WEAR51_INIT_DISK_POLICY
     if (!labels || init_disk_access(fd,labels)) return 54;
+#ifdef GALWEAR_WEAR51_INIT_LINKER_LIST
+    if (init_linker_list(fd)) return 55;
+#endif
 #endif
 #ifdef GALWEAR_WEAR51_SM_PREREQUISITES
     /* Retain independent observations even if one interface is denied. */
