@@ -1759,6 +1759,9 @@ int main(int argc, char **argv)
     if (init_disk) { printf("r800-init-policy: FAIL mount=%d\n",init_disk); return 8; }
 #endif
     const char *dev_options="mode=0755,size=4m";
+#ifdef GALWEAR_WEAR51_INIT_STOCK
+    dev_options="mode=0755,size=96m";
+#endif
 #ifdef GALWEAR_WEAR51_PROPERTY_DISK
     if (writer_area) dev_options="mode=0755,size=96m";
 #endif

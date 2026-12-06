@@ -727,7 +727,9 @@ jobs:
               if booted.get("property_storage_device_comparison",{}).get("status")=="VIRT_WEAR51_PROPERTY_STORAGE_ONLY":
                   private=root/"private-property-guest"
                   private.mkdir(mode=0o700)
-                  for src in (cil_root/"original-policy",cil_root/"original-plat-file-contexts",property_root/"property_info"):
+                  from r800_wear51_property_intake import CONTEXT_NAMES
+                  context_files=tuple(property_root/CONTEXT_NAMES[part] for part in sorted(property_inputs["property_contexts"]))
+                  for src in (cil_root/"original-policy",cil_root/"original-plat-file-contexts",property_root/"property_info",*context_files):
                       target=private/src.name
                       with src.open("rb") as inp,target.open("xb") as out:
                           shutil.copyfileobj(inp,out,1024*1024)
@@ -1427,6 +1429,32 @@ jobs:
           for key in ("property_service_ready_verified","full_android_boot_verified","safe_to_flash"):
               assert result[key] is False,key
           PY
+      - name: Observe stock init original property context and boot defaults checkpoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_init_payload import experiment_stock_init_entry
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          load=lambda name:evidence_json(evidence/name,16*1024*1024)
+          result=experiment_stock_init_entry(root/"private-original-init/init-bootstrap.ext4",
+              load("original-init-payload.json"),load("selinux-intake.json"),root/"private-property-guest",
+              root/"system-guest",root,os.environ["GITHUB_SHA"],load("original-init-interp-runtime.json"),
+              property_control=(load("original-init-second-stage-entry.json"),load("wear51-property-intake.json")))
+          (evidence/"original-init-property-progress.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_ORIGINAL_INIT_PROPERTY_PROGRESS",json.dumps(result,sort_keys=True))
+          assert result["status"]=="VIRT_WEAR51_ORIGINAL_PROPERTY_BOOT_DEFAULTS_CHECKPOINT_ONLY",result.get("reason")
+          for key in ("original_property_boot_defaults_checkpoint_verified","original_property_area_init_returned",
+                      "original_property_context_archive_verified","disk_hash_unchanged"):
+              assert result[key] is True,key
+          for key in ("prebuilt_property_area_injected","property_area_contents_verified","property_service_ready_verified",
+                      "full_android_boot_verified","safe_to_flash"):
+              assert result[key] is False,key
+          PY
       - name: Remove original and extracted binary images
         if: always()
         shell: bash
@@ -1467,6 +1495,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/init-interp-compile.json
             ${{ runner.temp }}/wear51-evidence/original-init-interp-runtime.json
             ${{ runner.temp }}/wear51-evidence/original-init-second-stage-entry.json
+            ${{ runner.temp }}/wear51-evidence/original-init-property-progress.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json

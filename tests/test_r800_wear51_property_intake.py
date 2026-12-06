@@ -335,6 +335,27 @@ class TestPropertyIntake(unittest.TestCase):
             with self.assertRaises(ValueError):
                 inspect_stock_init_entry(bad)
 
+    def test_stock_property_checkpoint_requires_original_progress_without_failure(self):
+        from unittest.mock import patch
+        from r800_wear51_init_payload import (inspect_stock_property_progress,STOCK_ENTRY,
+                                                STOCK_PROPERTY_TOKEN)
+        from r800_qemu_user_init import EXPECTED
+        cmd=b"Kernel command line: "+STOCK_PROPERTY_TOKEN.encode()+b"\n"
+        entry=STOCK_ENTRY+b"\n"
+        progress=b"init: Couldn't load property file '/system/build.prop': No such file or directory\n"
+        good=cmd+entry+progress
+        with patch("r800_wear51_init_payload.inspect_stock_init_entry",return_value={
+                "android_init_started":True,"post_entry_failure_observed":False}):
+            result=inspect_stock_property_progress(good)
+            self.assertTrue(result["original_property_area_init_returned"])
+            self.assertFalse(result["property_service_ready_verified"])
+            for bad in (cmd+entry,good+progress,entry+progress,
+                        cmd+entry+b"init: Failed to initialize property area\n"+progress,
+                        cmd+entry+b"init: Could not read properties from '/plat_property_contexts': No such file\n"+progress,
+                        cmd+progress+entry,good.replace(b"/system/build.prop",b"/vendor/build.prop")):
+                with self.assertRaises(ValueError):
+                    inspect_stock_property_progress(bad)
+
     def test_property_symbol_contract_does_not_claim_runtime(self):
         init={"abi":"arm","symbol_imports":[{"name":"__system_property_area_init"},{"name":"unrelated"}]}
         libc={"abi":"arm","soname":"libc.so","symbol_exports":[{"name":n} for n in m.PROPERTY_AREA_APIS]}

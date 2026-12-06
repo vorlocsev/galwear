@@ -694,8 +694,69 @@ def inspect_stock_init_entry(log):
             "full_android_boot_verified":False,"safe_to_flash":False}
 
 
-def observe_stock_init_entry(args,log):
-    """Stop the disposable VM as soon as its original entry is observed."""
+STOCK_PROPERTY_TOKEN="galwear.stock_property_inputs=1"
+STOCK_PROPERTY_PROGRESS=re.compile(rb"init: Couldn't load property file '/system/build[.]prop': .+")
+STOCK_PROPERTY_FAILURES=(b"init: Failed to initialize property area",
+                         b"init: Failed to load serialized property info file",
+                         b"init: Unable to serialize property contexts",
+                         b"init: Unable to write serialized property infos to file")
+
+
+def stock_property_inputs(intake,root,inventory):
+    """Retain exactly the original split text, not a pre-generated property area."""
+    from r800_wear51_property_intake import CONTEXT_NAMES,property_text
+    if (intake["status"]!="ORIGINAL_INIT_PROPERTY_INPUTS_STATIC_ONLY" or
+            any(intake[k]!=inventory[k] for k in ("source_sha","factory_sha256"))):
+        raise ValueError("Original property input provenance mismatch")
+    rows=intake["property_contexts"]
+    if not {"system","system_ext","vendor","product"}<=set(rows)<=set(CONTEXT_NAMES):
+        raise ValueError("Incomplete original split property contexts")
+    extras={}
+    pins={}
+    for part,row in sorted(rows.items()):
+        name=CONTEXT_NAMES[part]
+        path=Path(root)/name
+        if (path.is_symlink() or not path.is_file() or path.stat().st_mode&0o222 or
+                not 0<path.stat().st_size==row["bytes"]<=4*1024*1024):
+            raise ValueError("Missing or invalid retained property context: "+part)
+        raw=path.read_bytes()
+        if sha(raw)!=row["sha256"] or property_text(raw)!=row["text"]:
+            raise ValueError("Retained original property context changed: "+part)
+        extras[name]=raw
+        pins[name]=sha(raw)
+    if sum(map(len,extras.values()))>8*1024*1024:
+        raise ValueError("Property context budget exceeded")
+    return extras,pins
+
+
+def inspect_stock_property_progress(log):
+    result=inspect_stock_init_entry(log)
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    clean=[re.sub(rb"^\[\s*[0-9]+\.[0-9]+\]\s*",b"",line) for line in lines]
+    cmd=[line for line in clean if line.startswith(b"Kernel command line: ")]
+    if len(cmd)!=1 or cmd[0].split().count(STOCK_PROPERTY_TOKEN.encode())!=1:
+        raise ValueError("Missing stock property experiment token")
+    entry=clean.index(STOCK_ENTRY)
+    failures=[line.decode("utf-8","replace") for line in clean[entry+1:]
+              if line.startswith(STOCK_PROPERTY_FAILURES) or
+                 line.startswith(b"init: Could not read properties from '/") or
+                 line.startswith(b"init: Could not read line from '/")]
+    progress=[line for line in clean[entry+1:] if STOCK_PROPERTY_PROGRESS.fullmatch(line)]
+    if len(progress)!=1 or failures or result["post_entry_failure_observed"]:
+        raise ValueError("Original property loading progress not established: "+"; ".join(failures)[:1500])
+    # In AOSP15, PropertyInit checks area_init and LoadDefaultPath before
+    # PropertyLoadBootDefaults attempts system/build.prop. The stock log
+    # therefore proves that checkpoint, not a complete property protocol.
+    return {**result,"original_property_boot_defaults_checkpoint_verified":True,
+            "original_property_area_init_returned":True,
+            "property_area_contents_verified":False,
+            "property_service_ready_verified":False,
+            "property_context_guest_byte_identity_verified":False,
+            "stock_property_progress_log":progress[0].decode("utf-8","replace")}
+
+
+def observe_stock_init_entry(args,log,*,property_mode=False):
+    """Stop at the chosen original log checkpoint or bounded failure."""
     import time
     from r800_qemu_system_init import MAX_LOG
     if args.count("-nic")!=1 or args[args.index("-nic")+1]!="none" or args.count("-blockdev")!=1:
@@ -710,9 +771,12 @@ def observe_stock_init_entry(args,log):
                     raise ValueError("Stock init console exceeded bound")
                 raw=log.read_bytes().replace(b"\r\n",b"\n")
                 # Require a full line, not a substring or truncated marker.
-                observed=any(re.sub(rb"^\[\s*[0-9]+\.[0-9]+\]\s*",b"",line)==STOCK_ENTRY
-                             for line in raw.split(b"\n")[:-1])
-                if observed or proc.poll() is not None or time.monotonic()>=deadline:
+                complete=[re.sub(rb"^\[\s*[0-9]+\.[0-9]+\]\s*",b"",line)
+                          for line in raw.split(b"\n")[:-1]]
+                observed=any(STOCK_PROPERTY_PROGRESS.fullmatch(line) for line in complete) if property_mode else STOCK_ENTRY in complete
+                fatal=property_mode and any(line.startswith(STOCK_PROPERTY_FAILURES) or
+                    b"Attempted to kill init" in line for line in complete)
+                if observed or fatal or proc.poll() is not None or time.monotonic()>=deadline:
                     break
                 time.sleep(0.02)
         finally:
@@ -722,14 +786,14 @@ def observe_stock_init_entry(args,log):
             if log.stat().st_size>MAX_LOG:
                 stream.truncate(MAX_LOG)
                 raise ValueError("Stock init console exceeded bound; truncated")
-    result=inspect_stock_init_entry(log.read_bytes())
+    result=(inspect_stock_property_progress(log.read_bytes()) if property_mode else inspect_stock_init_entry(log.read_bytes()))
     if not observed:
         raise ValueError("Original entry not observed by live monitor")
     return {**result,"host_stopped_vm_after_entry_observation":True,
             "guest_shutdown_graceful_verified":False,"heartbeat_required":False}
 
 
-def experiment_stock_init_entry(image,report,inventory,policy_root,inputs,scratch,source,control):
+def experiment_stock_init_entry(image,report,inventory,policy_root,inputs,scratch,source,control,*,property_control=None):
     from r800_graphics_donor_binding import checkout_sha
     from r800_wear51_policy_boot import verified_blob,verified_transition_contexts
     from r800_qemu_selinux_transition import make_archive
@@ -780,6 +844,22 @@ def experiment_stock_init_entry(image,report,inventory,policy_root,inputs,scratc
             raise ValueError("Bootstrap control used different policy or kernel")
         pid1=inputs/"policy-pid1-stock-init"
         extras={"galwear-init-policy.list":manifest,"linkerconfig/ld.config.txt":INIT_LIST_CONFIG.encode("ascii")}
+        if property_control is not None:
+            prior,intake=property_control
+            if (prior["status"]!="VIRT_WEAR51_ORIGINAL_INIT_SECOND_STAGE_ENTRY_ONLY" or
+                    prior["source_sha"]!=source or prior["image_sha256"]!=pin or
+                    prior["policy_sha256"]!=sha(policy) or prior["kernel_sha256"]!=kpin or
+                    prior["original_init_sha256"]!=report["original_init_sha256"] or
+                    prior["original_second_stage_entry_verified"] is not True or
+                    prior["disk_hash_unchanged"] is not True):
+                raise ValueError("Same-head original second-stage entry control required")
+            context_extras,pins=stock_property_inputs(intake,policy_root,inventory)
+            extras.update(context_extras)
+            result.update(original_property_context_sha256=pins,
+                          original_property_context_count=len(pins),
+                          original_property_context_archive_verified=True,
+                          property_context_layout="root-ramdisk-fallback",
+                          prebuilt_property_area_injected=False)
         archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",policy,extras)
         with tempfile.TemporaryDirectory(prefix="wear51-stock-init-entry-",dir=scratch) as temp:
             work=Path(temp)
@@ -788,6 +868,8 @@ def experiment_stock_init_entry(image,report,inventory,policy_root,inputs,scratc
             verify_archive(cpio,archive)
             args=original_command(command(kernel,cpio,[{"name":"init_payload","path":image}]))
             args[args.index("-append")+1]+=" "+STOCK_TOKEN
+            if property_control is not None:
+                args[args.index("-append")+1]+=" "+STOCK_PROPERTY_TOKEN
             result.update(image_sha256=pin,kernel_sha256=kpin,config_sha256=cfg["config_sha256"],
                           init_sha256=init_sha,archive_sha256=sha(archive),policy_sha256=sha(policy),
                           original_init_sha256=report["original_init_sha256"],
@@ -799,7 +881,7 @@ def experiment_stock_init_entry(image,report,inventory,policy_root,inputs,scratc
                           kernel_kmsg_label_readback_requested=False,
                           stock_init_kmsg_label_readback_verified=False)
             try:
-                observed=observe_stock_init_entry(args,log)
+                observed=observe_stock_init_entry(args,log,property_mode=property_control is not None)
             finally:
                 if log.is_file():
                     result["console_tail"]=log.read_bytes()[-16384:].decode("utf-8","replace")
@@ -809,7 +891,11 @@ def experiment_stock_init_entry(image,report,inventory,policy_root,inputs,scratc
             if sha(kernel_bytes(kernel))!=kpin or verified_blob(inventory,policy_root)!=policy:
                 raise ValueError("Stock init entry inputs changed")
             checkout_sha(source)
-            result.update(observed,status="VIRT_WEAR51_ORIGINAL_INIT_SECOND_STAGE_ENTRY_ONLY")
+            if property_control is not None:
+                if stock_property_inputs(intake,policy_root,inventory)!=(context_extras,pins):
+                    raise ValueError("Original property inputs changed during guest execution")
+            result.update(observed,status=("VIRT_WEAR51_ORIGINAL_PROPERTY_BOOT_DEFAULTS_CHECKPOINT_ONLY"
+                          if property_control is not None else "VIRT_WEAR51_ORIGINAL_INIT_SECOND_STAGE_ENTRY_ONLY"))
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
     return result
