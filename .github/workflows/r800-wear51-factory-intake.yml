@@ -1313,7 +1313,7 @@ jobs:
           load=lambda name:evidence_json(evidence/name,16*1024*1024)
           report=load("original-init-payload.json")
           result=experiment_policy_transport(root/"private-original-init/init-bootstrap.ext4",report,
-              load("original-init-transport.json"),load("selinux-intake.json"),root/"private-cil",
+              load("original-init-transport.json"),load("selinux-intake.json"),root/"private-property-guest",
               root/"system-guest",root,os.environ["GITHUB_SHA"])
           (evidence/"original-init-policy-transport.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
           print("WEAR51_ORIGINAL_INIT_POLICY_TRANSPORT",json.dumps(result,sort_keys=True))

@@ -376,6 +376,14 @@ def experiment_policy_transport(image,report,transport,inventory,policy_root,inp
                 if stream_sha256(stream)!=pin:
                     raise ValueError("Original init disk identity mismatch")
         verify_disk()
+        # The partition intake deletes private-cil before this experiment.
+        # Consume only its retained private, read-only policy copy; verified_blob
+        # binds the exact binary to the original partition identity evidence.
+        policy_path=policy_root/"original-policy"
+        if (policy_root.is_symlink() or not policy_root.is_dir() or
+                policy_root.stat().st_mode & 0o077 or policy_path.is_symlink() or
+                not policy_path.is_file() or policy_path.stat().st_mode & 0o222):
+            raise ValueError("Missing retained private read-only original policy")
         policy=verified_blob(inventory,policy_root)
         kernel=inputs/"compat-policy-block-kernel/arch/arm64/boot/Image"
         kpin=verify_baseline(inputs/"compat-policy-block-baseline.json",kernel)
