@@ -139,6 +139,48 @@ class TestPropertyIntake(unittest.TestCase):
                     {"logdw_records":[{"message":message.replace("libext4_utils.so","liblp.so")}]}):
             self.assertFalse(m.inspect_init_missing_library({**case,**bad},"libz.so",consumers))
 
+    def test_original_init_payload_manifest_excludes_unobserved_stub(self):
+        from r800_wear51_init_payload import manifest
+        init,linker=m.INIT_PATH,m.INIT_LINKER
+        lib="/system/lib/libz.so"
+        stub="/system/lib/ld-android.so"
+        def obj(name,needed,digit):
+            return {"soname":name,"needed":needed,"abi":"arm","sha256":digit*64,"bytes":64}
+        objects={init:obj(None,["libz.so"],"a"),linker:obj("ld-android.so",[],"b"),
+                 lib:obj("libz.so",["ld-android.so"],"c"),stub:obj("ld-android.so",[],"d")}
+        def edge(consumer,name,paths):
+            return {"kind":"DT_NEEDED","consumer":consumer,"needed":name,
+                    "eligible_candidates":paths,"candidate_sha256":{p:objects[p]["sha256"] for p in paths}}
+        graph={"roots":[init,linker],"review":[],"objects":objects,
+               "edges":[edge(init,"libz.so",[lib]),edge(lib,"ld-android.so",[linker,stub])]}
+        paths=[lib]
+        controls={"status":"ORIGINAL_INIT_LINKER_OMISSION_CONTROLS_ONLY",
+                  "unused_ld_android_file_omission_verified":True,
+                  "missing_transitive_library_rejection_verified":True,
+                  "restored_linker_list_verified":True,"staged_hashes_unchanged":True,
+                  "interpreter_symbol_binding_verified":False,"android_init_started":False,
+                  "property_service_ready_verified":False,"safe_to_flash":False,
+                  "restored":{"resolved_paths":paths},"without_ld_android_file":{"resolved_paths":paths}}
+        probe={"status":"ORIGINAL_INIT_BOOTSTRAP_LINKER_LIST_ONLY","omission_controls":controls,
+               "case":{"status":"MARKER_PASS","exit_code":0,"timeout":False,"output_capped":False,
+                       "resolved_paths":paths},"arguments":[linker,"--list",init],
+               "transitive_list_audit":m.audit_init_linker_closure(graph,paths),
+               "staged_sha256":{p:r["sha256"] for p,r in objects.items()}}
+        observation={"status":"ORIGINAL_INIT_ELF_STATIC_ONLY","selected":objects[init],
+                     "recursive_dependencies":{"graph":graph},"bootstrap_linker_probe":probe}
+        rows=manifest(observation)
+        self.assertEqual(set(rows),{init,linker,lib})
+        self.assertEqual(rows[init]["mode"],0o555)
+        self.assertEqual(rows[lib]["mode"],0o444)
+        for field in ("missing_transitive_library_rejection_verified","staged_hashes_unchanged"):
+            controls[field]=False
+            with self.assertRaises(ValueError):
+                manifest(observation)
+            controls[field]=True
+        probe["staged_sha256"][lib]="0"*64
+        with self.assertRaises(ValueError):
+            manifest(observation)
+
     def test_property_symbol_contract_does_not_claim_runtime(self):
         init={"abi":"arm","symbol_imports":[{"name":"__system_property_area_init"},{"name":"unrelated"}]}
         libc={"abi":"arm","soname":"libc.so","symbol_exports":[{"name":n} for n in m.PROPERTY_AREA_APIS]}

@@ -16,6 +16,7 @@ on:
       - build/r800_wear51_service_manager.py
       - build/r800_wear51_selinux_intake.py
       - build/r800_wear51_property_intake.py
+      - build/r800_wear51_init_payload.py
       - build/r800_wear51_property_info.py
       - src/android/wear51-property-info.cpp
       - src/android/wear51-property-area-probe.c
@@ -394,6 +395,16 @@ jobs:
                       assert tool and readelf
                       init_observation.update(inspect_init(tool,private,scratch))
                       init_observation["bootstrap_linker_probe"]=init_linker_probe(tool,private,scratch,init_observation,root/"qemu-noble")
+                      from r800_wear51_init_payload import stage as stage_original_init
+                      init_payload=stage_original_init(tool,private,scratch,root/"private-original-init",
+                          init_observation,source,pin,FACTORY_SHA256)
+                      (evidence/"original-init-payload.json").write_text(json.dumps(init_payload,indent=2,sort_keys=True)+"\n")
+                      print("WEAR51_ORIGINAL_INIT_PAYLOAD",json.dumps(init_payload,sort_keys=True))
+                      assert init_payload["status"]=="PRIVATE_ORIGINAL_INIT_BOOTSTRAP_EXT4_READBACK_ONLY"
+                      assert init_payload["original_xattr_readback_verified"] is True
+                      assert init_payload["payload_readback_verified"] is True
+                      assert init_payload["android_init_started"] is False
+                      assert init_payload["safe_to_flash"] is False
                       for member in ("/system/lib/libc++.so","/system/lib/libhidlbase.so","/system/lib/libutils.so"):
                           raw=ext4_member(tool,private,member,MAX_MEMBER,scratch)
                           if raw is None:
@@ -1290,6 +1301,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/service-manager-system.json
             ${{ runner.temp }}/wear51-evidence/selinux-intake.json
             ${{ runner.temp }}/wear51-evidence/wear51-property-intake.json
+            ${{ runner.temp }}/wear51-evidence/original-init-payload.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json
