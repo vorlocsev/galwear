@@ -47,3 +47,23 @@ class TestBootDefaults(unittest.TestCase):
         report["partitions"]["product"]["build_prop_present"]=True
         with self.assertRaises(ValueError):
             defaults_entries(report)
+
+
+    def test_stock_defaults_checkpoint_requires_exact_fingerprint(self):
+        from unittest.mock import patch
+        from r800_wear51_boot_defaults import inspect_stock_defaults,DEFAULTS_MOUNT,STOCK_DEFAULTS_TOKEN,FINGERPRINT_PREFIX
+        from r800_wear51_init_payload import STOCK_ENTRY,STOCK_MOUNT,STOCK_PROPERTY_TOKEN,ODM_MISSING
+        fp="google/r11btwifi/r11btwifi:15/BW1A.251005.003.W1/14124465:user/release-keys"
+        marker=FINGERPRINT_PREFIX+fp.encode()+b"'\n"
+        good=b"Kernel command line: "+STOCK_PROPERTY_TOKEN.encode()+b" "+STOCK_DEFAULTS_TOKEN.encode()+b"\n"+DEFAULTS_MOUNT+b"\n"+STOCK_MOUNT+b"\n"+STOCK_ENTRY+b"\n"+ODM_MISSING+b"\n"+marker
+        with patch("r800_wear51_init_payload.inspect_stock_init_entry",return_value={"android_init_started":True}):
+            result=inspect_stock_defaults(good,fp,odm_absent=True)
+            self.assertTrue(result["original_donor_fingerprint_derivation_observed"])
+            self.assertFalse(result["fingerprint_property_readback_verified"])
+            for bad in (good.replace(marker,b""),good+marker,good.replace(fp.encode(),b"unknown"),
+                        good.replace(DEFAULTS_MOUNT,b"wrong"),good.replace(ODM_MISSING,ODM_MISSING.replace(b"odm_",b"vendor_")),
+                        good.replace(marker,b"init: Failed to initialize property area\n"+marker),
+                        good+b"init: Error setting property 'ro.build.fingerprint': err=1\n",
+                        good+b"init: Couldn't load property file '/vendor/build.prop': missing\n"):
+                with self.assertRaises(ValueError):
+                    inspect_stock_defaults(bad,fp,odm_absent=True)

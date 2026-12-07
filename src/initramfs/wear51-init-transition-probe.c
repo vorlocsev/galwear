@@ -1339,7 +1339,7 @@ static int property_guest_linkage(int logfd)
 #error "Original init disk policy is a separate noexec experiment"
 #endif
 #define INIT_DISK "/mnt/init_payload"
-#if (defined(GALWEAR_WEAR51_INIT_LINKER_LIST) + defined(GALWEAR_WEAR51_INIT_INTERP) + defined(GALWEAR_WEAR51_INIT_STOCK) + defined(GALWEAR_WEAR51_INIT_DEFAULTS)) > 1
+#if (defined(GALWEAR_WEAR51_INIT_LINKER_LIST) + defined(GALWEAR_WEAR51_INIT_INTERP) + defined(GALWEAR_WEAR51_INIT_STOCK)) > 1 || (defined(GALWEAR_WEAR51_INIT_DEFAULTS) && (defined(GALWEAR_WEAR51_INIT_LINKER_LIST) || defined(GALWEAR_WEAR51_INIT_INTERP)))
 #error "Direct linker, diagnostic PT_INTERP and stock init must be separate"
 #endif
 #ifdef GALWEAR_WEAR51_INIT_INTERP
@@ -1822,9 +1822,16 @@ int main(int argc, char **argv)
     if (close(platform) || pn<=0 || pn>=(ssize_t)sizeof(cmdline)-1) return 11;
     cmdline[pn]=0;
     char *save=NULL;
-    unsigned tokens=0;
-    for (char *p=strtok_r(cmdline," \t\r\n",&save);p;p=strtok_r(NULL," \t\r\n",&save))
+    unsigned tokens=0,defaults_tokens=0;
+    for (char *p=strtok_r(cmdline," \t\r\n",&save);p;p=strtok_r(NULL," \t\r\n",&save)) {
         if (!strcmp(p,"galwear.stock_init_entry=1")) ++tokens;
+        if (!strcmp(p,"galwear.stock_init_defaults=1")) ++defaults_tokens;
+    }
+#ifdef GALWEAR_WEAR51_INIT_DEFAULTS
+    if (defaults_tokens!=1) return 11;
+#else
+    if (defaults_tokens) return 11;
+#endif
     platform=open("/proc/device-tree/compatible",O_RDONLY|O_CLOEXEC);
     if (platform<0) return 11;
     pn=read(platform,compat,sizeof(compat));

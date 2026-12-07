@@ -418,3 +418,192 @@ def experiment_defaults_access(image,bootstrap,derived,inventory,policy_root,inp
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
     return result
+
+
+STOCK_DEFAULTS_TOKEN="galwear.stock_init_defaults=1"
+FINGERPRINT_PREFIX=b"init: Setting property 'ro.build.fingerprint' to '"
+
+
+def expected_fingerprint(partitions,derived,source):
+    """Use matching original system/vendor identity, not a synthetic property."""
+    if (partitions["source_sha"]!=source or partitions["factory_sha256"]!=derived["factory_sha256"]):
+        raise ValueError("Fingerprint inventory provenance mismatch")
+    rows={}
+    for part,row in partitions["partitions"].items():
+        base=partition_base(part)
+        if base in rows or row["source_sha"]!=source:
+            raise ValueError("Ambiguous fingerprint partition identity")
+        rows[base]=row
+    values=[]
+    for base in ("system","vendor"):
+        row=rows[base]
+        selected=select_member(base,row["property_members"])
+        if row["property_members"][selected]["sha256"]!=derived["members"][f"/{base}/build.prop"]["sha256"]:
+            raise ValueError("Fingerprint source does not match derived disk")
+        v=row["properties"]["unique_values"]
+        fingerprint=v[f"ro.{base}.build.fingerprint"]
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+",fingerprint):
+            raise ValueError("Invalid donor build fingerprint")
+        values.append(fingerprint)
+    if values[0]!=values[1]:
+        raise ValueError("Donor system and vendor fingerprint differ")
+    return values[0]
+
+
+def inspect_stock_defaults(log,fingerprint,*,odm_absent=False):
+    from r800_wear51_init_payload import (inspect_stock_init_entry,STOCK_ENTRY,STOCK_MOUNT,
+        STOCK_PROPERTY_FAILURES,ODM_MISSING,stock_init_fatal,STOCK_PROPERTY_TOKEN)
+    result=inspect_stock_init_entry(log)
+    lines=[re.sub(rb"^\[\s*[0-9]+\.[0-9]+\]\s*",b"",x)
+           for x in log.replace(b"\r\n",b"\n").splitlines()]
+    cmd=[x for x in lines if x.startswith(b"Kernel command line: ")]
+    marker=FINGERPRINT_PREFIX+fingerprint.encode("ascii")+b"'"
+    if (len(cmd)!=1 or cmd[0].split().count(STOCK_DEFAULTS_TOKEN.encode())!=1 or
+            cmd[0].split().count(STOCK_PROPERTY_TOKEN.encode())!=1 or
+            [x for x in lines if x.startswith(b"r800-init-defaults:")]!=[DEFAULTS_MOUNT] or
+            not lines.index(DEFAULTS_MOUNT)<lines.index(STOCK_MOUNT)<lines.index(STOCK_ENTRY) or
+            [x for x in lines if x.startswith(FINGERPRINT_PREFIX)]!=[marker] or
+            not lines.index(STOCK_ENTRY)<lines.index(marker)):
+        raise ValueError("Original donor fingerprint derivation not established")
+    entry=lines.index(STOCK_ENTRY)
+    stop=lines.index(marker)
+    optional=[i for i,line in enumerate(lines) if line==ODM_MISSING]
+    if optional and (odm_absent is not True or len(optional)!=1 or not entry<optional[0]<stop):
+        raise ValueError("Unexpected missing ODM context")
+    for i,line in enumerate(lines[entry+1:],entry+1):
+        if line.startswith(STOCK_PROPERTY_FAILURES):
+            raise ValueError("Original property initialization failed")
+        if i<stop and i not in optional and (stock_init_fatal(line) or
+                line.startswith((b"init: Could not read properties from '/",b"init: Could not read line from '/"))):
+            raise ValueError("Failure before donor fingerprint checkpoint")
+        if (line.startswith(b"init: Couldn't load property file '/system/build.prop'") or
+                line.startswith(b"init: Couldn't load property file '/vendor/build.prop'") or
+                line.startswith(b"init: Error setting property 'ro.build.fingerprint'") or
+                (b"while loading .prop files" in line and line.startswith(b"init: Could not set '"))):
+            raise ValueError("Original build property load or assignment failed")
+    return {**result,"original_donor_fingerprint_derivation_observed":True,
+            "original_property_area_init_returned":True,
+            "stock_fingerprint_log":marker.decode("ascii"),"expected_donor_fingerprint":fingerprint,
+            "original_build_prop_loaded_verified":False,"property_area_contents_verified":False,
+            "fingerprint_property_readback_verified":False,"all_partition_property_paths_verified":False,
+            "apex_tmpfs_mounted_by_init":False,"property_service_ready_verified":False,"safe_to_flash":False}
+
+
+def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False):
+    import time
+    import subprocess
+    from r800_qemu_system_init import MAX_LOG
+    from r800_wear51_init_payload import stock_init_fatal
+    marker=FINGERPRINT_PREFIX+fingerprint.encode("ascii")+b"'"
+    if args.count("-nic")!=1 or args[args.index("-nic")+1]!="none" or args.count("-blockdev")!=1:
+        raise ValueError("Stock defaults require isolated single-disk VM")
+    deadline=time.monotonic()+25
+    observed=False
+    stopped=False
+    with log.open("wb") as stream:
+        proc=subprocess.Popen(args,stdin=subprocess.DEVNULL,stdout=stream,stderr=subprocess.STDOUT)
+        try:
+            while True:
+                if log.stat().st_size>MAX_LOG:
+                    raise ValueError("Stock defaults console exceeds bound")
+                raw=log.read_bytes().replace(b"\r\n",b"\n")
+                complete=[re.sub(rb"^\[\s*[0-9]+\.[0-9]+\]\s*",b"",x) for x in raw.split(b"\n")[:-1]]
+                observed=marker in complete
+                if observed or any(stock_init_fatal(x) for x in complete) or proc.poll() is not None or time.monotonic()>=deadline:
+                    break
+                time.sleep(0.02)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=5)
+                stopped=True
+            if log.stat().st_size>MAX_LOG:
+                stream.truncate(MAX_LOG)
+                raise ValueError("Stock defaults console exceeded bound; truncated")
+    result=inspect_stock_defaults(log.read_bytes(),fingerprint,odm_absent=odm_absent)
+    if not observed:
+        raise ValueError("Fingerprint checkpoint not observed live")
+    return {**result,"host_stopped_vm_after_observation":stopped,
+            "guest_shutdown_graceful_verified":False}
+
+
+def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,policy_root,inputs,scratch,source,access,prior,intake):
+    import subprocess
+    import tempfile
+    from r800_wear51_init_payload import (SIZE,INIT_LIST_CONFIG,STOCK_TOKEN,STOCK_PROPERTY_TOKEN,
+                                         stock_property_inputs,stock_odm_absent)
+    from r800_wear51_policy_boot import verified_blob,verified_transition_contexts
+    from r800_qemu_selinux_transition import make_archive
+    from r800_qemu_readonly_disks import command
+    from r800_qemu_guest_abi import verify_baseline,read_bounded_json
+    from r800_qemu_system_init import kernel_bytes
+    from r800_qemu_rootfs_preflight import verify_archive
+    from r800_wear51_sm_disk_transport import verify_config
+    from r800_wear51_sm_disk_policy import original_command
+    result={"status":"REVIEW_REQUIRED","source_sha":source,"android_init_started":False,
+            "original_build_prop_loaded_verified":False,"property_service_ready_verified":False,
+            "apex_tmpfs_mounted_by_init":False,"safe_to_flash":False,"device_contacted":False}
+    try:
+        checkout_sha(source)
+        manifest=defaults_manifest(bootstrap,derived)
+        image,policy_root,inputs,scratch=map(Path,(image,policy_root,inputs,scratch))
+        pin=derived["image_sha256"]
+        if (derived["source_sha"]!=source or inventory["source_sha"]!=source or
+                inventory["factory_sha256"]!=derived["factory_sha256"] or
+                access["status"]!="VIRT_WEAR51_ORIGINAL_BOOT_DEFAULTS_ENFORCING_ACCESS_ONLY" or
+                access["source_sha"]!=source or access["image_sha256"]!=pin or
+                access["base_image_sha256"]!=derived["base_image_sha256"] or
+                any(access.get(k) is not True for k in ("guest_boot_defaults_read_verified",
+                    "guest_apex_mountpoint_label_verified","guest_all_members_read_verified",
+                    "guest_apex_directory_bind_verified","disk_hash_unchanged","enforcing_verified","mount_noexec_verified")) or
+                access["android_init_started"] is not False or
+                prior["status"]!="VIRT_WEAR51_ORIGINAL_PROPERTY_BOOT_DEFAULTS_CHECKPOINT_ONLY" or
+                prior["source_sha"]!=source or prior["image_sha256"]!=derived["base_image_sha256"] or
+                prior["original_property_area_init_returned"] is not True or prior["disk_hash_unchanged"] is not True):
+            raise ValueError("Same-head derived image and original property controls required")
+        fingerprint=expected_fingerprint(partitions,derived,source)
+        verify_disk_pin(image,pin,SIZE)
+        policy=verified_blob(inventory,policy_root)
+        verified_transition_contexts(inventory,policy_root)
+        kernel=inputs/"compat-policy-block-kernel/arch/arm64/boot/Image"
+        kpin=verify_baseline(inputs/"compat-policy-block-baseline.json",kernel)
+        cfg=read_bounded_json(inputs/"compat-policy-block-kernel/virt-config-evidence.json")
+        verify_config(cfg,kpin)
+        if any(x["policy_sha256"]!=sha(policy) or x["kernel_sha256"]!=kpin or x["config_sha256"]!=cfg["config_sha256"]
+               for x in (access,prior)):
+            raise ValueError("Original property control kernel/policy mismatch")
+        context_extras,pins=stock_property_inputs(intake,policy_root,inventory)
+        if pins!=prior["original_property_context_sha256"]:
+            raise ValueError("Original split property contexts changed")
+        extras={"galwear-init-policy.list":manifest,"linkerconfig/ld.config.txt":INIT_LIST_CONFIG.encode("ascii"),**context_extras}
+        pid1=inputs/"policy-pid1-stock-defaults"
+        archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",policy,extras)
+        with tempfile.TemporaryDirectory(prefix="stock-defaults-",dir=scratch) as temp:
+            work=Path(temp)
+            cpio,log=work/"stock-defaults.cpio",work/"console.log"
+            cpio.write_bytes(archive)
+            verify_archive(cpio,archive)
+            args=original_command(command(kernel,cpio,[{"name":"init_payload","path":image}]))
+            args[args.index("-append")+1]+=" "+" ".join((STOCK_TOKEN,STOCK_PROPERTY_TOKEN,STOCK_DEFAULTS_TOKEN))
+            result.update(image_sha256=pin,base_image_sha256=derived["base_image_sha256"],
+                          kernel_sha256=kpin,config_sha256=cfg["config_sha256"],policy_sha256=sha(policy),
+                          init_sha256=init_sha,archive_sha256=sha(archive),
+                          original_property_context_sha256=pins,original_init_sha256=bootstrap["original_init_sha256"],
+                          expected_donor_fingerprint=fingerprint,synthetic_linker_namespace=True,
+                          first_stage_original_verified=False,guest_launch_attempted=True)
+            try:
+                observed=observe_stock_defaults(args,log,fingerprint,odm_absent=stock_odm_absent(intake,inventory))
+            finally:
+                if log.is_file():
+                    result["console_tail"]=log.read_bytes()[-16384:].decode("utf-8","replace")
+                verify_disk_pin(image,pin,SIZE)
+                result["disk_hash_unchanged"]=True
+            verify_archive(cpio,archive)
+            if (sha(kernel_bytes(kernel))!=kpin or verified_blob(inventory,policy_root)!=policy or
+                    stock_property_inputs(intake,policy_root,inventory)!=(context_extras,pins)):
+                raise ValueError("Stock defaults inputs changed")
+            checkout_sha(source)
+            result.update(observed,status="VIRT_WEAR51_ORIGINAL_DONOR_FINGERPRINT_DERIVATION_ONLY")
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
+        result["reason"]=str(exc)
+    return result
