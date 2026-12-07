@@ -10,6 +10,8 @@ on:
       - build/r800_extract_pixel_factory.py
       - build/r800_extract_super.py
       - build/r800_partition_identity.py
+      - build/r800_wear51_boot_defaults.py
+      - tests/test_r800_wear51_boot_defaults.py
       - build/r800_pixel_runtime_layout.py
       - build/r800_android_linker_audit.py
       - build/r800_wear51_apex_runtime.py
@@ -138,6 +140,8 @@ jobs:
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_selinux_intake.py' -v
       - name: Verify Wear OS 5.1 init and property input contract
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_property_intake.py' -v
+      - name: Verify private original boot-default staging contract
+        run: python3 -m unittest discover -s tests -p 'test_r800_wear51_boot_defaults.py' -v
       - name: Verify bounded property linkage evidence
         run: python3 -m unittest discover -s tests -p 'test_r800_wear51_property_area_linkage.py' -v
       - name: Verify property runtime payload label binding
@@ -370,13 +374,15 @@ jobs:
           init_observation={}
           property_root=root/"private-property-contexts"
           property_root.mkdir(mode=0o700)
+          boot_defaults_root=root/"private-boot-defaults"
+          boot_defaults_root.mkdir(mode=0o700)
           property_stage_errors=[]
           policy_parts={}
           cil_rows=[]
           cil_errors=[]
           policy_stage_errors=[]
           def inspect_one(name,path,pin):
-              identity=inspect_partition(path,pin,name,source)
+              identity=inspect_partition(path,pin,name,source,boot_defaults_root=boot_defaults_root)
               report["partitions"][name]=identity
               policy_parts[name]=inspect_policy(path,pin,name,root,identity["filesystem"]["kind"])
               try:
@@ -1455,6 +1461,28 @@ jobs:
                       "full_android_boot_verified","safe_to_flash"):
               assert result[key] is False,key
           PY
+      - name: Verify retained original build.prop and APEX mountpoint inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_extract_wear51_factory import FACTORY_SHA256
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_boot_defaults import verify_boot_defaults
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          load=lambda name:evidence_json(evidence/name,16*1024*1024)
+          result=verify_boot_defaults(load("partitions.json"),root/"private-boot-defaults",
+              os.environ["GITHUB_SHA"],FACTORY_SHA256,load("original-init-property-progress.json"))
+          (evidence/"original-boot-defaults-inputs.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_ORIGINAL_BOOT_DEFAULTS_INPUTS",json.dumps(result,sort_keys=True))
+          assert result["status"]=="PRIVATE_ORIGINAL_BOOT_DEFAULTS_AND_APEX_MOUNTPOINT_INPUTS_ONLY"
+          assert result["private_readback_verified"] is True
+          for key in ("original_build_prop_loaded_verified","apex_mounted","property_service_ready_verified","safe_to_flash"):
+              assert result[key] is False,key
+          PY
       - name: Remove original and extracted binary images
         if: always()
         shell: bash
@@ -1496,6 +1524,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/original-init-interp-runtime.json
             ${{ runner.temp }}/wear51-evidence/original-init-second-stage-entry.json
             ${{ runner.temp }}/wear51-evidence/original-init-property-progress.json
+            ${{ runner.temp }}/wear51-evidence/original-boot-defaults-inputs.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json

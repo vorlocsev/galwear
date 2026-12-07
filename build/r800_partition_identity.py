@@ -104,7 +104,7 @@ def property_inventory(records):
             "effective_properties_verified": False, "wear_os_version_verified": False}
 
 
-def inspect_partition(image, expected, partition, source_sha):
+def inspect_partition(image, expected, partition, source_sha, *, boot_defaults_root=None):
     require(ALLOWED.fullmatch(partition), "Explicit allowed partition required")
     require(re.fullmatch(r"[0-9a-f]{64}", expected), "Expected partition SHA-256")
     checkout_sha(source_sha)
@@ -116,10 +116,12 @@ def inspect_partition(image, expected, partition, source_sha):
         snapshot_image(image, copy, expected)
         fs = filesystem(copy)
         records, members = [], {}
+        staged_defaults = None
         if fs["kind"] == "EXT4":
             tool = shutil.which("debugfs")
             require(tool, "debugfs required")
             candidates = ("/build.prop", f"/{base}/build.prop")
+            raw_defaults = {}
             for path in candidates:
                 found = locate(tool, copy, path, MAX_PROPERTIES)
                 if found is None:
@@ -132,8 +134,16 @@ def inspect_partition(image, expected, partition, source_sha):
                     require(len(raw) == size, "Property member size mismatch")
                     members[path] = {"bytes": size, "sha256": hashlib.sha256(raw).hexdigest()}
                     records.extend(literal_properties(raw, path))
+                    if boot_defaults_root is not None:
+                        raw_defaults[path] = raw
                 finally:
                     dest.unlink(missing_ok=True)
+            if boot_defaults_root is not None:
+                from r800_wear51_boot_defaults import stage_partition_defaults
+                staged_defaults = stage_partition_defaults(tool, copy, scratch, boot_defaults_root,
+                    partition, expected, source_sha, members, raw_defaults)
+        elif boot_defaults_root is not None:
+            raise ValueError("Original boot defaults require supported EXT4 source")
         require(digest(copy, MAX_PARTITION)["sha256"] == expected, "Partition snapshot changed")
         require(digest(image, MAX_PARTITION)["sha256"] == expected, "Partition input changed")
     checkout_sha(source_sha)
@@ -144,7 +154,8 @@ def inspect_partition(image, expected, partition, source_sha):
             "source_sha": source_sha, "partition": partition, "image_sha256": expected,
             "filesystem": fs, "property_members": members, "properties": props,
             "erofs_properties_supported": False, "donor_authenticity_verified": False,
-            "wear_os_runtime_verified": False, "hardware_tested": False, "safe_to_flash": False}
+            "wear_os_runtime_verified": False, "hardware_tested": False, "safe_to_flash": False,
+            **({"boot_defaults_staging": staged_defaults} if boot_defaults_root is not None else {})}
 
 
 def main():
