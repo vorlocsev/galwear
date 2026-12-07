@@ -34,3 +34,16 @@ class TestBootDefaults(unittest.TestCase):
             target.chmod(0o600)
             with self.assertRaises(ValueError):
                 read_private(root,"system.prop",sha(raw))
+
+
+    def test_defaults_entries_fixed_mount_plan(self):
+        from r800_wear51_boot_defaults import defaults_entries
+        label={"context":"u:object_r:system_file:s0","xattr_sha256":"a"*64}
+        report={"status":"PRIVATE_ORIGINAL_BOOT_DEFAULTS_AND_APEX_MOUNTPOINT_INPUTS_ONLY",
+                "private_readback_verified":True,"original_apex_mountpoint":label,
+                "partitions":{k:{"canonical_path":f"/{k}/build.prop","build_prop_present":k in ("system","vendor"),
+                    "partition_root":label,**label} for k in ("system","vendor","product","system_ext")}}
+        self.assertEqual(set(defaults_entries(report)),{"/apex","/system/build.prop","/vendor","/vendor/build.prop"})
+        report["partitions"]["product"]["build_prop_present"]=True
+        with self.assertRaises(ValueError):
+            defaults_entries(report)

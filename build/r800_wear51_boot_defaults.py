@@ -76,6 +76,10 @@ def stage_partition_defaults(tool,image,scratch,root,partition,pin,source,member
         private_write(root,base+".prop",raw)
         private_write(root,base+".xattr",xattr)
         result.update(bytes=len(raw),sha256=sha(raw),context=context,xattr_sha256=sha(xattr))
+    if base!="system" and path is not None:
+        context,xattr=read_original_xattr(tool,image,"/",stat.S_IFDIR,scratch)
+        private_write(root,base+"_root.xattr",xattr)
+        result["partition_root"]={"context":context,"xattr_sha256":sha(xattr),"source_path":"/"}
     if base=="system":
         context,xattr=read_original_xattr(tool,image,"/apex",stat.S_IFDIR,scratch)
         private_write(root,"apex.xattr",xattr)
@@ -131,6 +135,13 @@ def verify_boot_defaults(report,root,source,factory,control):
             if xattr.rstrip(b"\0").decode("ascii")!=row["context"] or not re.fullmatch(r"u:object_r:[A-Za-z0-9_]+:s0",row["context"]):
                 raise ValueError("Original build.prop context mismatch")
             files.update((base+".prop",base+".xattr"))
+            if base!="system":
+                parent=row["partition_root"]
+                raw=read_private(root,base+"_root.xattr",parent["xattr_sha256"],limit=256)
+                if (parent["source_path"]!="/" or raw.rstrip(b"\0").decode("ascii")!=parent["context"] or
+                        not re.fullmatch(r"u:object_r:[A-Za-z0-9_]+:s0",parent["context"])):
+                    raise ValueError("Original partition root label mismatch")
+                files.add(base+"_root.xattr")
         if base=="system":
             apex=row["apex_mountpoint"]
             if (identity["image_sha256"]!=control.get("system_sha256",identity["image_sha256"]) or
@@ -151,3 +162,259 @@ def verify_boot_defaults(report,root,source,factory,control):
             "private_readback_verified":True,"original_apex_mountpoint":apex,
             "original_build_prop_loaded_verified":False,"apex_mounted":False,
             "property_service_ready_verified":False,"safe_to_flash":False}
+
+
+def defaults_entries(inputs):
+    """Fixed paths only; do not populate absent partitions with invented files."""
+    if (inputs["status"]!="PRIVATE_ORIGINAL_BOOT_DEFAULTS_AND_APEX_MOUNTPOINT_INPUTS_ONLY" or
+            inputs["private_readback_verified"] is not True):
+        raise ValueError("Original boot-default inputs required")
+    entries={"/apex":{**inputs["original_apex_mountpoint"],"bytes":0,"mode":0o755,
+                      "private_xattr":"apex.xattr"}}
+    for base,row in sorted(inputs["partitions"].items()):
+        if base not in ALLOWED or row["canonical_path"]!=f"/{base}/build.prop":
+            raise ValueError("Unexpected boot-default target path")
+        if not row["build_prop_present"]:
+            continue
+        if base not in ("system","vendor"):
+            raise ValueError("Additional partition needs explicit mount plan: "+base)
+        entries[row["canonical_path"]]={**row,"mode":0o444,"private_file":base+".prop",
+                                         "private_xattr":base+".xattr"}
+        if base!="system":
+            entries["/"+base]={**row["partition_root"],"bytes":0,"mode":0o755,
+                                "private_xattr":base+"_root.xattr"}
+    if set(entries)!={"/apex","/system/build.prop","/vendor","/vendor/build.prop"}:
+        raise ValueError("Unexpected donor boot-default mount plan")
+    for row in entries.values():
+        if not re.fullmatch(r"u:object_r:[A-Za-z0-9_]+:s0",row["context"]) or not PIN.fullmatch(row["xattr_sha256"]):
+            raise ValueError("Invalid added inode context")
+    return entries
+
+
+def verify_disk_pin(image,pin,size):
+    from r800_wear51_sm_labeled_image import stream_sha256
+    image=Path(image)
+    if (not PIN.fullmatch(pin) or image.is_symlink() or not image.is_file() or
+            image.stat().st_mode&0o222 or image.stat().st_size!=size):
+        raise ValueError("Invalid private boot-default disk")
+    with image.open("rb") as stream:
+        if stream_sha256(stream)!=pin:
+            raise ValueError("Private boot-default disk identity mismatch")
+
+
+def stage_defaults_disk(base_image,bootstrap,inputs,root,output,source):
+    """Clone the proven bootstrap disk; add only verified original inputs."""
+    import shutil
+    import subprocess
+    import tempfile
+    from r800_wear51_init_payload import SIZE,policy_manifest
+    from r800_wear51_sm_labeled_image import stream_sha256,inspect_ext4_features
+    checkout_sha(source)
+    policy_manifest(bootstrap)
+    entries=defaults_entries(inputs)
+    if (os.geteuid()==0 or bootstrap["source_sha"]!=source or inputs["source_sha"]!=source or
+            bootstrap["factory_sha256"]!=inputs["factory_sha256"] or
+            bootstrap["image_sha256"]!=inputs["bootstrap_image_sha256"] or
+            bootstrap["system_sha256"]!=inputs["partitions"]["system"]["image_sha256"]):
+        raise ValueError("Boot-default inputs do not bind original bootstrap")
+    verify_disk_pin(base_image,bootstrap["image_sha256"],SIZE)
+    output=Path(output)
+    if re.search(r'[\s"\\]',str(output)):
+        raise ValueError("Unsafe private workspace")
+    output.mkdir(mode=0o700,exist_ok=False)
+    disk=output/"init-defaults.ext4"
+    with disk.open("xb") as dst,Path(base_image).open("rb") as src:
+        shutil.copyfileobj(src,dst,1024*1024)
+    disk.chmod(0o400)
+    verify_disk_pin(disk,bootstrap["image_sha256"],SIZE)
+    disk.chmod(0o600)
+    tools={name:shutil.which(name) for name in ("debugfs","e2fsck","dumpe2fs")}
+    if not all(tools.values()):
+        raise ValueError("Required EXT4 tools unavailable")
+    def call(name,*args):
+        return subprocess.run([tools[name],*map(str,args)],check=True,capture_output=True,timeout=60)
+    with tempfile.TemporaryDirectory(prefix="defaults-stage-",dir=output) as temp:
+        work=Path(temp)
+        commands=[]
+        for i,(path,row) in enumerate(sorted(entries.items(),key=lambda x:(x[0].count("/"),x[0]))):
+            raw=read_private(root,row["private_xattr"],row["xattr_sha256"],limit=256)
+            if raw.rstrip(b"\0").decode("ascii")!=row["context"]:
+                raise ValueError("Private label identity mismatch")
+            label=work/f"label-{i}"
+            label.write_bytes(raw)
+            if row["bytes"]:
+                payload=work/f"file-{i}"
+                payload.write_bytes(read_private(root,row["private_file"],row["sha256"],row["bytes"]))
+                commands.append(f"write {payload} {path}")
+            else:
+                commands.append(f"mkdir {path}")
+            mode=(0o100000 if row["bytes"] else 0o40000)|row["mode"]
+            commands.extend((f"ea_set -f {label} {path} security.selinux",
+                             f"set_inode_field {path} uid 0",f"set_inode_field {path} gid 0",
+                             f"set_inode_field {path} mode 0{mode:o}"))
+        script=work/"add.commands"
+        script.write_text("\n".join(commands)+"\n")
+        call("debugfs","-w","-f",script,disk)
+        call("e2fsck","-f","-n",disk)
+        features=inspect_ext4_features(call("dumpe2fs","-h",disk).stdout.decode("ascii"))
+        if features!=bootstrap["ext4_features"]:
+            raise ValueError("Derived disk feature contract changed")
+        labels={**bootstrap["source_inode_labels"],**{k:{"context":v["context"],"xattr_sha256":v["xattr_sha256"]} for k,v in entries.items()}}
+        members={**bootstrap["members"],**{k:{"sha256":v["sha256"],"bytes":v["bytes"],"mode":v["mode"]} for k,v in entries.items() if v["bytes"]}}
+        if len(labels)!=len(bootstrap["source_inode_labels"])+len(entries):
+            raise ValueError("Added paths overlap original bootstrap")
+        for i,(path,label) in enumerate(sorted(labels.items())):
+            row=members.get(path)
+            mode=(row["mode"] if row else 0o755)
+            context,raw=read_original_xattr(tools["debugfs"],disk,path,
+                            (stat.S_IFREG if row else stat.S_IFDIR)|mode,work)
+            info=call("debugfs","-R","stat "+path,disk).stdout.decode("ascii")
+            if (context!=label["context"] or sha(raw)!=label["xattr_sha256"] or
+                    not re.search(r"User:\s+0\s+Group:\s+0(?:\s|$)",info) or
+                    not re.search(r"Mode:\s+0*"+format(mode,"o")+r"(?:\s|$)",info)):
+                raise ValueError("Derived disk label or metadata mismatch: "+path)
+            if row:
+                member=work/f"member-{i}"
+                call("debugfs","-R",f"dump {path} {member}",disk)
+                if member.stat().st_size!=row["bytes"] or sha(member.read_bytes())!=row["sha256"]:
+                    raise ValueError("Derived disk member mismatch: "+path)
+                member.unlink()
+    disk.chmod(0o400)
+    with disk.open("rb") as stream:
+        pin=stream_sha256(stream)
+    verify_disk_pin(disk,pin,SIZE)
+    verify_disk_pin(base_image,bootstrap["image_sha256"],SIZE)
+    checkout_sha(source)
+    return {"status":"PRIVATE_ORIGINAL_INIT_BOOT_DEFAULTS_EXT4_READBACK_ONLY",
+            "source_sha":source,"factory_sha256":inputs["factory_sha256"],
+            "base_image_sha256":bootstrap["image_sha256"],"image_sha256":pin,"image_bytes":SIZE,
+            "members":members,"source_inode_labels":labels,"added_paths":sorted(entries),
+            "base_image_unchanged":True,"all_original_members_readback_verified":True,
+            "original_build_prop_loaded_verified":False,"apex_mounted":False,
+            "android_init_started":False,"property_service_ready_verified":False,"safe_to_flash":False}
+
+
+def defaults_manifest(bootstrap,derived):
+    from r800_wear51_init_payload import policy_manifest
+    policy_manifest(bootstrap)
+    if (derived["status"]!="PRIVATE_ORIGINAL_INIT_BOOT_DEFAULTS_EXT4_READBACK_ONLY" or
+            derived["base_image_sha256"]!=bootstrap["image_sha256"] or
+            derived["source_sha"]!=bootstrap["source_sha"] or
+            derived["factory_sha256"]!=bootstrap["factory_sha256"] or
+            derived["base_image_unchanged"] is not True or
+            derived["all_original_members_readback_verified"] is not True):
+        raise ValueError("Invalid derived boot-default image evidence")
+    members=derived["members"]
+    labels=derived["source_inode_labels"]
+    added={"/apex","/system/build.prop","/vendor","/vendor/build.prop"}
+    if (set(labels)!=set(bootstrap["source_inode_labels"])|added or
+            set(members)!=set(bootstrap["members"])|{"/system/build.prop","/vendor/build.prop"} or
+            derived["added_paths"]!=sorted(added) or
+            any(labels[k]!=v for k,v in bootstrap["source_inode_labels"].items()) or
+            any(members[k]!=v for k,v in bootstrap["members"].items())):
+        raise ValueError("Derived bootstrap closure mismatch")
+    lines=[]
+    for path in sorted(set(labels)-{"/"}):
+        row=members.get(path,{"bytes":0,"mode":0o755})
+        context=labels[path]["context"]
+        if not re.fullmatch(r"u:object_r:[A-Za-z0-9_]+:s0",context) or not PIN.fullmatch(labels[path]["xattr_sha256"]):
+            raise ValueError("Invalid derived manifest label")
+        if path in added and path in members and (row["mode"]!=0o444 or not 0<row["bytes"]<=LIMIT or not PIN.fullmatch(row["sha256"])):
+            raise ValueError("Invalid boot-default member")
+        lines.append(f"{path} {context} {row['bytes']} {row['mode']:04o}\n")
+    raw="".join(lines).encode("ascii")
+    if len(raw)>=16384:
+        raise ValueError("Derived manifest exceeds diagnostic budget")
+    return raw
+
+
+DEFAULTS_MOUNT=b"r800-init-defaults: mounts=PASS vendor-ro=1 apex-ro=1 noexec=1 same-inode=1"
+
+
+def inspect_defaults_access(log,bootstrap,derived):
+    from r800_wear51_policy_boot import inspect_init_transition,TRANSITION_MARKERS
+    from r800_qemu_user_init import EXPECTED,HEARTBEAT_PREFIX
+    result=inspect_init_transition(log)
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    manifest=defaults_manifest(bootstrap,derived).decode("ascii").splitlines()
+    mount=b"r800-init-policy: mount=PASS block-ro=1 ext4-ro=1 nosuid=1 nodev=1 noexec=1 same-inode=1"
+    markers=[mount]+[f"r800-init-policy: path={p} label=PASS bytes={n}".encode()
+                     for p,context,n,mode in map(str.split,manifest)]
+    total=sum(x["bytes"] for x in derived["members"].values())
+    markers.append(f"r800-init-policy: PASS labels={len(manifest)} files={len(derived['members'])} bytes={total} domain=init enforcing=1".encode())
+    if ([x for x in lines if x.startswith(b"r800-init-policy:")]!=markers or
+            [x for x in lines if x.startswith(b"r800-init-defaults:")]!=[DEFAULTS_MOUNT] or
+            not lines.index(EXPECTED.rstrip(b"\n"))<lines.index(DEFAULTS_MOUNT)<lines.index(mount)<lines.index(TRANSITION_MARKERS[0]) or
+            not lines.index(TRANSITION_MARKERS[-1])<lines.index(markers[1]) or
+            any(x.startswith(HEARTBEAT_PREFIX) for x in lines[:lines.index(markers[-1])]) or
+            any(x.startswith((b"r800-stock-init:",b"r800-init-interp:",b"r800-init-linker:")) for x in lines)):
+        raise ValueError("Incomplete enforcing boot-default access evidence")
+    return {**result,"guest_boot_defaults_read_verified":True,"guest_apex_mountpoint_label_verified":True,
+            "guest_apex_directory_bind_verified":True,"guest_all_members_read_verified":True,
+            "guest_member_count":len(derived["members"]),"guest_label_count":len(manifest),
+            "guest_bytes_read":total,"enforcing_verified":True,"mount_noexec_verified":True,
+            "android_init_started":False,"original_build_prop_loaded_verified":False,
+            "apex_tmpfs_mounted_by_init":False,"property_service_ready_verified":False,"safe_to_flash":False}
+
+
+def experiment_defaults_access(image,bootstrap,derived,inventory,policy_root,inputs,scratch,source,control):
+    import subprocess
+    import tempfile
+    from r800_wear51_init_payload import SIZE
+    from r800_wear51_policy_boot import verified_blob
+    from r800_qemu_selinux_transition import make_archive
+    from r800_qemu_readonly_disks import command
+    from r800_qemu_guest_abi import verify_baseline,read_bounded_json
+    from r800_qemu_system_init import observe_boot,kernel_bytes
+    from r800_qemu_rootfs_preflight import verify_archive
+    from r800_wear51_sm_disk_transport import verify_config
+    from r800_wear51_sm_disk_policy import original_command
+    result={"status":"REVIEW_REQUIRED","source_sha":source,"android_init_started":False,
+            "property_service_ready_verified":False,"safe_to_flash":False}
+    try:
+        checkout_sha(source)
+        manifest=defaults_manifest(bootstrap,derived)
+        if (control["status"]!="VIRT_WEAR51_ORIGINAL_PROPERTY_BOOT_DEFAULTS_CHECKPOINT_ONLY" or
+                control["source_sha"]!=source or derived["source_sha"]!=source or
+                control["image_sha256"]!=derived["base_image_sha256"] or
+                control["original_property_area_init_returned"] is not True or
+                control["disk_hash_unchanged"] is not True or inventory["source_sha"]!=source or
+                inventory["factory_sha256"]!=derived["factory_sha256"]):
+            raise ValueError("Matching property checkpoint required")
+        image,policy_root,inputs,scratch=map(Path,(image,policy_root,inputs,scratch))
+        pin=derived["image_sha256"]
+        verify_disk_pin(image,pin,SIZE)
+        policy=verified_blob(inventory,policy_root)
+        kernel=inputs/"compat-policy-block-kernel/arch/arm64/boot/Image"
+        kpin=verify_baseline(inputs/"compat-policy-block-baseline.json",kernel)
+        cfg=read_bounded_json(inputs/"compat-policy-block-kernel/virt-config-evidence.json")
+        verify_config(cfg,kpin)
+        if (control["policy_sha256"]!=sha(policy) or control["kernel_sha256"]!=kpin or
+                control["config_sha256"]!=cfg["config_sha256"]):
+            raise ValueError("Property checkpoint kernel/policy mismatch")
+        pid1=inputs/"policy-pid1-init-defaults"
+        archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",policy,{"galwear-init-policy.list":manifest})
+        with tempfile.TemporaryDirectory(prefix="defaults-access-",dir=scratch) as temp:
+            work=Path(temp)
+            cpio,log=work/"defaults.cpio",work/"console.log"
+            cpio.write_bytes(archive)
+            verify_archive(cpio,archive)
+            result.update(image_sha256=pin,base_image_sha256=derived["base_image_sha256"],
+                          kernel_sha256=kpin,config_sha256=cfg["config_sha256"],
+                          policy_sha256=sha(policy),init_sha256=init_sha,archive_sha256=sha(archive))
+            try:
+                live=observe_boot(original_command(command(kernel,cpio,[{"name":"init_payload","path":image}])),log)
+                markers=inspect_defaults_access(log.read_bytes(),bootstrap,derived)
+            finally:
+                if log.is_file():
+                    result["console_tail"]=log.read_bytes()[-16384:].decode("utf-8","replace")
+                verify_disk_pin(image,pin,SIZE)
+                result["disk_hash_unchanged"]=True
+            verify_archive(cpio,archive)
+            if sha(kernel_bytes(kernel))!=kpin or verified_blob(inventory,policy_root)!=policy:
+                raise ValueError("Boot-default access inputs changed")
+            checkout_sha(source)
+            result.update(live,**markers,status="VIRT_WEAR51_ORIGINAL_BOOT_DEFAULTS_ENFORCING_ACCESS_ONLY")
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
+        result["reason"]=str(exc)
+    return result

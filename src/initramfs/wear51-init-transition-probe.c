@@ -1339,7 +1339,7 @@ static int property_guest_linkage(int logfd)
 #error "Original init disk policy is a separate noexec experiment"
 #endif
 #define INIT_DISK "/mnt/init_payload"
-#if (defined(GALWEAR_WEAR51_INIT_LINKER_LIST) + defined(GALWEAR_WEAR51_INIT_INTERP) + defined(GALWEAR_WEAR51_INIT_STOCK)) > 1
+#if (defined(GALWEAR_WEAR51_INIT_LINKER_LIST) + defined(GALWEAR_WEAR51_INIT_INTERP) + defined(GALWEAR_WEAR51_INIT_STOCK) + defined(GALWEAR_WEAR51_INIT_DEFAULTS)) > 1
 #error "Direct linker, diagnostic PT_INTERP and stock init must be separate"
 #endif
 #ifdef GALWEAR_WEAR51_INIT_INTERP
@@ -1405,6 +1405,22 @@ static int init_disk_prepare(void)
         statvfs(INIT_DISK,&vfs) || (vfs.f_flag&expected)!=expected ||
         lstat(INIT_DISK "/system/bin/init",&a) || lstat("/system/bin/init",&b) ||
         !S_ISREG(b.st_mode) || a.st_dev!=b.st_dev || a.st_ino!=b.st_ino) return 5;
+#ifdef GALWEAR_WEAR51_INIT_DEFAULTS
+    const char *targets[]={"/vendor","/apex"};
+    const char *sources[]={INIT_DISK "/vendor",INIT_DISK "/apex"};
+    for (unsigned i=0;i<2;++i) {
+        if (mkdir(targets[i],0755) || mount(sources[i],targets[i],NULL,MS_BIND,NULL) ||
+            statvfs(targets[i],&vfs) || (vfs.f_flag&expected)!=expected ||
+            lstat(sources[i],&a) || lstat(targets[i],&b) || !S_ISDIR(b.st_mode) ||
+            a.st_dev!=b.st_dev || a.st_ino!=b.st_ino) return 13;
+    }
+    const char *files[]={"/system/build.prop","/vendor/build.prop"};
+    const char *backing[]={INIT_DISK "/system/build.prop",INIT_DISK "/vendor/build.prop"};
+    for (unsigned i=0;i<2;++i)
+        if (lstat(files[i],&a) || lstat(backing[i],&b) || !S_ISREG(a.st_mode) ||
+            a.st_dev!=b.st_dev || a.st_ino!=b.st_ino) return 14;
+    puts("r800-init-defaults: mounts=PASS vendor-ro=1 apex-ro=1 noexec=1 same-inode=1");
+#endif
     fd=open("/galwear-init-policy.list",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
     if (fd<0 || fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_size<=0 ||
         st.st_size>=(off_t)sizeof(init_manifest)) return 6;
@@ -1436,7 +1452,11 @@ static int init_disk_access(int logfd,char *manifest_data)
         unsigned long long size;
         unsigned mode;
         if (sscanf(line,"%159s %95s %llu %o %c",path,expected,&size,&mode,&extra)!=4 ||
-            (strcmp(path,"/system") && strncmp(path,"/system/",8)) || strstr(path,"..") ||
+            (strcmp(path,"/system") && strncmp(path,"/system/",8)
+#ifdef GALWEAR_WEAR51_INIT_DEFAULTS
+             && strcmp(path,"/vendor") && strcmp(path,"/vendor/build.prop") && strcmp(path,"/apex")
+#endif
+            ) || strstr(path,"..") ||
             strcmp(previous,path)>=0 || ++count>256 || size>16ULL*1024*1024) return 1;
         struct stat st;
         ssize_t got=lgetxattr(path,"security.selinux",actual,sizeof(actual));

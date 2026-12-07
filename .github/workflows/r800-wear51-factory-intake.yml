@@ -225,6 +225,9 @@ jobs:
           mkdir "$out/policy-pid1-stock-init"
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_INIT_DISK_POLICY -DGALWEAR_WEAR51_INIT_STOCK src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-stock-init/init"
           python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-stock-init/init" --list "$out/policy-pid1-stock-init/initramfs.list" --report "$out/policy-pid1-stock-init/initramfs-evidence.json"
+          mkdir "$out/policy-pid1-init-defaults"
+          aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_INIT_DISK_POLICY -DGALWEAR_WEAR51_INIT_DEFAULTS src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-init-defaults/init"
+          python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-init-defaults/init" --list "$out/policy-pid1-init-defaults/initramfs.list" --report "$out/policy-pid1-init-defaults/initramfs-evidence.json"
           mkdir "$out/policy-pid1-sm-disk"
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_SM_PREREQUISITES -DGALWEAR_WEAR51_UEVENTD_BINDER -DGALWEAR_WEAR51_DEV_ROOT_LABEL -DGALWEAR_WEAR51_DISK_POLICY src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-sm-disk/init"
           python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-sm-disk/init" --list "$out/policy-pid1-sm-disk/initramfs.list" --report "$out/policy-pid1-sm-disk/initramfs-evidence.json"
@@ -1483,6 +1486,51 @@ jobs:
           for key in ("original_build_prop_loaded_verified","apex_mounted","property_service_ready_verified","safe_to_flash"):
               assert result[key] is False,key
           PY
+      - name: Stage derived original init disk with boot defaults and APEX mountpoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_boot_defaults import stage_defaults_disk
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          load=lambda name:evidence_json(evidence/name,16*1024*1024)
+          result=stage_defaults_disk(root/"private-original-init/init-bootstrap.ext4",
+              load("original-init-payload.json"),load("original-boot-defaults-inputs.json"),
+              root/"private-boot-defaults",root/"private-init-defaults",os.environ["GITHUB_SHA"])
+          (evidence/"original-init-defaults-disk.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_ORIGINAL_INIT_DEFAULTS_DISK",json.dumps(result,sort_keys=True))
+          assert result["status"]=="PRIVATE_ORIGINAL_INIT_BOOT_DEFAULTS_EXT4_READBACK_ONLY"
+          assert result["base_image_unchanged"] and result["all_original_members_readback_verified"]
+          assert not result["safe_to_flash"]
+          PY
+      - name: Verify canonical original boot defaults under enforcing SELinux without execution
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_boot_defaults import experiment_defaults_access
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          load=lambda name:evidence_json(evidence/name,16*1024*1024)
+          result=experiment_defaults_access(root/"private-init-defaults/init-defaults.ext4",
+              load("original-init-payload.json"),load("original-init-defaults-disk.json"),
+              load("selinux-intake.json"),root/"private-property-guest",root/"system-guest",
+              root,os.environ["GITHUB_SHA"],load("original-init-property-progress.json"))
+          (evidence/"original-init-defaults-access.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_ORIGINAL_INIT_DEFAULTS_ACCESS",json.dumps(result,sort_keys=True))
+          assert result["status"]=="VIRT_WEAR51_ORIGINAL_BOOT_DEFAULTS_ENFORCING_ACCESS_ONLY",result.get("reason")
+          for key in ("guest_boot_defaults_read_verified","guest_apex_mountpoint_label_verified","disk_hash_unchanged","enforcing_verified"):
+              assert result[key] is True,key
+          for key in ("android_init_started","apex_tmpfs_mounted_by_init","original_build_prop_loaded_verified","safe_to_flash"):
+              assert result[key] is False,key
+          PY
       - name: Remove original and extracted binary images
         if: always()
         shell: bash
@@ -1525,6 +1573,8 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/original-init-second-stage-entry.json
             ${{ runner.temp }}/wear51-evidence/original-init-property-progress.json
             ${{ runner.temp }}/wear51-evidence/original-boot-defaults-inputs.json
+            ${{ runner.temp }}/wear51-evidence/original-init-defaults-disk.json
+            ${{ runner.temp }}/wear51-evidence/original-init-defaults-access.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json
