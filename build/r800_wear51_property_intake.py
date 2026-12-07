@@ -420,6 +420,38 @@ def inspect_property_symbols(tool,image,scratch,observation):
     report["input_sha256"]=hashes
     return report
 
+FILE_CONTEXT_NAMES={"system":"plat_file_contexts","vendor":"vendor_file_contexts",
+                    "product":"product_file_contexts","system_ext":"system_ext_file_contexts",
+                    "odm":"odm_file_contexts"}
+
+
+def file_context_member(record,part):
+    """Include genuinely empty original regular files without inventing contents."""
+    name=FILE_CONTEXT_NAMES[part]
+    found=[]
+    if record["status"]!="ORIGINAL_PARTITION_POLICY_METADATA_ONLY":
+        raise ValueError("Unverified file contexts partition")
+    for base,row in record["roots"].items():
+        if base not in ("/etc/selinux","/"+part+"/etc/selinux"):
+            continue
+        path=base+"/"+name
+        m=row["members"].get(path)
+        if m is None:
+            continue
+        e=m["entry"]
+        size=m["bytes"]
+        if (type(size) is not int or not 0<=size<=4*1024**2 or
+                e["type"]!="regular" or e["bytes"]!=size or type(e["inode"]) is not int or e["inode"]<=0 or
+                not re.fullmatch(r"[a-f0-9]{64}",m["sha256"]) or
+                m["status"]!=("ORIGINAL_METADATA_ONLY" if size else "ORIGINAL_EMPTY_TEXT_ONLY") or
+                (not size and (part=="system" or m["sha256"]!=sha(b"")))):
+            raise ValueError("Invalid original file contexts member: "+path)
+        found.append((path,m))
+    if not found or len({(m["entry"]["inode"],m["sha256"],m["bytes"]) for _,m in found})!=1:
+        raise ValueError("Missing or ambiguous original file contexts: "+part)
+    return found[0]
+
+
 def stage_property_context(image,pin,record,root):
     """Read only one exact original context file and stage it privately."""
     from pathlib import Path
@@ -445,8 +477,24 @@ def stage_property_context(image,pin,record,root):
         raw=ext4_member(tool,private,path,4*1024**2,work)
         if raw is None or len(raw)!=row["bytes"] or sha(raw)!=row["sha256"] or property_text(raw)!=row["property_text"]:
             raise ValueError("Original property context readback mismatch")
+        import subprocess
+        fpath,frow=file_context_member(record,part)
+        if frow["bytes"]:
+            file_raw=ext4_member(tool,private,fpath,4*1024**2,work)
+        else:
+            dest=work/"empty-context"
+            subprocess.run([tool,"-R","dump <%d> %s"%(frow["entry"]["inode"],dest.name),str(private.resolve())],
+                           cwd=work,check=True,capture_output=True,timeout=15)
+            file_raw=dest.read_bytes()
+        if (file_raw is None or len(file_raw)!=frow["bytes"] or sha(file_raw)!=frow["sha256"] or b"\0" in file_raw):
+            raise ValueError("Original file contexts readback mismatch")
+        file_raw.decode("utf-8")
         if digest(private,4*1024**3)["sha256"]!=pin or digest(image,4*1024**3)["sha256"]!=pin:
             raise ValueError("Property partition changed")
+        target=root/FILE_CONTEXT_NAMES[part]
+        with target.open("xb") as out:
+            out.write(file_raw)
+        target.chmod(0o400)
         target=root/name
         with target.open("xb") as out:
             out.write(raw)

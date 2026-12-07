@@ -520,7 +520,72 @@ def inspect_stock_apex_checkpoint(log,fingerprint,*,odm_absent=False):
             "property_service_ready_verified":False,"safe_to_flash":False}
 
 
-def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=False):
+STOCK_FILE_CONTEXT_TOKEN="galwear.stock_file_contexts=1"
+POST_SERVICE_DONE=b"init: SetupMountNamespaces done"
+POST_SERVICE_FAIL=b"init: SetupMountNamespaces failed"
+
+
+def stock_file_context_inputs(inventory,root):
+    from r800_wear51_property_intake import FILE_CONTEXT_NAMES,file_context_member
+    from r800_wear51_policy_boot import exact_platform_rule
+    extras,pins={},{}
+    parts=inventory["partitions"]
+    bases=[partition_base(p) for p in parts]
+    if len(set(bases))!=len(bases) or not REQUIRED<=set(bases)<=ALLOWED:
+        raise ValueError("Incomplete original split file context inventory")
+    for name,row in sorted(parts.items()):
+        part=partition_base(name)
+        _,member=file_context_member(row,part)
+        filename=FILE_CONTEXT_NAMES[part]
+        path=Path(root)/filename
+        if (path.is_symlink() or not path.is_file() or path.stat().st_mode&0o222 or
+                path.stat().st_size!=member["bytes"] or member["bytes"]>4*1024**2):
+            raise ValueError("Invalid retained original file contexts: "+part)
+        raw=path.read_bytes()
+        if sha(raw)!=member["sha256"] or b"\0" in raw:
+            raise ValueError("Original file contexts changed: "+part)
+        extras[filename]=raw
+        pins[filename]=sha(raw)
+    if sum(map(len,extras.values()))>8*1024**2:
+        raise ValueError("File context archive budget exceeded")
+    for path in (b"/dev/socket/property_service",b"/dev/socket/property_service_for_system"):
+        exact_platform_rule(extras["plat_file_contexts"],path,b"u:object_r:property_socket:s0",b"-s")
+    return extras,pins
+
+
+def post_service_marker(line):
+    return line==POST_SERVICE_DONE or line.startswith(POST_SERVICE_FAIL+b":")
+
+
+def inspect_stock_post_service(log,fingerprint,*,odm_absent=False):
+    from r800_wear51_init_payload import stock_init_fatal
+    result=inspect_stock_apex_checkpoint(log,fingerprint,odm_absent=odm_absent)
+    lines=[re.sub(rb"^\[\s*[0-9]+\.[0-9]+\]\s*",b"",x)
+           for x in log.replace(b"\r\n",b"\n").splitlines()]
+    cmd=[x for x in lines if x.startswith(b"Kernel command line: ")]
+    stop=[i for i,line in enumerate(lines) if post_service_marker(line)]
+    start=lines.index(RESTORECON_ENTRY)
+    if (len(cmd)!=1 or cmd[0].split().count(STOCK_FILE_CONTEXT_TOKEN.encode())!=1 or
+            len(stop)!=1 or stop[0]<=start):
+        raise ValueError("Original post-Property-Service checkpoint not established")
+    # StartPropertyService precedes SetupMountNamespaces in second stage.
+    # An error in the latter can still prove that the earlier call returned.
+    for line in lines[:stop[0]]:
+        if (stock_init_fatal(line) or b"start_property_service socket creation failed" in line or
+                b"epoll_ctl failed" in line or b"No path given to file labeling backend" in line or
+                b"initialize_backend: Error" in line):
+            raise ValueError("Failure before original post-service checkpoint")
+    if any(b"start_property_service socket creation failed" in x for x in lines):
+        raise ValueError("Mixed property service failure evidence")
+    return {**result,"original_start_property_service_return_observed":True,
+            "original_mount_namespace_checkpoint_log":lines[stop[0]].decode("utf-8","replace"),
+            "original_mount_namespaces_done_observed":lines[stop[0]]==POST_SERVICE_DONE,
+            "original_property_socket_runtime_labels_verified":False,
+            "property_service_ready_verified":False,"property_protocol_roundtrip_verified":False,
+            "restorecon_completed_verified":False,"safe_to_flash":False}
+
+
+def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=False,file_context_mode=False):
     import time
     import subprocess
     from r800_qemu_system_init import MAX_LOG
@@ -539,7 +604,7 @@ def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=Fal
                     raise ValueError("Stock defaults console exceeds bound")
                 raw=log.read_bytes().replace(b"\r\n",b"\n")
                 complete=[re.sub(rb"^\[\s*[0-9]+\.[0-9]+\]\s*",b"",x) for x in raw.split(b"\n")[:-1]]
-                observed=marker in complete
+                observed=any(post_service_marker(x) for x in complete) if file_context_mode else marker in complete
                 if observed or any(stock_init_fatal(x) for x in complete) or proc.poll() is not None or time.monotonic()>=deadline:
                     break
                 time.sleep(0.02)
@@ -551,7 +616,7 @@ def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=Fal
             if log.stat().st_size>MAX_LOG:
                 stream.truncate(MAX_LOG)
                 raise ValueError("Stock defaults console exceeded bound; truncated")
-    parser=inspect_stock_apex_checkpoint if apex_mode else inspect_stock_defaults
+    parser=inspect_stock_post_service if file_context_mode else (inspect_stock_apex_checkpoint if apex_mode else inspect_stock_defaults)
     result=parser(log.read_bytes(),fingerprint,odm_absent=odm_absent)
     if not observed:
         raise ValueError("Fingerprint checkpoint not observed live")
@@ -559,7 +624,7 @@ def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=Fal
             "guest_shutdown_graceful_verified":False}
 
 
-def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,policy_root,inputs,scratch,source,access,prior,intake,*,apex_control=None):
+def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,policy_root,inputs,scratch,source,access,prior,intake,*,apex_control=None,file_context_control=None):
     import subprocess
     import tempfile
     from r800_wear51_init_payload import (SIZE,INIT_LIST_CONFIG,STOCK_TOKEN,STOCK_PROPERTY_TOKEN,
@@ -628,6 +693,21 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
         if pins!=prior["original_property_context_sha256"]:
             raise ValueError("Original split property contexts changed")
         extras={"galwear-init-policy.list":manifest,"linkerconfig/ld.config.txt":INIT_LIST_CONFIG.encode("ascii"),**context_extras}
+        if file_context_control is not None:
+            if (apex_control is None or
+                    file_context_control["status"]!="VIRT_WEAR51_ORIGINAL_EXTRA_FILESYSTEMS_RESTORECON_ENTRY_ONLY" or
+                    file_context_control["source_sha"]!=source or file_context_control["image_sha256"]!=pin or
+                    file_context_control["policy_sha256"]!=sha(policy) or file_context_control["kernel_sha256"]!=kpin or
+                    file_context_control["config_sha256"]!=cfg["config_sha256"] or
+                    file_context_control["original_restorecon_entry_observed"] is not True or
+                    file_context_control["disk_hash_unchanged"] is not True):
+                raise ValueError("Matching restorecon control required")
+            file_extras,file_pins=stock_file_context_inputs(inventory,policy_root)
+            if file_pins["plat_file_contexts"]!=contexts["platform_file_contexts_sha256"]:
+                raise ValueError("Platform file contexts identity mismatch")
+            extras.update(file_extras)
+            result.update(original_file_context_sha256=file_pins,original_file_context_archive_verified=True,
+                          file_context_layout="root-ramdisk-fallback",property_socket_platform_rules_verified=True)
         pid1=inputs/("policy-pid1-stock-apex" if apex_control is not None else "policy-pid1-stock-defaults")
         archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",policy,extras)
         with tempfile.TemporaryDirectory(prefix="stock-defaults-",dir=scratch) as temp:
@@ -639,6 +719,8 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
             args[args.index("-append")+1]+=" "+" ".join((STOCK_TOKEN,STOCK_PROPERTY_TOKEN,STOCK_DEFAULTS_TOKEN))
             if apex_control is not None:
                 args[args.index("-append")+1]+=" "+STOCK_APEX_TOKEN
+            if file_context_control is not None:
+                args[args.index("-append")+1]+=" "+STOCK_FILE_CONTEXT_TOKEN
             result.update(image_sha256=pin,base_image_sha256=derived["base_image_sha256"],
                           kernel_sha256=kpin,config_sha256=cfg["config_sha256"],policy_sha256=sha(policy),
                           init_sha256=init_sha,archive_sha256=sha(archive),
@@ -647,7 +729,8 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
                           first_stage_original_verified=False,guest_launch_attempted=True)
             try:
                 observed=observe_stock_defaults(args,log,fingerprint,odm_absent=stock_odm_absent(intake,inventory),
-                                                apex_mode=apex_control is not None)
+                                                apex_mode=apex_control is not None,
+                                                file_context_mode=file_context_control is not None)
             finally:
                 if log.is_file():
                     result["console_tail"]=log.read_bytes()[-16384:].decode("utf-8","replace")
@@ -658,7 +741,11 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
                     stock_property_inputs(intake,policy_root,inventory)!=(context_extras,pins)):
                 raise ValueError("Stock defaults inputs changed")
             checkout_sha(source)
-            result.update(observed,status=("VIRT_WEAR51_ORIGINAL_EXTRA_FILESYSTEMS_RESTORECON_ENTRY_ONLY"
+            if file_context_control is not None and stock_file_context_inputs(inventory,policy_root)!=(file_extras,file_pins):
+                raise ValueError("Original file context inputs changed")
+            result.update(observed,status=("VIRT_WEAR51_ORIGINAL_POST_PROPERTY_SERVICE_CHECKPOINT_ONLY"
+                          if file_context_control is not None else
+                          "VIRT_WEAR51_ORIGINAL_EXTRA_FILESYSTEMS_RESTORECON_ENTRY_ONLY"
                           if apex_control is not None else "VIRT_WEAR51_ORIGINAL_DONOR_FINGERPRINT_DERIVATION_ONLY"))
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)

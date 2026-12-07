@@ -90,3 +90,36 @@ class TestBootDefaults(unittest.TestCase):
                         good.replace(RESTORECON_ENTRY,b"init: InitFatalReboot: signal 6\n"+RESTORECON_ENTRY)):
                 with self.assertRaises(ValueError):
                     inspect_stock_apex_checkpoint(bad,fp)
+
+
+    def test_post_service_checkpoint_is_not_socket_readiness(self):
+        from unittest.mock import patch
+        from r800_wear51_boot_defaults import (inspect_stock_post_service,RESTORECON_ENTRY,
+            STOCK_FILE_CONTEXT_TOKEN,POST_SERVICE_DONE,POST_SERVICE_FAIL)
+        cmd=b"Kernel command line: "+STOCK_FILE_CONTEXT_TOKEN.encode()+b"\n"
+        start=cmd+RESTORECON_ENTRY+b"\n"
+        with patch("r800_wear51_boot_defaults.inspect_stock_apex_checkpoint",return_value={"android_init_started":True}):
+            for marker in (POST_SERVICE_DONE,POST_SERVICE_FAIL+b": No such file or directory"):
+                result=inspect_stock_post_service(start+marker+b"\n","fixture")
+                self.assertTrue(result["original_start_property_service_return_observed"])
+                self.assertFalse(result["property_service_ready_verified"])
+            for bad in (start,start+POST_SERVICE_DONE+b"\n"+POST_SERVICE_DONE+b"\n",
+                        start+b"init: start_property_service socket creation failed: Permission denied\n"+POST_SERVICE_DONE+b"\n",
+                        start+b"selinux: No path given to file labeling backend\n"+POST_SERVICE_DONE+b"\n",
+                        start+b"init: epoll_ctl failed to add fd: Bad file descriptor\n"+POST_SERVICE_DONE+b"\n",
+                        cmd+POST_SERVICE_DONE+b"\n"+RESTORECON_ENTRY+b"\n"):
+                with self.assertRaises(ValueError):
+                    inspect_stock_post_service(bad,"fixture")
+
+    def test_empty_original_file_context_is_not_invented(self):
+        from r800_wear51_property_intake import file_context_member
+        from r800_wear51_sm_labeled_image import sha
+        path="/etc/selinux/product_file_contexts"
+        row={"bytes":0,"sha256":sha(b""),"status":"ORIGINAL_EMPTY_TEXT_ONLY",
+             "entry":{"bytes":0,"type":"regular","inode":82}}
+        record={"status":"ORIGINAL_PARTITION_POLICY_METADATA_ONLY",
+                "roots":{"/etc/selinux":{"members":{path:row}}}}
+        self.assertEqual(file_context_member(record,"product"),(path,row))
+        row["sha256"]="a"*64
+        with self.assertRaises(ValueError):
+            file_context_member(record,"product")
