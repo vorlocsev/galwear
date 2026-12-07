@@ -123,6 +123,26 @@ class TestBootDefaults(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     inspect_stock_post_service(bad,"fixture")
 
+    def test_boot_script_missing_checkpoint_is_not_parse_success(self):
+        from unittest.mock import patch
+        from r800_wear51_boot_defaults import (inspect_stock_boot_script,POST_SERVICE_DONE,
+            BOOT_SCRIPT_PARSE,BOOT_SCRIPT_MISSING)
+        fork=b"init: Forked subcontext for 'u:r:vendor_init:s0' with pid 31"
+        good=b"\n".join((POST_SERVICE_DONE,fork,BOOT_SCRIPT_PARSE,BOOT_SCRIPT_MISSING))+b"\n"
+        with patch("r800_wear51_boot_defaults.inspect_stock_post_service",return_value={"android_init_started":True}):
+            result=inspect_stock_boot_script(good,"fixture")
+            self.assertTrue(result["original_boot_script_missing_observed"])
+            self.assertEqual(result["original_vendor_subcontext_pid"],31)
+            self.assertFalse(result["original_boot_script_parsed_verified"])
+            self.assertFalse(result["property_service_ready_verified"])
+            for bad in (good.replace(fork,b""),good.replace(b"pid 31",b"pid 1"),
+                        good.replace(BOOT_SCRIPT_MISSING,b""),good+BOOT_SCRIPT_MISSING+b"\n",
+                        good.replace(BOOT_SCRIPT_PARSE,BOOT_SCRIPT_MISSING),
+                        good.replace(BOOT_SCRIPT_PARSE,b"init: InitFatalReboot: signal 6\n"+BOOT_SCRIPT_PARSE),
+                        b"\n".join((POST_SERVICE_DONE,BOOT_SCRIPT_PARSE,fork,BOOT_SCRIPT_MISSING))):
+                with self.assertRaises(ValueError):
+                    inspect_stock_boot_script(bad,"fixture")
+
     def test_empty_original_file_context_is_not_invented(self):
         from r800_wear51_property_intake import file_context_member
         from r800_wear51_sm_labeled_image import sha

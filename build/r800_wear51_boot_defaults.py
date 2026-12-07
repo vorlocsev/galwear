@@ -599,7 +599,37 @@ def inspect_stock_post_service(log,fingerprint,*,odm_absent=False):
             "restorecon_completed_verified":False,"safe_to_flash":False}
 
 
-def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=False,file_context_mode=False):
+BOOT_SCRIPT_PARSE=b"init: Parsing file /system/etc/init/hw/init.rc..."
+BOOT_SCRIPT_MISSING=b"init: Unable to read config file '/system/etc/init/hw/init.rc': open() failed: No such file or directory"
+VENDOR_SUBCONTEXT=re.compile(rb"init: Forked subcontext for 'u:r:vendor_init:s0' with pid ([1-9][0-9]{0,8})")
+
+
+def inspect_stock_boot_script(log,fingerprint,*,odm_absent=False):
+    from r800_wear51_init_payload import stock_init_fatal
+    result=inspect_stock_post_service(log,fingerprint,odm_absent=odm_absent)
+    lines=[re.sub(rb"^\[\s*[0-9]+\.[0-9]+\]\s*",b"",x)
+           for x in log.replace(b"\r\n",b"\n").splitlines()]
+    forks=[(i,VENDOR_SUBCONTEXT.fullmatch(x)) for i,x in enumerate(lines)
+           if x.startswith(b"init: Forked subcontext for 'u:r:vendor_init:s0'")]
+    if (lines.count(POST_SERVICE_DONE)!=1 or len(forks)!=1 or not forks[0][1] or
+            int(forks[0][1].group(1))<=1 or lines.count(BOOT_SCRIPT_PARSE)!=1 or
+            lines.count(BOOT_SCRIPT_MISSING)!=1 or not
+            lines.index(POST_SERVICE_DONE)<forks[0][0]<lines.index(BOOT_SCRIPT_PARSE)<lines.index(BOOT_SCRIPT_MISSING)):
+        raise ValueError("Original missing boot script checkpoint not established")
+    stop=lines.index(BOOT_SCRIPT_MISSING)
+    if any(stock_init_fatal(x) for x in lines[:stop]):
+        raise ValueError("Fatal init error before boot script checkpoint")
+    return {**result,"original_vendor_subcontext_fork_log_verified":True,
+            "original_vendor_subcontext_pid":int(forks[0][1].group(1)),
+            "original_boot_script_parse_attempt_observed":True,
+            "original_boot_script_missing_observed":True,
+            "original_boot_script_path":"/system/etc/init/hw/init.rc",
+            "original_boot_script_parsed_verified":False,
+            "vendor_init_runtime_verified":False,
+            "property_service_ready_verified":False,"safe_to_flash":False}
+
+
+def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=False,file_context_mode=False,boot_script_mode=False):
     import time
     import subprocess
     from r800_qemu_system_init import MAX_LOG
@@ -607,6 +637,8 @@ def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=Fal
     marker=RESTORECON_ENTRY if apex_mode else FINGERPRINT_PREFIX+fingerprint.encode("ascii")+b"'"
     if args.count("-nic")!=1 or args[args.index("-nic")+1]!="none" or args.count("-blockdev")!=1:
         raise ValueError("Stock defaults require isolated single-disk VM")
+    if boot_script_mode and not file_context_mode:
+        raise ValueError("Boot script diagnostic requires original file contexts")
     deadline=time.monotonic()+25
     observed=False
     stopped=False
@@ -618,7 +650,8 @@ def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=Fal
                     raise ValueError("Stock defaults console exceeds bound")
                 raw=log.read_bytes().replace(b"\r\n",b"\n")
                 complete=[re.sub(rb"^\[\s*[0-9]+\.[0-9]+\]\s*",b"",x) for x in raw.split(b"\n")[:-1]]
-                observed=any(post_service_marker(x) for x in complete) if file_context_mode else marker in complete
+                observed=(BOOT_SCRIPT_MISSING in complete if boot_script_mode else
+                          any(post_service_marker(x) for x in complete) if file_context_mode else marker in complete)
                 if observed or any(stock_init_fatal(x) for x in complete) or proc.poll() is not None or time.monotonic()>=deadline:
                     break
                 time.sleep(0.02)
@@ -630,15 +663,16 @@ def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=Fal
             if log.stat().st_size>MAX_LOG:
                 stream.truncate(MAX_LOG)
                 raise ValueError("Stock defaults console exceeded bound; truncated")
-    parser=inspect_stock_post_service if file_context_mode else (inspect_stock_apex_checkpoint if apex_mode else inspect_stock_defaults)
+    parser=(inspect_stock_boot_script if boot_script_mode else inspect_stock_post_service if file_context_mode
+            else inspect_stock_apex_checkpoint if apex_mode else inspect_stock_defaults)
     result=parser(log.read_bytes(),fingerprint,odm_absent=odm_absent)
     if not observed:
-        raise ValueError("Fingerprint checkpoint not observed live")
+        raise ValueError("Requested stock init checkpoint not observed live")
     return {**result,"host_stopped_vm_after_observation":stopped,
             "guest_shutdown_graceful_verified":False}
 
 
-def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,policy_root,inputs,scratch,source,access,prior,intake,*,apex_control=None,file_context_control=None):
+def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,policy_root,inputs,scratch,source,access,prior,intake,*,apex_control=None,file_context_control=None,boot_script_control=None):
     import subprocess
     import tempfile
     from r800_wear51_init_payload import (SIZE,INIT_LIST_CONFIG,STOCK_TOKEN,STOCK_PROPERTY_TOKEN,
@@ -722,6 +756,15 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
             extras.update(file_extras)
             result.update(original_file_context_sha256=file_pins,original_file_context_archive_verified=True,
                           file_context_layout="root-ramdisk-fallback",property_socket_platform_rules_verified=True)
+        if boot_script_control is not None:
+            if (file_context_control is None or boot_script_control["status"]!="VIRT_WEAR51_ORIGINAL_POST_PROPERTY_SERVICE_CHECKPOINT_ONLY" or
+                    boot_script_control["source_sha"]!=source or boot_script_control["image_sha256"]!=pin or
+                    boot_script_control["kernel_sha256"]!=kpin or boot_script_control["config_sha256"]!=cfg["config_sha256"] or
+                    boot_script_control["policy_sha256"]!=sha(policy) or boot_script_control["original_file_context_sha256"]!=file_pins or
+                    any(boot_script_control.get(k) is not True for k in ("original_mount_namespaces_done_observed",
+                        "original_property_socket_creation_logs_verified","disk_hash_unchanged")) or
+                    boot_script_control["safe_to_flash"] is not False):
+                raise ValueError("Matching post-Property-Service control required")
         pid1=inputs/("policy-pid1-stock-apex" if apex_control is not None else "policy-pid1-stock-defaults")
         archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",policy,extras)
         with tempfile.TemporaryDirectory(prefix="stock-defaults-",dir=scratch) as temp:
@@ -744,7 +787,8 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
             try:
                 observed=observe_stock_defaults(args,log,fingerprint,odm_absent=stock_odm_absent(intake,inventory),
                                                 apex_mode=apex_control is not None,
-                                                file_context_mode=file_context_control is not None)
+                                                file_context_mode=file_context_control is not None,
+                                                boot_script_mode=boot_script_control is not None)
             finally:
                 if log.is_file():
                     result["console_tail"]=log.read_bytes()[-16384:].decode("utf-8","replace")
@@ -757,7 +801,9 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
             checkout_sha(source)
             if file_context_control is not None and stock_file_context_inputs(inventory,policy_root)!=(file_extras,file_pins):
                 raise ValueError("Original file context inputs changed")
-            result.update(observed,status=("VIRT_WEAR51_ORIGINAL_POST_PROPERTY_SERVICE_CHECKPOINT_ONLY"
+            result.update(observed,status=("VIRT_WEAR51_ORIGINAL_BOOT_SCRIPT_MISSING_CHECKPOINT_ONLY"
+                          if boot_script_control is not None else
+                          "VIRT_WEAR51_ORIGINAL_POST_PROPERTY_SERVICE_CHECKPOINT_ONLY"
                           if file_context_control is not None else
                           "VIRT_WEAR51_ORIGINAL_EXTRA_FILESYSTEMS_RESTORECON_ENTRY_ONLY"
                           if apex_control is not None else "VIRT_WEAR51_ORIGINAL_DONOR_FINGERPRINT_DERIVATION_ONLY"))
