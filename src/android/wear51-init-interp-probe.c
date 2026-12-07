@@ -111,7 +111,7 @@ static int verify_sigchld(int logfd)
     if (child<0) { close(ep); close(fd); return 5; }
     if (!child) _exit(0);
     struct epoll_event ready={0};
-    int n=epoll_wait(ep,&ready,2000);
+    int n=epoll_wait(ep,&ready,1,2000);
     struct signalfd_siginfo info={0};
     ssize_t got=read(fd,&info,sizeof(info));
     int status=0;
