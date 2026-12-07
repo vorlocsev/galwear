@@ -356,6 +356,44 @@ class TestPropertyIntake(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     inspect_stock_property_progress(bad)
 
+    def test_stock_property_optional_odm_requires_donor_absence_and_checkpoint_order(self):
+        from unittest.mock import patch
+        from r800_wear51_init_payload import (inspect_stock_property_progress,stock_odm_absent,
+                                                STOCK_ENTRY,STOCK_PROPERTY_TOKEN,ODM_MISSING)
+        pins={"source_sha":"fixture","factory_sha256":"factory"}
+        inventory={**pins,"partitions":{k+"_a":{} for k in ("system","system_ext","vendor","product")}}
+        intake={**pins,"status":"ORIGINAL_INIT_PROPERTY_INPUTS_STATIC_ONLY",
+                "property_contexts":{k:{} for k in ("system","system_ext","vendor","product")}}
+        self.assertTrue(stock_odm_absent(intake,inventory))
+        with self.assertRaises(ValueError):
+            stock_odm_absent(intake,{**inventory,"partitions":{**inventory["partitions"],"odm_a":{}}})
+        with self.assertRaises(ValueError):
+            stock_odm_absent(intake,{**inventory,"partitions":{"system_a":{}}})
+        cmd=b"Kernel command line: "+STOCK_PROPERTY_TOKEN.encode()+b"\n"
+        entry=STOCK_ENTRY+b"\n"
+        progress=b"init: Couldn't load property file '/system/build.prop': open() failed: No such file or directory\n"
+        apex=b'init: mount("tmpfs", "/apex", "tmpfs", MS_NOEXEC | MS_NOSUID | MS_NODEV, "mode=0755,uid=0,gid=0") failed.: No such file or directory\n'
+        fatal=b"init: InitFatalReboot: signal 6\n"
+        good=cmd+entry+ODM_MISSING+b"\n"+progress+apex+fatal
+        with patch("r800_wear51_init_payload.inspect_stock_init_entry",return_value={
+                "android_init_started":True,"post_entry_failure_observed":True}):
+            result=inspect_stock_property_progress(good,odm_absent=True)
+            self.assertTrue(result["original_property_boot_defaults_checkpoint_verified"])
+            self.assertTrue(result["optional_odm_context_missing_observed"])
+            self.assertTrue(result["post_property_checkpoint_failure_observed"])
+            self.assertTrue(result["apex_mountpoint_missing_observed"])
+            self.assertFalse(result["property_service_ready_verified"])
+            with self.assertRaises(ValueError):
+                inspect_stock_property_progress(good)
+            for bad in (good.replace(ODM_MISSING,ODM_MISSING.replace(b"odm_",b"vendor_")),
+                        good.replace(ODM_MISSING,ODM_MISSING.replace(b"No such file or directory",b"Permission denied")),
+                        good.replace(progress,fatal+progress),
+                        good.replace(ODM_MISSING,ODM_MISSING+b"\n"+ODM_MISSING),
+                        cmd+entry+progress+ODM_MISSING+b"\n",
+                        cmd+entry+b"init: Failed to initialize property area\n"+progress):
+                with self.assertRaises(ValueError):
+                    inspect_stock_property_progress(bad,odm_absent=True)
+
     def test_property_symbol_contract_does_not_claim_runtime(self):
         init={"abi":"arm","symbol_imports":[{"name":"__system_property_area_init"},{"name":"unrelated"}]}
         libc={"abi":"arm","soname":"libc.so","symbol_exports":[{"name":n} for n in m.PROPERTY_AREA_APIS]}

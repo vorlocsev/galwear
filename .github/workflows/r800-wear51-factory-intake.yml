@@ -1451,7 +1451,7 @@ jobs:
           for key in ("original_property_boot_defaults_checkpoint_verified","original_property_area_init_returned",
                       "original_property_context_archive_verified","disk_hash_unchanged"):
               assert result[key] is True,key
-          for key in ("prebuilt_property_area_injected","property_area_contents_verified","property_service_ready_verified",
+          for key in ("prebuilt_property_area_injected","property_area_contents_verified","original_build_prop_loaded_verified","property_service_ready_verified",
                       "full_android_boot_verified","safe_to_flash"):
               assert result[key] is False,key
           PY
