@@ -2,6 +2,12 @@
  * Synthetic ARM32 PIE; exercise the original bootstrap PT_INTERP, not Android init.
  */
 #include <elf.h>
+#include <errno.h>
+#include <signal.h>
+#include <stdint.h>
+#include <sys/signalfd.h>
+#include <sys/epoll.h>
+#include <sys/wait.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
@@ -77,6 +83,49 @@ static int verify_members(int logfd,char *manifest)
     return emit(logfd,end);
 }
 
+/* Observe the real ARM32 signalfd and epoll ABI in the init domain.
+ * A short-lived child generates SIGCHLD; no donor service is started. */
+static int verify_sigchld(int logfd)
+{
+    sigset_t mask,old;
+    struct sigaction action={0};
+    action.sa_handler=SIG_DFL;
+    action.sa_flags=SA_NOCLDSTOP;
+    if (sigemptyset(&action.sa_mask) || sigaction(SIGCHLD,&action,NULL) ||
+        sigemptyset(&mask) || sigaddset(&mask,SIGCHLD) ||
+        sigprocmask(SIG_BLOCK,&mask,&old)) return 1;
+    int fd=signalfd(-1,&mask,SFD_CLOEXEC|SFD_NONBLOCK);
+    if (fd<0) {
+        char message[128];
+        snprintf(message,sizeof(message),"r800-init-interp: signalfd=FAIL errno=%d",errno);
+        emit(logfd,message);
+        return 2;
+    }
+    int ep=epoll_create1(EPOLL_CLOEXEC);
+    if (ep<0) { close(fd); return 3; }
+    struct epoll_event event={.events=EPOLLIN|EPOLLPRI,.data.u32=0x52383030};
+    if (epoll_ctl(ep,EPOLL_CTL_ADD,fd,&event)) {
+        close(ep); close(fd); return 4;
+    }
+    pid_t child=fork();
+    if (child<0) { close(ep); close(fd); return 5; }
+    if (!child) _exit(0);
+    struct epoll_event ready={0};
+    int n=epoll_wait(ep,&ready,2000);
+    struct signalfd_siginfo info={0};
+    ssize_t got=read(fd,&info,sizeof(info));
+    int status=0;
+    pid_t reaped=waitpid(child,&status,0);
+    int bad=(n!=1 || !(ready.events&EPOLLIN) || ready.data.u32!=0x52383030 ||
+             got!=(ssize_t)sizeof(info) || info.ssi_signo!=SIGCHLD ||
+             info.ssi_pid!=(uint32_t)child || info.ssi_code!=CLD_EXITED ||
+             info.ssi_status!=0 || reaped!=child || !WIFEXITED(status) || WEXITSTATUS(status));
+    if (close(ep) || close(fd) || sigprocmask(SIG_SETMASK,&old,NULL) || bad ||
+        !exact("/proc/self/attr/current","u:r:init:s0") ||
+        !exact("/sys/fs/selinux/enforce","1")) return 6;
+    return emit(logfd,"r800-init-interp: sigchld=PASS signalfd=1 epoll=1 reap=1 arm32=1 enforcing=1");
+}
+
 int main(int argc,char **argv)
 {
     if (argc!=3 || strcmp(argv[1],"--bootstrap-interp-pid1") || getpid()!=1 ||
@@ -131,6 +180,7 @@ int main(int argc,char **argv)
     }
     int bad=ferror(maps);
     if (fclose(maps) || bad || base_match!=1 || !linker_exec || !libc_exec) return 16;
+    if (verify_sigchld(logfd)) return 34;
     if (emit(logfd,"r800-init-interp: PASS pid=1 arm32=1 at-base=1 linker-map=1 libc-map=1 domain=init enforcing=1")) return 30;
     const struct timespec delay={5,0};
     for (unsigned seq=1;seq!=0;) {

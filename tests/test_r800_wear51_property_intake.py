@@ -300,16 +300,20 @@ class TestPropertyIntake(unittest.TestCase):
         access=b"r800-init-policy: PASS labels=38 files=33 bytes=9505516 domain=init enforcing=1\n"
         transition=b"\n".join(TRANSITION_MARKERS)+b"\n"
         marker=INTERP_MARKER+b"\n"
-        good=mount+early+transition+late+access+marker
+        sig=b"r800-init-interp: sigchld=PASS signalfd=1 epoll=1 reap=1 arm32=1 enforcing=1\n"
+        good=mount+early+transition+late+access+sig+marker
         with patch("r800_wear51_init_payload.inspect_policy_transport",return_value={"enforcing_verified":True}):
             result=inspect_guest_interp(good,{})
             self.assertTrue(result["original_interpreter_mapping_verified"])
             self.assertTrue(result["diagnostic_pid1_verified"])
+            self.assertTrue(result["arm32_signalfd_epoll_sigchld_verified"])
             self.assertFalse(result["android_init_started"])
-            for bad in (good.replace(marker,b""),good.replace(b"at-base=1",b"at-base=0"),
+            for bad in (good.replace(marker,b""),good.replace(sig,b""),good.replace(b"signalfd=1",b"signalfd=0"),
+                        good.replace(b"at-base=1",b"at-base=0"),
                         good.replace(b"libc-map=1",b"libc-map=0"),good.replace(b"pid=1",b"pid=2"),
-                        mount+transition+early+late+access+marker,
-                        mount+early+transition+late+access+b"r800-readonly-init: heartbeat 00000001\n"+marker,
+                        mount+transition+early+late+access+sig+marker,
+                        mount+early+transition+late+sig+access+marker,
+                        mount+early+transition+late+access+sig+b"r800-readonly-init: heartbeat 00000001\n"+marker,
                         good+marker,good+b"r800-init-linker: fork=PASS mode=list-only\n"):
                 with self.assertRaises(ValueError):
                     inspect_guest_interp(bad,{})

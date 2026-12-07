@@ -509,19 +509,21 @@ def inspect_guest_interp(log,report):
     prefix=b"r800-init-interp: "
     events=[line for line in lines if line.startswith(prefix)]
     expected=[prefix+b"devices=PASS null=1 urandom=1",
-              prefix+b"devices=verified null=1 urandom=1",INTERP_MARKER]
+              prefix+b"devices=verified null=1 urandom=1",
+              prefix+b"sigchld=PASS signalfd=1 epoll=1 reap=1 arm32=1 enforcing=1",INTERP_MARKER]
     access=[line for line in lines if line.startswith(b"r800-init-policy: PASS ")]
     mount=b"r800-init-policy: mount=PASS block-ro=1 ext4-ro=1 nosuid=1 nodev=1 noexec=0 same-inode=1 backing-noexec=1"
     if (events!=expected or len(access)!=1 or lines.count(mount)!=1 or
             any(lines.count(x)!=1 for x in TRANSITION_MARKERS) or
             not lines.index(mount)<lines.index(events[0])<lines.index(TRANSITION_MARKERS[0])<
-                lines.index(TRANSITION_MARKERS[-1])<lines.index(events[1])<lines.index(access[0])<lines.index(events[-1]) or
+                lines.index(TRANSITION_MARKERS[-1])<lines.index(events[1])<lines.index(access[0])<lines.index(events[2])<lines.index(events[-1]) or
             any(line.startswith(HEARTBEAT_PREFIX) for line in lines[:lines.index(events[-1])]) or
             any(line.startswith(b"r800-init-linker:") for line in lines)):
         raise ValueError("Incomplete original bootstrap PT_INTERP PID1 evidence")
     return {**result,"diagnostic_arm32_exec_verified":True,"diagnostic_pid1_verified":True,
             "original_interpreter_mapping_verified":True,
             "original_bootstrap_libc_mapping_verified":True,"auxv_at_base_verified":True,
+            "arm32_signalfd_epoll_sigchld_verified":True,
             "synthetic_linker_namespace":True,"namespace_resolution_verified":False,
             "full_init_symbol_resolution_verified":False,"backing_mount_noexec_verified":True,
             "canonical_exec_mount_verified":True,"original_init_main_executed":False,
