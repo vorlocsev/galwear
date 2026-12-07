@@ -523,6 +523,10 @@ def inspect_stock_apex_checkpoint(log,fingerprint,*,odm_absent=False):
 STOCK_FILE_CONTEXT_TOKEN="galwear.stock_file_contexts=1"
 POST_SERVICE_DONE=b"init: SetupMountNamespaces done"
 POST_SERVICE_FAIL=b"init: SetupMountNamespaces failed"
+PROPERTY_SOCKET_CREATED=(
+    b"init: Created socket '/dev/socket/property_service_for_system', mode 660, user 0, group 1000",
+    b"init: Created socket '/dev/socket/property_service', mode 666, user 0, group 0",
+)
 
 
 def stock_file_context_inputs(inventory,root):
@@ -577,7 +581,17 @@ def inspect_stock_post_service(log,fingerprint,*,odm_absent=False):
             raise ValueError("Failure before original post-service checkpoint")
     if any(b"start_property_service socket creation failed" in x for x in lines):
         raise ValueError("Mixed property service failure evidence")
+    # Require each exact stock-init creation message, not merely a later checkpoint.
+    # These are log observations, not live socket inode, label or protocol checks.
+    socket_lines=[(i,x) for i,x in enumerate(lines)
+                  if x.startswith(b"init: Created socket '/dev/socket/property_service")]
+    if (len(socket_lines)!=len(PROPERTY_SOCKET_CREATED) or
+            {x for _,x in socket_lines}!=set(PROPERTY_SOCKET_CREATED) or
+            any(not start<i<stop[0] for i,_ in socket_lines)):
+        raise ValueError("Original property socket creation logs missing or inconsistent")
     return {**result,"original_start_property_service_return_observed":True,
+            "original_property_socket_creation_logs_verified":True,
+            "original_property_socket_creation_logs":[x.decode("ascii") for _,x in socket_lines],
             "original_mount_namespace_checkpoint_log":lines[stop[0]].decode("utf-8","replace"),
             "original_mount_namespaces_done_observed":lines[stop[0]]==POST_SERVICE_DONE,
             "original_property_socket_runtime_labels_verified":False,

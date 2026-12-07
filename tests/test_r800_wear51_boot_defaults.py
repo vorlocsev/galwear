@@ -95,15 +95,27 @@ class TestBootDefaults(unittest.TestCase):
     def test_post_service_checkpoint_is_not_socket_readiness(self):
         from unittest.mock import patch
         from r800_wear51_boot_defaults import (inspect_stock_post_service,RESTORECON_ENTRY,
-            STOCK_FILE_CONTEXT_TOKEN,POST_SERVICE_DONE,POST_SERVICE_FAIL)
+            STOCK_FILE_CONTEXT_TOKEN,POST_SERVICE_DONE,POST_SERVICE_FAIL,PROPERTY_SOCKET_CREATED)
         cmd=b"Kernel command line: "+STOCK_FILE_CONTEXT_TOKEN.encode()+b"\n"
-        start=cmd+RESTORECON_ENTRY+b"\n"
+        prefix=cmd+RESTORECON_ENTRY+b"\n"
+        socket_logs=b"\n".join(PROPERTY_SOCKET_CREATED)+b"\n"
+        start=prefix+socket_logs
         with patch("r800_wear51_boot_defaults.inspect_stock_apex_checkpoint",return_value={"android_init_started":True}):
             for marker in (POST_SERVICE_DONE,POST_SERVICE_FAIL+b": No such file or directory"):
                 result=inspect_stock_post_service(start+marker+b"\n","fixture")
                 self.assertTrue(result["original_start_property_service_return_observed"])
+                self.assertTrue(result["original_property_socket_creation_logs_verified"])
+                self.assertFalse(result["original_property_socket_runtime_labels_verified"])
+                self.assertFalse(result["property_protocol_roundtrip_verified"])
                 self.assertFalse(result["property_service_ready_verified"])
-            for bad in (start,start+POST_SERVICE_DONE+b"\n"+POST_SERVICE_DONE+b"\n",
+            for bad in (start,prefix+POST_SERVICE_DONE+b"\n",
+                        prefix+PROPERTY_SOCKET_CREATED[0]+b"\n"+POST_SERVICE_DONE+b"\n",
+                        start.replace(b"mode 660",b"mode 666")+POST_SERVICE_DONE+b"\n",
+                        start.replace(b"group 1000",b"group 0")+POST_SERVICE_DONE+b"\n",
+                        start+PROPERTY_SOCKET_CREATED[0]+b"\n"+POST_SERVICE_DONE+b"\n",
+                        cmd+socket_logs+RESTORECON_ENTRY+b"\n"+POST_SERVICE_DONE+b"\n",
+                        prefix+POST_SERVICE_DONE+b"\n"+socket_logs,
+                        start+POST_SERVICE_DONE+b"\n"+POST_SERVICE_DONE+b"\n",
                         start+b"init: start_property_service socket creation failed: Permission denied\n"+POST_SERVICE_DONE+b"\n",
                         start+b"selinux: No path given to file labeling backend\n"+POST_SERVICE_DONE+b"\n",
                         start+b"init: epoll_ctl failed to add fd: Bad file descriptor\n"+POST_SERVICE_DONE+b"\n",

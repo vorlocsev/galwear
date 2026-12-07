@@ -1615,7 +1615,8 @@ jobs:
           print("WEAR51_ORIGINAL_INIT_POST_PROPERTY_SERVICE",json.dumps(result,sort_keys=True))
           assert result["status"]=="VIRT_WEAR51_ORIGINAL_POST_PROPERTY_SERVICE_CHECKPOINT_ONLY",result.get("reason")
           for key in ("original_start_property_service_return_observed","original_file_context_archive_verified",
-                      "property_socket_platform_rules_verified","disk_hash_unchanged"):
+                      "property_socket_platform_rules_verified","original_property_socket_creation_logs_verified",
+                      "disk_hash_unchanged"):
               assert result[key] is True,key
           for key in ("property_service_ready_verified","property_protocol_roundtrip_verified",
                       "original_property_socket_runtime_labels_verified","safe_to_flash"):
