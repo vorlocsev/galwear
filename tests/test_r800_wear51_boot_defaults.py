@@ -67,3 +67,26 @@ class TestBootDefaults(unittest.TestCase):
                         good+b"init: Couldn't load property file '/vendor/build.prop': missing\n"):
                 with self.assertRaises(ValueError):
                     inspect_stock_defaults(bad,fp,odm_absent=True)
+
+
+    def test_apex_checkpoint_requires_ordered_original_restorecon(self):
+        from unittest.mock import patch
+        from r800_wear51_boot_defaults import (inspect_stock_apex_checkpoint,DEFAULTS_MOUNT,APEX_ALIAS,
+            STOCK_APEX_TOKEN,RESTORECON_ENTRY,FINGERPRINT_PREFIX)
+        from r800_wear51_init_payload import STOCK_MOUNT
+        fp="google/r11btwifi/r11btwifi:15/BW1A.251005.003.W1/14124465:user/release-keys"
+        mark=FINGERPRINT_PREFIX+fp.encode()+b"'"
+        good=b"\n".join((b"Kernel command line: "+STOCK_APEX_TOKEN.encode(),DEFAULTS_MOUNT,
+                        APEX_ALIAS,STOCK_MOUNT,mark,RESTORECON_ENTRY))+b"\n"
+        with patch("r800_wear51_boot_defaults.inspect_stock_defaults",return_value={"android_init_started":True}):
+            result=inspect_stock_apex_checkpoint(good,fp)
+            self.assertTrue(result["original_restorecon_entry_observed"])
+            self.assertFalse(result["apex_packages_activated_verified"])
+            self.assertFalse(result["property_service_ready_verified"])
+            for bad in (good.replace(RESTORECON_ENTRY,b""),good+RESTORECON_ENTRY+b"\n",
+                        good.replace(APEX_ALIAS,b"bad"),good.replace(STOCK_APEX_TOKEN.encode(),b"other"),
+                        good.replace(mark,RESTORECON_ENTRY).replace(RESTORECON_ENTRY+b"\n"+RESTORECON_ENTRY,RESTORECON_ENTRY+b"\n"+mark),
+                        good.replace(RESTORECON_ENTRY,b'init: mount("tmpfs", "/apex", ...) failed.: Permission denied\n'+RESTORECON_ENTRY),
+                        good.replace(RESTORECON_ENTRY,b"init: InitFatalReboot: signal 6\n"+RESTORECON_ENTRY)):
+                with self.assertRaises(ValueError):
+                    inspect_stock_apex_checkpoint(bad,fp)

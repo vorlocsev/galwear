@@ -489,12 +489,43 @@ def inspect_stock_defaults(log,fingerprint,*,odm_absent=False):
             "apex_tmpfs_mounted_by_init":False,"property_service_ready_verified":False,"safe_to_flash":False}
 
 
-def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False):
+STOCK_APEX_TOKEN="galwear.stock_apex_prep=1"
+APEX_ALIAS=b"r800-stock-apex: bootstrap-mountpoint=PASS empty-alias=1 ro=1 noexec=1"
+RESTORECON_ENTRY=b"init: Running restorecon..."
+
+
+def inspect_stock_apex_checkpoint(log,fingerprint,*,odm_absent=False):
+    from r800_wear51_init_payload import STOCK_MOUNT,stock_init_fatal
+    result=inspect_stock_defaults(log,fingerprint,odm_absent=odm_absent)
+    lines=[re.sub(rb"^\[\s*[0-9]+\.[0-9]+\]\s*",b"",x)
+           for x in log.replace(b"\r\n",b"\n").splitlines()]
+    cmd=[x for x in lines if x.startswith(b"Kernel command line: ")]
+    marker=FINGERPRINT_PREFIX+fingerprint.encode("ascii")+b"'"
+    if (len(cmd)!=1 or cmd[0].split().count(STOCK_APEX_TOKEN.encode())!=1 or
+            [x for x in lines if x.startswith(b"r800-stock-apex:")]!=[APEX_ALIAS] or
+            lines.count(RESTORECON_ENTRY)!=1 or
+            not lines.index(DEFAULTS_MOUNT)<lines.index(APEX_ALIAS)<lines.index(STOCK_MOUNT)<
+                lines.index(marker)<lines.index(RESTORECON_ENTRY)):
+        raise ValueError("Original extra filesystem checkpoint not established")
+    stop=lines.index(RESTORECON_ENTRY)
+    if any(stock_init_fatal(x) or (x.startswith(b"init: mount(") and b"failed" in x)
+           for x in lines[lines.index(marker)+1:stop]):
+        raise ValueError("Mount or init failure before restorecon")
+    return {**result,"original_mount_extra_filesystems_return_observed":True,
+            "original_restorecon_entry_observed":True,
+            "stock_restorecon_log":RESTORECON_ENTRY.decode("ascii"),
+            "bootstrap_apex_mountpoint_alias_verified":True,
+            "apex_tmpfs_mounted_by_init":False,"apex_mount_table_verified":False,
+            "apex_packages_activated_verified":False,"restorecon_completed_verified":False,
+            "property_service_ready_verified":False,"safe_to_flash":False}
+
+
+def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=False):
     import time
     import subprocess
     from r800_qemu_system_init import MAX_LOG
     from r800_wear51_init_payload import stock_init_fatal
-    marker=FINGERPRINT_PREFIX+fingerprint.encode("ascii")+b"'"
+    marker=RESTORECON_ENTRY if apex_mode else FINGERPRINT_PREFIX+fingerprint.encode("ascii")+b"'"
     if args.count("-nic")!=1 or args[args.index("-nic")+1]!="none" or args.count("-blockdev")!=1:
         raise ValueError("Stock defaults require isolated single-disk VM")
     deadline=time.monotonic()+25
@@ -520,14 +551,15 @@ def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False):
             if log.stat().st_size>MAX_LOG:
                 stream.truncate(MAX_LOG)
                 raise ValueError("Stock defaults console exceeded bound; truncated")
-    result=inspect_stock_defaults(log.read_bytes(),fingerprint,odm_absent=odm_absent)
+    parser=inspect_stock_apex_checkpoint if apex_mode else inspect_stock_defaults
+    result=parser(log.read_bytes(),fingerprint,odm_absent=odm_absent)
     if not observed:
         raise ValueError("Fingerprint checkpoint not observed live")
     return {**result,"host_stopped_vm_after_observation":stopped,
             "guest_shutdown_graceful_verified":False}
 
 
-def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,policy_root,inputs,scratch,source,access,prior,intake):
+def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,policy_root,inputs,scratch,source,access,prior,intake,*,apex_control=None):
     import subprocess
     import tempfile
     from r800_wear51_init_payload import (SIZE,INIT_LIST_CONFIG,STOCK_TOKEN,STOCK_PROPERTY_TOKEN,
@@ -562,9 +594,29 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
                 prior["original_property_area_init_returned"] is not True or prior["disk_hash_unchanged"] is not True):
             raise ValueError("Same-head derived image and original property controls required")
         fingerprint=expected_fingerprint(partitions,derived,source)
+        if apex_control is not None:
+            if (apex_control["status"]!="VIRT_WEAR51_ORIGINAL_DONOR_FINGERPRINT_DERIVATION_ONLY" or
+                    apex_control["source_sha"]!=source or apex_control["image_sha256"]!=pin or
+                    apex_control["expected_donor_fingerprint"]!=fingerprint or
+                    apex_control["original_donor_fingerprint_derivation_observed"] is not True or
+                    apex_control["disk_hash_unchanged"] is not True or
+                    apex_control["property_service_ready_verified"] is not False):
+                raise ValueError("Same-head original fingerprint control required")
         verify_disk_pin(image,pin,SIZE)
         policy=verified_blob(inventory,policy_root)
-        verified_transition_contexts(inventory,policy_root)
+        contexts=verified_transition_contexts(inventory,policy_root)
+        if apex_control is not None:
+            from r800_wear51_policy_boot import exact_platform_rule
+            raw=(policy_root/"original-plat-file-contexts").read_bytes()
+            if sha(raw)!=contexts["platform_file_contexts_sha256"]:
+                raise ValueError("Original platform context identity mismatch")
+            for path in (b"/apex",b"/bootstrap-apex"):
+                exact_platform_rule(raw,path,b"u:object_r:apex_mnt_dir:s0",b"-d")
+            if derived["source_inode_labels"]["/apex"]["context"]!="u:object_r:apex_mnt_dir:s0":
+                raise ValueError("Original APEX inode type mismatch")
+            result.update(bootstrap_apex_alias_is_synthetic=True,
+                          bootstrap_apex_platform_rule_verified=True,
+                          platform_file_contexts_sha256=sha(raw))
         kernel=inputs/"compat-policy-block-kernel/arch/arm64/boot/Image"
         kpin=verify_baseline(inputs/"compat-policy-block-baseline.json",kernel)
         cfg=read_bounded_json(inputs/"compat-policy-block-kernel/virt-config-evidence.json")
@@ -576,7 +628,7 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
         if pins!=prior["original_property_context_sha256"]:
             raise ValueError("Original split property contexts changed")
         extras={"galwear-init-policy.list":manifest,"linkerconfig/ld.config.txt":INIT_LIST_CONFIG.encode("ascii"),**context_extras}
-        pid1=inputs/"policy-pid1-stock-defaults"
+        pid1=inputs/("policy-pid1-stock-apex" if apex_control is not None else "policy-pid1-stock-defaults")
         archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",policy,extras)
         with tempfile.TemporaryDirectory(prefix="stock-defaults-",dir=scratch) as temp:
             work=Path(temp)
@@ -585,6 +637,8 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
             verify_archive(cpio,archive)
             args=original_command(command(kernel,cpio,[{"name":"init_payload","path":image}]))
             args[args.index("-append")+1]+=" "+" ".join((STOCK_TOKEN,STOCK_PROPERTY_TOKEN,STOCK_DEFAULTS_TOKEN))
+            if apex_control is not None:
+                args[args.index("-append")+1]+=" "+STOCK_APEX_TOKEN
             result.update(image_sha256=pin,base_image_sha256=derived["base_image_sha256"],
                           kernel_sha256=kpin,config_sha256=cfg["config_sha256"],policy_sha256=sha(policy),
                           init_sha256=init_sha,archive_sha256=sha(archive),
@@ -592,7 +646,8 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
                           expected_donor_fingerprint=fingerprint,synthetic_linker_namespace=True,
                           first_stage_original_verified=False,guest_launch_attempted=True)
             try:
-                observed=observe_stock_defaults(args,log,fingerprint,odm_absent=stock_odm_absent(intake,inventory))
+                observed=observe_stock_defaults(args,log,fingerprint,odm_absent=stock_odm_absent(intake,inventory),
+                                                apex_mode=apex_control is not None)
             finally:
                 if log.is_file():
                     result["console_tail"]=log.read_bytes()[-16384:].decode("utf-8","replace")
@@ -603,7 +658,8 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
                     stock_property_inputs(intake,policy_root,inventory)!=(context_extras,pins)):
                 raise ValueError("Stock defaults inputs changed")
             checkout_sha(source)
-            result.update(observed,status="VIRT_WEAR51_ORIGINAL_DONOR_FINGERPRINT_DERIVATION_ONLY")
+            result.update(observed,status=("VIRT_WEAR51_ORIGINAL_EXTRA_FILESYSTEMS_RESTORECON_ENTRY_ONLY"
+                          if apex_control is not None else "VIRT_WEAR51_ORIGINAL_DONOR_FINGERPRINT_DERIVATION_ONLY"))
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
     return result

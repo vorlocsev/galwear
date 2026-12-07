@@ -1420,6 +1420,16 @@ static int init_disk_prepare(void)
         if (lstat(files[i],&a) || lstat(backing[i],&b) || !S_ISREG(a.st_mode) ||
             a.st_dev!=b.st_dev || a.st_ino!=b.st_ino) return 14;
     puts("r800-init-defaults: mounts=PASS vendor-ro=1 apex-ro=1 noexec=1 same-inode=1");
+#ifdef GALWEAR_WEAR51_INIT_APEX_PREP
+    /* Only a labelled empty mountpoint alias, never an activated APEX.
+     * The host verifies the exact donor platform rule for both paths. */
+    if (mkdir("/bootstrap-apex",0755) ||
+        mount(INIT_DISK "/apex","/bootstrap-apex",NULL,MS_BIND,NULL) ||
+        statvfs("/bootstrap-apex",&vfs) || (vfs.f_flag&expected)!=expected ||
+        lstat("/apex",&a) || lstat("/bootstrap-apex",&b) || !S_ISDIR(b.st_mode) ||
+        a.st_dev!=b.st_dev || a.st_ino!=b.st_ino) return 15;
+    puts("r800-stock-apex: bootstrap-mountpoint=PASS empty-alias=1 ro=1 noexec=1");
+#endif
 #endif
     fd=open("/galwear-init-policy.list",O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
     if (fd<0 || fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_size<=0 ||
@@ -1822,15 +1832,21 @@ int main(int argc, char **argv)
     if (close(platform) || pn<=0 || pn>=(ssize_t)sizeof(cmdline)-1) return 11;
     cmdline[pn]=0;
     char *save=NULL;
-    unsigned tokens=0,defaults_tokens=0;
+    unsigned tokens=0,defaults_tokens=0,apex_tokens=0;
     for (char *p=strtok_r(cmdline," \t\r\n",&save);p;p=strtok_r(NULL," \t\r\n",&save)) {
         if (!strcmp(p,"galwear.stock_init_entry=1")) ++tokens;
         if (!strcmp(p,"galwear.stock_init_defaults=1")) ++defaults_tokens;
+        if (!strcmp(p,"galwear.stock_apex_prep=1")) ++apex_tokens;
     }
 #ifdef GALWEAR_WEAR51_INIT_DEFAULTS
     if (defaults_tokens!=1) return 11;
 #else
     if (defaults_tokens) return 11;
+#endif
+#ifdef GALWEAR_WEAR51_INIT_APEX_PREP
+    if (apex_tokens!=1) return 11;
+#else
+    if (apex_tokens) return 11;
 #endif
     platform=open("/proc/device-tree/compatible",O_RDONLY|O_CLOEXEC);
     if (platform<0) return 11;
