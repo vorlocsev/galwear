@@ -1750,6 +1750,53 @@ jobs:
                       "android_init_started","property_service_ready_verified","safe_to_flash"):
               assert result[key] is False,key
           PY
+      - name: Stage original direct USB imports in a separate read-only EXT4
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_boot_defaults import stage_defaults_disk,verify_disk_pin
+          from r800_wear51_boot_script import SYSTEM_DIRECT_IMPORTS
+          from r800_wear51_init_payload import SIZE
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          load=lambda name:evidence_json(evidence/name,16*1024*1024)
+          source=os.environ["GITHUB_SHA"]
+          baseline=load("original-init-boot-script-disk.json")
+          access=load("original-init-boot-script-access.json")
+          baseline_path=root/"private-init-boot-script/init-defaults.ext4"
+          minimal=load("original-init-defaults-disk.json")
+          minimal_path=root/"private-init-defaults/init-defaults.ext4"
+          assert access["status"]=="VIRT_WEAR51_ORIGINAL_BOOT_SCRIPT_ENFORCING_ACCESS_ONLY"
+          assert access["source_sha"]==source and access["image_sha256"]==baseline["image_sha256"]
+          assert access["guest_original_boot_script_read_verified"] and access["disk_hash_unchanged"]
+          verify_disk_pin(baseline_path,baseline["image_sha256"],SIZE)
+          verify_disk_pin(minimal_path,minimal["image_sha256"],SIZE)
+          script=load("original-boot-script-intake.json")
+          imports=load("original-boot-script-imports.json")
+          result=stage_defaults_disk(root/"private-original-init/init-bootstrap.ext4",
+              load("original-init-payload.json"),load("original-boot-defaults-inputs.json"),
+              root/"private-boot-defaults",root/"private-init-direct-imports",source,
+              boot_script=(script,root/"private-boot-script-work/original"),
+              direct_imports=(imports,root/"private-boot-script-work/imports"))
+          verify_disk_pin(baseline_path,baseline["image_sha256"],SIZE)
+          verify_disk_pin(minimal_path,minimal["image_sha256"],SIZE)
+          assert result["status"]=="PRIVATE_ORIGINAL_INIT_DIRECT_IMPORTS_EXT4_READBACK_ONLY"
+          assert result["original_direct_imports_disk_readback_verified"] is True
+          assert result["direct_import_sha256"]=={k:v["sha256"] for k,v in imports["members"].items()}
+          assert set(result["members"])-set(baseline["members"])==set(SYSTEM_DIRECT_IMPORTS)
+          assert set(result["source_inode_labels"])-set(baseline["source_inode_labels"])==set(SYSTEM_DIRECT_IMPORTS)
+          assert all(result["members"][k]==v for k,v in baseline["members"].items())
+          assert all(result["source_inode_labels"][k]==v for k,v in baseline["source_inode_labels"].items())
+          assert not result["original_boot_script_parsed_verified"] and not result["import_closure_verified"] and not result["safe_to_flash"]
+          result["boot_script_control_disk_unchanged"]=True
+          result["minimal_control_disk_unchanged"]=True
+          (evidence/"original-init-direct-imports-disk.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_ORIGINAL_INIT_DIRECT_IMPORTS_DISK",json.dumps(result,sort_keys=True))
+          PY
       - name: Remove original and extracted binary images
         if: always()
         shell: bash
@@ -1802,6 +1849,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/original-boot-script-imports.json
             ${{ runner.temp }}/wear51-evidence/original-init-boot-script-disk.json
             ${{ runner.temp }}/wear51-evidence/original-init-boot-script-access.json
+            ${{ runner.temp }}/wear51-evidence/original-init-direct-imports-disk.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json

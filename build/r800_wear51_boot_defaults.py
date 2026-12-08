@@ -202,7 +202,7 @@ def verify_disk_pin(image,pin,size):
             raise ValueError("Private boot-default disk identity mismatch")
 
 
-def stage_defaults_disk(base_image,bootstrap,inputs,root,output,source,*,boot_script=None):
+def stage_defaults_disk(base_image,bootstrap,inputs,root,output,source,*,boot_script=None,direct_imports=None):
     """Clone the proven bootstrap disk; add only verified original inputs."""
     import shutil
     import subprocess
@@ -214,6 +214,8 @@ def stage_defaults_disk(base_image,bootstrap,inputs,root,output,source,*,boot_sc
     entries=defaults_entries(inputs)
     script_entries={}
     script_root=None
+    import_entries={}
+    import_root=None
     if boot_script is not None:
         from r800_wear51_boot_script import boot_script_entries
         script_report,script_root=boot_script
@@ -221,6 +223,15 @@ def stage_defaults_disk(base_image,bootstrap,inputs,root,output,source,*,boot_sc
         if set(script_entries)&(set(entries)|set(bootstrap["source_inode_labels"])):
             raise ValueError("Boot script paths overlap existing payload")
         entries.update(script_entries)
+    if direct_imports is not None:
+        if boot_script is None:
+            raise ValueError("Original main script required for direct imports")
+        from r800_wear51_boot_script import direct_import_entries
+        import_report,import_root=direct_imports
+        import_entries=direct_import_entries(import_report,import_root,script_report,bootstrap)
+        if set(import_entries)&(set(entries)|set(bootstrap["source_inode_labels"])):
+            raise ValueError("Direct import overlaps existing payload")
+        entries.update(import_entries)
     if (os.geteuid()==0 or bootstrap["source_sha"]!=source or inputs["source_sha"]!=source or
             bootstrap["factory_sha256"]!=inputs["factory_sha256"] or
             bootstrap["image_sha256"]!=inputs["bootstrap_image_sha256"] or
@@ -246,7 +257,7 @@ def stage_defaults_disk(base_image,bootstrap,inputs,root,output,source,*,boot_sc
         work=Path(temp)
         commands=[]
         for i,(path,row) in enumerate(sorted(entries.items(),key=lambda x:(x[0].count("/"),x[0]))):
-            member_root=script_root if path in script_entries else root
+            member_root=import_root if path in import_entries else script_root if path in script_entries else root
             raw=read_private(member_root,row["private_xattr"],row["xattr_sha256"],limit=256)
             if raw.rstrip(b"\0").decode("ascii")!=row["context"]:
                 raise ValueError("Private label identity mismatch")
@@ -297,8 +308,14 @@ def stage_defaults_disk(base_image,bootstrap,inputs,root,output,source,*,boot_sc
     checkout_sha(source)
     if boot_script is not None and boot_script_entries(script_report,script_root,bootstrap)!=script_entries:
         raise ValueError("Original boot script inputs changed")
-    return {"status":("PRIVATE_ORIGINAL_INIT_BOOT_SCRIPT_EXT4_READBACK_ONLY" if boot_script is not None else
+    if direct_imports is not None and direct_import_entries(import_report,import_root,script_report,bootstrap)!=import_entries:
+        raise ValueError("Original direct imports changed")
+    return {"status":("PRIVATE_ORIGINAL_INIT_DIRECT_IMPORTS_EXT4_READBACK_ONLY" if direct_imports is not None else
+                      "PRIVATE_ORIGINAL_INIT_BOOT_SCRIPT_EXT4_READBACK_ONLY" if boot_script is not None else
                       "PRIVATE_ORIGINAL_INIT_BOOT_DEFAULTS_EXT4_READBACK_ONLY"),
+            **({"original_direct_imports_disk_readback_verified":True,"import_closure_verified":False,
+                "direct_import_sha256":{k:v["sha256"] for k,v in import_entries.items()}}
+                if direct_imports is not None else {}),
             **({"original_boot_script_disk_readback_verified":True,"original_boot_script_parsed_verified":False,
                 "boot_script_sha256":script_report["sha256"]} if boot_script is not None else {}),
             "source_sha":source,"factory_sha256":inputs["factory_sha256"],

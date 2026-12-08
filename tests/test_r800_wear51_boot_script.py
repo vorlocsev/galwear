@@ -19,6 +19,8 @@ class BootScriptIntakeTests(unittest.TestCase):
         report=boot.lexical_hints(raw)
         self.assertEqual(report["literal_import_candidates"],["/system/etc/init/hw/init.usb.rc"])
         self.assertEqual(report["unresolved_import_directive_count"],3)
+        self.assertEqual(report["unresolved_single_token_import_candidates"],
+                         ["/vendor/etc/init/hw/init.$"+"{ro.hardware}.rc","/system/../vendor/init.rc"])
         self.assertEqual(report["literal_service_executable_candidates"],
                          [{"name":"servicemanager","executable":"/system/bin/servicemanager"}])
         self.assertFalse(report["import_closure_verified"])
@@ -112,6 +114,12 @@ class BootScriptIntakeTests(unittest.TestCase):
             self.assertEqual(report["main_unresolved_import_directive_count"],1)
             self.assertFalse(report["import_closure_verified"])
             self.assertFalse(report["safe_to_flash"])
+            entries=boot.direct_import_entries(report,root/"imports",main,main)
+            self.assertEqual(set(entries),set(boot.SYSTEM_DIRECT_IMPORTS))
+            for bad in ({**report,"main_rc_sha256":"a"*64},{**report,"members":{}},
+                        {**report,"root_import_deferred":[]},{**report,"import_closure_verified":True}):
+                with self.assertRaises(ValueError):
+                    boot.direct_import_entries(bad,root/"imports",main,main)
             for name in boot.SYSTEM_DIRECT_IMPORTS.values():
                 self.assertEqual((root/"imports"/name).read_bytes(),child)
                 self.assertEqual((root/"imports"/(name+".xattr")).read_bytes(),label)

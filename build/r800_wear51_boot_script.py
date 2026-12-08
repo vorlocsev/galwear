@@ -31,6 +31,7 @@ def lexical_hints(raw):
         raise ValueError("Boot script lexical budget exceeded")
     imports,services=[],[]
     unresolved_imports=0
+    unresolved_templates=[]
     continued=False
     for line in lines:
         previous=continued
@@ -45,12 +46,15 @@ def lexical_hints(raw):
                 imports.append(tokens[1])
             else:
                 unresolved_imports+=1
+                if not continued and len(tokens)==2 and len(tokens[1])<=512 and re.fullmatch(r"/[A-Za-z0-9_./@+${}:-]+",tokens[1]):
+                    unresolved_templates.append(tokens[1])
         elif tokens[0]=="service" and not continued and len(tokens)>=3:
             if re.fullmatch(r"[A-Za-z0-9_.@+-]{1,128}",tokens[1]) and literal_path(tokens[2]):
                 services.append({"name":tokens[1],"executable":tokens[2]})
         if len(imports)+len(services)+unresolved_imports>512:
             raise ValueError("Boot script directive budget exceeded")
     return {"literal_import_candidates":imports,"unresolved_import_directive_count":unresolved_imports,
+            "unresolved_single_token_import_candidates":unresolved_templates,
             "literal_service_executable_candidates":services,"lexical_hints_only":True,
             "import_closure_verified":False,"android_init_parser_verified":False}
 
@@ -215,5 +219,43 @@ def stage_direct_boot_imports(tool,image,scratch,output,source,system_pin,factor
             "main_rc_sha256":main["sha256"],"members":rows,"private_readback_verified":True,
             "root_import_deferred":[ROOT_IMPORT],
             "main_unresolved_import_directive_count":hints["unresolved_import_directive_count"],
+            "main_unresolved_single_token_import_candidates":hints["unresolved_single_token_import_candidates"],
             "import_closure_verified":False,"original_boot_script_parsed_verified":False,
             "property_service_ready_verified":False,"safe_to_flash":False}
+
+
+def direct_import_entries(report,root,main,bootstrap):
+    """Fixed, independently verified extension; no root or property expansion."""
+    from r800_wear51_boot_defaults import read_private
+    root=Path(root)
+    if (root.is_symlink() or not root.is_dir() or root.stat().st_mode&0o077 or
+            report["status"]!="PRIVATE_ORIGINAL_DIRECT_SYSTEM_RC_IMPORTS_ONLY" or
+            any(report[k]!=bootstrap[k] or report[k]!=main[k]
+                for k in ("source_sha","system_sha256","factory_sha256")) or
+            report["main_rc_sha256"]!=main["sha256"] or
+            report["root_import_deferred"]!=[ROOT_IMPORT] or
+            report["main_unresolved_import_directive_count"]!=main["unresolved_import_directive_count"] or
+            report["main_unresolved_single_token_import_candidates"]!=main["unresolved_single_token_import_candidates"] or
+            report["private_readback_verified"] is not True or
+            any(report.get(k) is not False for k in ("import_closure_verified",
+                "original_boot_script_parsed_verified","property_service_ready_verified","safe_to_flash")) or
+            set(report["members"])!=set(SYSTEM_DIRECT_IMPORTS) or
+            {p.name for p in root.iterdir()}!={name+suffix for name in SYSTEM_DIRECT_IMPORTS.values()
+                                                for suffix in ("",".xattr")}):
+        raise ValueError("Same-head original direct imports required")
+    entries={}
+    for path,name in SYSTEM_DIRECT_IMPORTS.items():
+        row=report["members"][path]
+        if type(row["bytes"]) is not int or not 0<row["bytes"]<=MAX_RC:
+            raise ValueError("Direct import size outside budget")
+        raw=read_private(root,name,row["sha256"],row["bytes"],limit=MAX_RC)
+        hints=lexical_hints(raw)
+        if any(row.get(k)!=v for k,v in hints.items()):
+            raise ValueError("Direct import lexical hints differ from original")
+        label=read_private(root,name+".xattr",row["xattr_sha256"],limit=256)
+        if (not re.fullmatch(r"u:object_r:[A-Za-z0-9_]+:s0",row["context"]) or
+                label.rstrip(b"\0").decode("ascii")!=row["context"]):
+            raise ValueError("Direct import label mismatch: "+path)
+        entries[path]={**{k:row[k] for k in ("bytes","sha256","context","xattr_sha256")},
+                       "mode":0o444,"private_file":name,"private_xattr":name+".xattr"}
+    return entries
