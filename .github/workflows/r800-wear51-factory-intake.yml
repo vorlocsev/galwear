@@ -440,6 +440,15 @@ jobs:
                       assert boot_script["safe_to_flash"] is False
                       (evidence/"original-boot-script-intake.json").write_text(json.dumps(boot_script,indent=2,sort_keys=True)+"\n")
                       print("WEAR51_ORIGINAL_BOOT_SCRIPT_INTAKE",json.dumps(boot_script,sort_keys=True))
+                      from r800_wear51_boot_script import stage_direct_boot_imports
+                      imports=stage_direct_boot_imports(tool,private,scratch,boot_script_root/"imports",
+                          source,pin,FACTORY_SHA256,boot_script,boot_script_root/"original")
+                      assert imports["status"]=="PRIVATE_ORIGINAL_DIRECT_SYSTEM_RC_IMPORTS_ONLY"
+                      assert imports["private_readback_verified"] is True
+                      assert imports["main_rc_sha256"]==boot_script["sha256"]
+                      assert not imports["import_closure_verified"] and not imports["safe_to_flash"]
+                      (evidence/"original-boot-script-imports.json").write_text(json.dumps(imports,indent=2,sort_keys=True)+"\n")
+                      print("WEAR51_ORIGINAL_BOOT_SCRIPT_IMPORTS",json.dumps(imports,sort_keys=True))
                       init_observation.update(inspect_init(tool,private,scratch))
                       init_observation["bootstrap_linker_probe"]=init_linker_probe(tool,private,scratch,init_observation,root/"qemu-noble")
                       from r800_wear51_init_payload import stage as stage_original_init
@@ -1790,6 +1799,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/original-init-post-property-service.json
             ${{ runner.temp }}/wear51-evidence/original-init-boot-script-missing.json
             ${{ runner.temp }}/wear51-evidence/original-boot-script-intake.json
+            ${{ runner.temp }}/wear51-evidence/original-boot-script-imports.json
             ${{ runner.temp }}/wear51-evidence/original-init-boot-script-disk.json
             ${{ runner.temp }}/wear51-evidence/original-init-boot-script-access.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json

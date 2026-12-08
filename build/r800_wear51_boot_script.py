@@ -158,3 +158,62 @@ def boot_script_manifest(bootstrap,derived,baseline,report,root):
             sum(row["bytes"] for row in expected_members.values())>48*1024**2):
         raise ValueError("Boot script guest manifest exceeds diagnostic budget")
     return result
+
+
+SYSTEM_DIRECT_IMPORTS={
+    "/system/etc/init/hw/init.usb.rc":"init.usb.rc",
+    "/system/etc/init/hw/init.usb.configfs.rc":"init.usb.configfs.rc",
+}
+ROOT_IMPORT="/init.environ.rc"
+
+
+def stage_direct_boot_imports(tool,image,scratch,output,source,system_pin,factory_pin,main,main_root):
+    """Retain exact direct system imports only, never expand properties or run rc."""
+    from r800_wear51_boot_defaults import read_private
+    checkout_sha(source)
+    if os.geteuid()==0 or not PIN.fullmatch(system_pin) or not PIN.fullmatch(factory_pin):
+        raise ValueError("Non-root private import intake and exact donor pins required")
+    root=Path(output)
+    if root.parent.is_symlink() or not root.parent.is_dir() or root.parent.stat().st_mode&0o077:
+        raise ValueError("Private import workspace required")
+    if (main["status"]!="PRIVATE_ORIGINAL_BOOT_SCRIPT_INTAKE_ONLY" or
+            main["source_sha"]!=source or main["system_sha256"]!=system_pin or
+            main["factory_sha256"]!=factory_pin or main["source_path"]!=BOOT_RC):
+        raise ValueError("Matching original boot script required")
+    boot_script_entries(main,main_root,main)
+    main_raw=read_private(main_root,"init.rc",main["sha256"],main["bytes"],limit=MAX_RC)
+    hints=lexical_hints(main_raw)
+    candidates=hints["literal_import_candidates"]
+    if (candidates!=main["literal_import_candidates"] or
+            hints["unresolved_import_directive_count"]!=main["unresolved_import_directive_count"] or
+            len(candidates)!=len(set(candidates)) or set(candidates)!=set(SYSTEM_DIRECT_IMPORTS)|{ROOT_IMPORT}):
+        raise ValueError("Unexpected direct boot import plan")
+    files,rows={},{}
+    for path,name in sorted(SYSTEM_DIRECT_IMPORTS.items()):
+        raw=ext4_member(tool,image,path,MAX_RC,scratch)
+        if raw is None:
+            raise ValueError("Exact direct system import missing: "+path)
+        context,label=read_original_xattr(tool,image,path,stat.S_IFREG,scratch)
+        if (not re.fullmatch(r"u:object_r:[A-Za-z0-9_]+:s0",context) or
+                label.rstrip(b"\0").decode("ascii")!=context):
+            raise ValueError("Original import context mismatch: "+path)
+        files[name]=raw
+        files[name+".xattr"]=label
+        rows[path]={"bytes":len(raw),"sha256":sha(raw),"context":context,"xattr_sha256":sha(label),
+                    **lexical_hints(raw)}
+    root.mkdir(mode=0o700,exist_ok=False)
+    for name,data in files.items():
+        target=root/name
+        with target.open("xb") as out:
+            out.write(data)
+        target.chmod(0o400)
+        if target.read_bytes()!=data:
+            raise ValueError("Private direct import readback mismatch")
+    checkout_sha(source)
+    return {"status":"PRIVATE_ORIGINAL_DIRECT_SYSTEM_RC_IMPORTS_ONLY",
+            "source_sha":source,"system_sha256":system_pin,"factory_sha256":factory_pin,
+            "main_rc_sha256":main["sha256"],"members":rows,"private_readback_verified":True,
+            "root_import_deferred":[ROOT_IMPORT],
+            "main_unresolved_import_directive_count":hints["unresolved_import_directive_count"],
+            "import_closure_verified":False,"original_boot_script_parsed_verified":False,
+            "property_service_ready_verified":False,"safe_to_flash":False}

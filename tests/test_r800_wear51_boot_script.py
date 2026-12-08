@@ -88,3 +88,40 @@ class BootScriptIntakeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 boot.stage_original_boot_script("debugfs","system.img",Path(tmp),root,"a"*40,"b"*64,"c"*64)
             self.assertFalse(root.exists())
+
+
+    def test_direct_system_imports_do_not_substitute_root_or_dynamic_imports(self):
+        raw=b"".join(("import "+path+"\n").encode() for path in
+                     [*boot.SYSTEM_DIRECT_IMPORTS,boot.ROOT_IMPORT])
+        raw+=b"import /vendor/etc/init/hw/init.$" b"{ro.hardware}.rc\n"
+        context="u:object_r:system_file:s0"
+        label=context.encode()+b"\0"
+        with tempfile.TemporaryDirectory() as tmp,patch.object(boot,"checkout_sha"), \
+                patch.object(boot.os,"geteuid",return_value=1000), \
+                patch.object(boot,"read_original_xattr",return_value=(context,label)):
+            root=Path(tmp)
+            with patch.object(boot,"ext4_member",return_value=raw):
+                main=boot.stage_original_boot_script("debugfs","system.img",root,root/"main","a"*40,"b"*64,"c"*64)
+            child=b"service usb /system/bin/usb\n"
+            with patch.object(boot,"ext4_member",return_value=child) as reader:
+                report=boot.stage_direct_boot_imports("debugfs","system.img",root,root/"imports",
+                    "a"*40,"b"*64,"c"*64,main,root/"main")
+            self.assertEqual({call.args[2] for call in reader.call_args_list},set(boot.SYSTEM_DIRECT_IMPORTS))
+            self.assertEqual(set(report["members"]),set(boot.SYSTEM_DIRECT_IMPORTS))
+            self.assertEqual(report["root_import_deferred"],[boot.ROOT_IMPORT])
+            self.assertEqual(report["main_unresolved_import_directive_count"],1)
+            self.assertFalse(report["import_closure_verified"])
+            self.assertFalse(report["safe_to_flash"])
+            for name in boot.SYSTEM_DIRECT_IMPORTS.values():
+                self.assertEqual((root/"imports"/name).read_bytes(),child)
+                self.assertEqual((root/"imports"/(name+".xattr")).read_bytes(),label)
+            with patch.object(boot,"ext4_member",return_value=None):
+                with self.assertRaises(ValueError):
+                    boot.stage_direct_boot_imports("debugfs","system.img",root,root/"missing",
+                        "a"*40,"b"*64,"c"*64,main,root/"main")
+            self.assertFalse((root/"missing").exists())
+            with patch.object(boot,"ext4_member") as reader:
+                with self.assertRaises(ValueError):
+                    boot.stage_direct_boot_imports("debugfs","system.img",root,root/"wrong",
+                        "a"*40,"d"*64,"c"*64,main,root/"main")
+                reader.assert_not_called()
