@@ -56,6 +56,27 @@ class BootScriptIntakeTests(unittest.TestCase):
                         {**result,"parent_inode_labels":{}},{**result,"sha256":"d"*64}):
                 with self.assertRaises(ValueError):
                     boot.boot_script_entries(bad,root,result)
+            baseline={"source_sha":result["source_sha"],"factory_sha256":result["factory_sha256"],
+                      "base_image_sha256":"a"*64,"image_sha256":"b"*64,"image_bytes":64*1024**2,
+                      "members":{},"source_inode_labels":{},"added_paths":[]}
+            candidate={**baseline,"image_sha256":"c"*64,
+                       "status":"PRIVATE_ORIGINAL_INIT_BOOT_SCRIPT_EXT4_READBACK_ONLY",
+                       "members":{boot.BOOT_RC:{k:entries[boot.BOOT_RC][k] for k in ("sha256","bytes","mode")}},
+                       "source_inode_labels":{p:{k:v[k] for k in ("context","xattr_sha256")} for p,v in entries.items()},
+                       "added_paths":sorted(entries),"boot_script_sha256":result["sha256"],
+                       "base_image_unchanged":True,"all_original_members_readback_verified":True,
+                       "original_boot_script_disk_readback_verified":True,"minimal_control_disk_unchanged":True,
+                       "android_init_started":False,"safe_to_flash":False,
+                       "original_boot_script_parsed_verified":False,"property_service_ready_verified":False}
+            with patch("r800_wear51_boot_defaults.defaults_manifest",return_value=b"/system u:object_r:system_file:s0 0 0755\n"):
+                manifest=boot.boot_script_manifest(result,candidate,baseline,result,root)
+                self.assertIn(boot.BOOT_RC.encode()+b" ",manifest)
+                for bad in ({**candidate,"members":{}},{**candidate,"added_paths":[]},
+                            {**candidate,"image_sha256":baseline["image_sha256"]},
+                            {**candidate,"minimal_control_disk_unchanged":False},
+                            {**candidate,"original_boot_script_parsed_verified":True}):
+                    with self.assertRaises(ValueError):
+                        boot.boot_script_manifest(result,bad,baseline,result,root)
             (root/"init.rc").chmod(0o600)
             with self.assertRaises(ValueError):
                 boot.boot_script_entries(result,root,result)

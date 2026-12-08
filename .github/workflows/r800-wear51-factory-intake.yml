@@ -1704,6 +1704,43 @@ jobs:
           (evidence/"original-init-boot-script-disk.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
           print("WEAR51_ORIGINAL_INIT_BOOT_SCRIPT_DISK",json.dumps(result,sort_keys=True))
           PY
+      - name: Read original init.rc in enforcing read-only QEMU guest without parsing
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_boot_defaults import experiment_defaults_access,verify_disk_pin
+          from r800_wear51_init_payload import SIZE
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          load=lambda name:evidence_json(evidence/name,16*1024*1024)
+          baseline=load("original-init-defaults-disk.json")
+          baseline_path=root/"private-init-defaults/init-defaults.ext4"
+          verify_disk_pin(baseline_path,baseline["image_sha256"],SIZE)
+          script=load("original-boot-script-intake.json")
+          result=experiment_defaults_access(root/"private-init-boot-script/init-defaults.ext4",
+              load("original-init-payload.json"),load("original-init-boot-script-disk.json"),
+              load("selinux-intake.json"),root/"private-property-guest",root/"system-guest",
+              root,os.environ["GITHUB_SHA"],load("original-init-property-progress.json"),
+              boot_script=(baseline,script,root/"private-boot-script-work/original",
+                           load("original-init-defaults-access.json")))
+          verify_disk_pin(baseline_path,baseline["image_sha256"],SIZE)
+          result["minimal_control_disk_unchanged"]=True
+          (evidence/"original-init-boot-script-access.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_ORIGINAL_INIT_BOOT_SCRIPT_ACCESS",json.dumps(result,sort_keys=True))
+          assert result["status"]=="VIRT_WEAR51_ORIGINAL_BOOT_SCRIPT_ENFORCING_ACCESS_ONLY",result.get("reason")
+          assert result["boot_script_sha256"]==script["sha256"]
+          for key in ("guest_original_boot_script_read_verified","guest_original_boot_script_label_verified",
+                      "guest_original_boot_script_parent_labels_verified","enforcing_verified",
+                      "mount_noexec_verified","disk_hash_unchanged","minimal_control_disk_unchanged"):
+              assert result[key] is True,key
+          for key in ("guest_original_boot_script_sha256_recomputed","original_boot_script_parsed_verified",
+                      "android_init_started","property_service_ready_verified","safe_to_flash"):
+              assert result[key] is False,key
+          PY
       - name: Remove original and extracted binary images
         if: always()
         shell: bash
@@ -1754,6 +1791,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/original-init-boot-script-missing.json
             ${{ runner.temp }}/wear51-evidence/original-boot-script-intake.json
             ${{ runner.temp }}/wear51-evidence/original-init-boot-script-disk.json
+            ${{ runner.temp }}/wear51-evidence/original-init-boot-script-access.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json

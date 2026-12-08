@@ -124,3 +124,37 @@ def boot_script_entries(report,root,bootstrap):
                 label.rstrip(b"\0").decode("ascii")!=row["context"]):
             raise ValueError("Original boot script label identity mismatch: "+path)
     return entries
+
+
+def boot_script_manifest(bootstrap,derived,baseline,report,root):
+    """Extend the validated baseline by exactly the privately retained script and parents."""
+    from r800_wear51_boot_defaults import defaults_manifest
+    base_manifest=defaults_manifest(bootstrap,baseline)
+    extra=boot_script_entries(report,root,bootstrap)
+    if set(extra)&set(baseline["source_inode_labels"]):
+        raise ValueError("Boot script overlaps baseline")
+    expected_members={**baseline["members"],**{
+        k:{field:v[field] for field in ("sha256","bytes","mode")}
+        for k,v in extra.items() if v["bytes"]}}
+    expected_labels={**baseline["source_inode_labels"],**{
+        k:{field:v[field] for field in ("context","xattr_sha256")} for k,v in extra.items()}}
+    if (derived["status"]!="PRIVATE_ORIGINAL_INIT_BOOT_SCRIPT_EXT4_READBACK_ONLY" or
+            any(derived[k]!=baseline[k] for k in ("source_sha","factory_sha256","base_image_sha256","image_bytes")) or
+            not PIN.fullmatch(derived["image_sha256"]) or derived["image_sha256"]==baseline["image_sha256"] or
+            derived["members"]!=expected_members or derived["source_inode_labels"]!=expected_labels or
+            derived["added_paths"]!=sorted(set(baseline["added_paths"])|set(extra)) or
+            derived["boot_script_sha256"]!=report["sha256"] or
+            any(derived.get(k) is not True for k in ("base_image_unchanged",
+                "all_original_members_readback_verified","original_boot_script_disk_readback_verified",
+                "minimal_control_disk_unchanged")) or
+            any(derived.get(k) is not False for k in ("android_init_started","safe_to_flash",
+                "original_boot_script_parsed_verified","property_service_ready_verified"))):
+        raise ValueError("Original boot script disk differs from fixed extension")
+    additions=[f"{path} {row['context']} {row['bytes']} {row['mode']:04o}".encode("ascii")
+               for path,row in extra.items()]
+    lines=sorted(base_manifest.splitlines()+additions)
+    result=b"\n".join(lines)+b"\n"
+    if (len(result)>=16384 or len(lines)>256 or
+            sum(row["bytes"] for row in expected_members.values())>48*1024**2):
+        raise ValueError("Boot script guest manifest exceeds diagnostic budget")
+    return result
