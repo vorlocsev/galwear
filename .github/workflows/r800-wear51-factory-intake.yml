@@ -12,6 +12,8 @@ on:
       - build/r800_partition_identity.py
       - build/r800_wear51_boot_defaults.py
       - build/r800_wear51_boot_script.py
+      - build/r800_wear51_boot_ramdisk.py
+      - tests/test_r800_wear51_boot_ramdisk.py
       - tests/test_r800_wear51_boot_script.py
       - tests/test_r800_wear51_boot_defaults.py
       - build/r800_pixel_runtime_layout.py
@@ -106,6 +108,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           python3 -m unittest discover -s tests -p 'test_qemu_readonly_disks.py' -v
           python3 -m unittest discover -s tests -p 'test_r800_wear51_boot_script.py' -v
+          python3 -m unittest discover -s tests -p 'test_r800_wear51_boot_ramdisk.py' -v
       - name: Validate exact build archive selection
         run: python3 -m unittest discover -s tests -p 'test_r800_extract_wear51_factory.py' -v
       - name: Verify pure TBSS validation before inspecting original libraries
@@ -115,7 +118,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 update
-          sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 install -y --no-install-recommends qemu-user-static bubblewrap android-sdk-libsparse-utils e2fsprogs secilc setools
+          sudo apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 install -y --no-install-recommends qemu-user-static bubblewrap android-sdk-libsparse-utils e2fsprogs secilc setools lz4
           qemu-arm-static --version
           bwrap --version
           scratch=$(mktemp -d "$RUNNER_TEMP/wear51-qemu-preflight.XXXXXX")
@@ -340,6 +343,29 @@ jobs:
           python3 build/r800_extract_wear51_factory.py --archive "$root/factory.zip" --output "$root/extracted"
           cp "$root/extracted/factory-evidence.json" "$RUNNER_TEMP/wear51-evidence/"
           rm -f "$root/factory.zip"
+      - name: Inspect exact original boot image ramdisk without execution
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_extract_wear51_factory import FACTORY_SHA256
+          from r800_wear51_boot_ramdisk import audit
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          factory=json.loads((evidence/"factory-evidence.json").read_text())
+          assert factory["factory_sha256"]==FACTORY_SHA256
+          private=root/"private-boot-ramdisk"
+          private.mkdir(mode=0o700)
+          result=audit(root/"extracted/boot.img",factory["images"]["boot.img"],
+                       os.environ["GITHUB_SHA"],FACTORY_SHA256,private/"root-import")
+          (evidence/"original-boot-ramdisk.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_ORIGINAL_BOOT_RAMDISK",json.dumps(result,sort_keys=True))
+          assert result["status"] in ("ORIGINAL_BOOT_RAMDISK_METADATA_ONLY","ORIGINAL_BOOT_RAMDISK_REVIEW_REQUIRED")
+          assert result["boot_sha256"]==factory["images"]["boot.img"]["sha256"]
+          assert not result["kernel_executed"] and not result["avb_verified"] and not result["safe_to_flash"]
+          PY
       - name: Prepare signed-repository QEMU comparator without host installation
         shell: bash
         run: |
@@ -1814,6 +1840,7 @@ jobs:
           name: wear51-factory-evidence-only
           path: |
             ${{ runner.temp }}/wear51-evidence/factory-evidence.json
+            ${{ runner.temp }}/wear51-evidence/original-boot-ramdisk.json
             ${{ runner.temp }}/wear51-evidence/super-inventory.json
             ${{ runner.temp }}/wear51-evidence/partitions.json
             ${{ runner.temp }}/wear51-evidence/runtime-layout.json
