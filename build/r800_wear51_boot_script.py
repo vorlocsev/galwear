@@ -368,3 +368,118 @@ def import_property_literals(defaults,root,ramdisk,source):
             "boot_header_hardware_candidates":ramdisk["boot_header_hardware_candidates"],
             "effective_property_values_verified":False,"dynamic_imports_resolved":False,
             "import_closure_verified":False,"safe_to_flash":False}
+
+
+ZYGOTE_IMPORTS={
+    "/system/etc/init/hw/init."+chr(36)+"{ro.zygote}.rc",
+    "/system/etc/init/hw/init.boringssl."+chr(36)+"{ro.zygote}.rc",
+}
+
+
+def zygote32_candidates(main):
+    templates=main["unresolved_single_token_import_candidates"]
+    if len(templates)!=len(set(templates)) or not ZYGOTE_IMPORTS<=set(templates):
+        raise ValueError("Exact original zygote import templates required")
+    return sorted(path.replace(chr(36)+"{ro.zygote}","zygote32") for path in ZYGOTE_IMPORTS)
+
+
+def stage_zygote32_candidates(tool,image,scratch,output,source,system_pin,factory_pin,main,main_root):
+    """Retain explicitly named ARM32 candidates; selection is checked against vendor later."""
+    checkout_sha(source)
+    boot_script_entries(main,main_root,main)
+    root=Path(output)
+    if (os.geteuid()==0 or root.parent.is_symlink() or not root.parent.is_dir() or
+            root.parent.stat().st_mode&0o077 or main["source_sha"]!=source or
+            main["system_sha256"]!=system_pin or main["factory_sha256"]!=factory_pin):
+        raise ValueError("Matching private original System required")
+    from r800_wear51_boot_defaults import read_private
+    raw=read_private(main_root,"init.rc",main["sha256"],main["bytes"],limit=MAX_RC)
+    if lexical_hints(raw)["unresolved_single_token_import_candidates"]!=main["unresolved_single_token_import_candidates"]:
+        raise ValueError("Original import templates changed")
+    payload,rows={},{}
+    for path in zygote32_candidates(main):
+        name=path.rsplit("/",1)[1]
+        data=ext4_member(tool,image,path,MAX_RC,scratch)
+        if data is None:
+            raise ValueError("Original ARM32 import candidate missing: "+path)
+        context,label=read_original_xattr(tool,image,path,stat.S_IFREG,scratch)
+        if (not re.fullmatch(r"u:object_r:[A-Za-z0-9_]+:s0",context) or
+                label.rstrip(b"\0").decode("ascii")!=context):
+            raise ValueError("Original ARM32 import label mismatch: "+path)
+        payload[name]=data
+        payload[name+".xattr"]=label
+        rows[path]={"private_name":name,"bytes":len(data),"sha256":sha(data),
+                    "context":context,"xattr_sha256":sha(label),**lexical_hints(data)}
+    root.mkdir(mode=0o700,exist_ok=False)
+    for name,data in payload.items():
+        dest=root/name
+        with dest.open("xb") as out:
+            out.write(data)
+        dest.chmod(0o400)
+        if dest.read_bytes()!=data:
+            raise ValueError("ARM32 import private readback mismatch")
+    checkout_sha(source)
+    return {"status":"PRIVATE_ORIGINAL_ZYGOTE32_RC_CANDIDATES_ONLY",
+            "source_sha":source,"system_sha256":system_pin,"factory_sha256":factory_pin,
+            "main_rc_sha256":main["sha256"],"candidate_value":"zygote32","members":rows,
+            "private_readback_verified":True,"effective_property_values_verified":False,
+            "dynamic_imports_resolved":False,"import_closure_verified":False,"safe_to_flash":False}
+
+
+def bind_zygote32_literals(main,bootstrap,candidates,root,literals,defaults,defaults_root):
+    """Bind candidate bytes to a uniquely observed vendor literal, not a live property."""
+    from r800_wear51_boot_defaults import read_private
+    root=Path(root)
+    if (root.is_symlink() or not root.is_dir() or root.stat().st_mode&0o077 or
+            candidates["status"]!="PRIVATE_ORIGINAL_ZYGOTE32_RC_CANDIDATES_ONLY" or
+            literals["status"]!="ORIGINAL_IMPORT_PROPERTY_LITERALS_ONLY" or
+            defaults["status"]!="PRIVATE_ORIGINAL_BOOT_DEFAULTS_AND_APEX_MOUNTPOINT_INPUTS_ONLY" or
+            defaults["private_readback_verified"] is not True or
+            candidates["private_readback_verified"] is not True or
+            candidates["main_rc_sha256"]!=main["sha256"] or candidates["candidate_value"]!="zygote32" or
+            any(candidates[k]!=main[k] or candidates[k]!=bootstrap[k]
+                for k in ("source_sha","system_sha256","factory_sha256")) or
+            any(literals[k]!=main[k] or defaults[k]!=main[k] for k in ("source_sha","factory_sha256")) or
+            literals["literal_candidates"]["ro.zygote"]!=["zygote32"] or
+            any(literals.get(k) is not False for k in ("effective_property_values_verified",
+                "dynamic_imports_resolved","import_closure_verified","safe_to_flash")) or
+            any(candidates.get(k) is not False for k in ("effective_property_values_verified",
+                "dynamic_imports_resolved","import_closure_verified","safe_to_flash"))):
+        raise ValueError("Unique original zygote32 literal and matching private intake required")
+    vendor=defaults["partitions"]["vendor"]
+    raw=read_private(defaults_root,"vendor.prop",vendor["sha256"],vendor["bytes"])
+    records=[]
+    for n,line in enumerate(raw.decode("utf-8").splitlines(),1):
+        key,sep,value=line.partition("=")
+        if sep and key.strip()=="ro.zygote":
+            records.append({"key":"ro.zygote","value":value.strip(),"line":n,"partition":"vendor",
+                            "file_sha256":vendor["sha256"]})
+    observed=[r for r in literals["build_prop_records"] if r["key"]=="ro.zygote"]
+    if len(records)!=1 or records[0]["value"]!="zygote32" or records!=observed:
+        raise ValueError("Vendor zygote literal evidence mismatch")
+    paths=zygote32_candidates(main)
+    if set(candidates["members"])!=set(paths) or {p.name for p in root.iterdir()}!={
+            p.rsplit("/",1)[1]+suffix for p in paths for suffix in ("",".xattr")}:
+        raise ValueError("Unexpected original ARM32 candidate paths")
+    entries={}
+    for path in paths:
+        name=path.rsplit("/",1)[1]
+        row=candidates["members"][path]
+        if row["private_name"]!=name or type(row["bytes"]) is not int or not 0<row["bytes"]<=MAX_RC:
+            raise ValueError("Original ARM32 candidate metadata mismatch")
+        data=read_private(root,name,row["sha256"],row["bytes"],limit=MAX_RC)
+        if any(row.get(k)!=v for k,v in lexical_hints(data).items()):
+            raise ValueError("Original ARM32 candidate hints changed")
+        label=read_private(root,name+".xattr",row["xattr_sha256"],limit=256)
+        if (not re.fullmatch(r"u:object_r:[A-Za-z0-9_]+:s0",row["context"]) or
+                label.rstrip(b"\0").decode("ascii")!=row["context"]):
+            raise ValueError("Original ARM32 candidate context changed")
+        entries[path]={k:row[k] for k in ("bytes","sha256","context","xattr_sha256")}
+    return {"status":"ORIGINAL_ZYGOTE32_LITERAL_BOUND_RC_CANDIDATES_ONLY",
+            "source_sha":main["source_sha"],"system_sha256":main["system_sha256"],
+            "factory_sha256":main["factory_sha256"],"main_rc_sha256":main["sha256"],
+            "vendor_property_record":records[0],"members":entries,
+            "unresolved_hardware_imports":[p for p in main["unresolved_single_token_import_candidates"]
+                                          if p not in ZYGOTE_IMPORTS],
+            "effective_property_values_verified":False,"dynamic_imports_resolved":False,
+            "import_closure_verified":False,"safe_to_flash":False}

@@ -483,6 +483,13 @@ jobs:
                       assert not env["effective_root_import_verified"] and not env["safe_to_flash"]
                       (evidence/"original-system-root-env.json").write_text(json.dumps(env,indent=2,sort_keys=True)+"\n")
                       print("WEAR51_ORIGINAL_SYSTEM_ROOT_ENV",json.dumps(env,sort_keys=True))
+                      from r800_wear51_boot_script import stage_zygote32_candidates
+                      zygote=stage_zygote32_candidates(tool,private,scratch,boot_script_root/"zygote32",
+                          source,pin,FACTORY_SHA256,boot_script,boot_script_root/"original")
+                      assert zygote["status"]=="PRIVATE_ORIGINAL_ZYGOTE32_RC_CANDIDATES_ONLY"
+                      assert zygote["private_readback_verified"] is True and not zygote["safe_to_flash"]
+                      (evidence/"original-zygote32-candidates.json").write_text(json.dumps(zygote,indent=2,sort_keys=True)+"\n")
+                      print("WEAR51_ORIGINAL_ZYGOTE32_CANDIDATES",json.dumps(zygote,sort_keys=True))
                       init_observation.update(inspect_init(tool,private,scratch))
                       init_observation["bootstrap_linker_probe"]=init_linker_probe(tool,private,scratch,init_observation,root/"qemu-noble")
                       from r800_wear51_init_payload import stage as stage_original_init
@@ -1552,6 +1559,14 @@ jobs:
           assert not hints["dynamic_imports_resolved"] and not hints["safe_to_flash"]
           (evidence/"original-import-property-literals.json").write_text(json.dumps(hints,indent=2,sort_keys=True)+"\n")
           print("WEAR51_ORIGINAL_IMPORT_PROPERTY_LITERALS",json.dumps(hints,sort_keys=True))
+          from r800_wear51_boot_script import bind_zygote32_literals
+          zygote=bind_zygote32_literals(load("original-boot-script-intake.json"),
+              load("original-init-payload.json"),load("original-zygote32-candidates.json"),
+              root/"private-boot-script-work/zygote32",hints,result,root/"private-boot-defaults")
+          assert zygote["status"]=="ORIGINAL_ZYGOTE32_LITERAL_BOUND_RC_CANDIDATES_ONLY"
+          assert not zygote["dynamic_imports_resolved"] and not zygote["safe_to_flash"]
+          (evidence/"original-zygote32-literal-binding.json").write_text(json.dumps(zygote,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_ORIGINAL_ZYGOTE32_LITERAL_BINDING",json.dumps(zygote,sort_keys=True))
           assert result["status"]=="PRIVATE_ORIGINAL_BOOT_DEFAULTS_AND_APEX_MOUNTPOINT_INPUTS_ONLY"
           assert result["private_readback_verified"] is True
           for key in ("original_build_prop_loaded_verified","apex_mounted","property_service_ready_verified","safe_to_flash"):
@@ -1858,6 +1873,8 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/original-boot-ramdisk.json
             ${{ runner.temp }}/wear51-evidence/original-system-root-env.json
             ${{ runner.temp }}/wear51-evidence/original-import-property-literals.json
+            ${{ runner.temp }}/wear51-evidence/original-zygote32-candidates.json
+            ${{ runner.temp }}/wear51-evidence/original-zygote32-literal-binding.json
             ${{ runner.temp }}/wear51-evidence/super-inventory.json
             ${{ runner.temp }}/wear51-evidence/partitions.json
             ${{ runner.temp }}/wear51-evidence/runtime-layout.json

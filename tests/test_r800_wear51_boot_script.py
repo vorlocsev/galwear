@@ -181,3 +181,62 @@ class BootScriptIntakeTests(unittest.TestCase):
             self.assertEqual(len(result["build_prop_records"]),3)
             self.assertFalse(result["dynamic_imports_resolved"])
             self.assertFalse(result["safe_to_flash"])
+
+
+    def test_zygote32_candidate_paths_are_fixed(self):
+        templates=sorted(boot.ZYGOTE_IMPORTS)
+        main={"unresolved_single_token_import_candidates":templates}
+        self.assertEqual(boot.zygote32_candidates(main),[
+            "/system/etc/init/hw/init.boringssl.zygote32.rc",
+            "/system/etc/init/hw/init.zygote32.rc"])
+        for bad in ([],templates[:1],templates+templates):
+            with self.assertRaises(ValueError):
+                boot.zygote32_candidates({"unresolved_single_token_import_candidates":bad})
+
+    def test_zygote32_literal_binding_and_negative_controls(self):
+        from unittest.mock import patch
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            rc=root/"rc"
+            rc.mkdir(mode=0o700)
+            props=root/"props"
+            props.mkdir(mode=0o700)
+            vendor=b"ro.zygote=zygote32\n"
+            (props/"vendor.prop").write_bytes(vendor)
+            (props/"vendor.prop").chmod(0o400)
+            identity={"source_sha":"a"*40,"system_sha256":"b"*64,"factory_sha256":"c"*64}
+            main={**identity,"sha256":"d"*64,"unresolved_single_token_import_candidates":sorted(boot.ZYGOTE_IMPORTS)}
+            members={}
+            label=b"u:object_r:system_file:s0\0"
+            for path in boot.zygote32_candidates(main):
+                name=path.rsplit("/",1)[1]
+                raw=b"on init\n"
+                for suffix,data in (("",raw),(".xattr",label)):
+                    target=rc/(name+suffix)
+                    target.write_bytes(data)
+                    target.chmod(0o400)
+                members[path]={"private_name":name,"bytes":len(raw),"sha256":boot.sha(raw),
+                               "context":"u:object_r:system_file:s0","xattr_sha256":boot.sha(label),
+                               **boot.lexical_hints(raw)}
+            flags={"effective_property_values_verified":False,"dynamic_imports_resolved":False,
+                   "import_closure_verified":False,"safe_to_flash":False}
+            candidates={**identity,**flags,"status":"PRIVATE_ORIGINAL_ZYGOTE32_RC_CANDIDATES_ONLY",
+                        "main_rc_sha256":main["sha256"],"candidate_value":"zygote32",
+                        "members":members,"private_readback_verified":True}
+            record={"key":"ro.zygote","value":"zygote32","line":1,"partition":"vendor",
+                    "file_sha256":boot.sha(vendor)}
+            literals={**identity,**flags,"status":"ORIGINAL_IMPORT_PROPERTY_LITERALS_ONLY",
+                      "literal_candidates":{"ro.zygote":["zygote32"]},"build_prop_records":[record]}
+            defaults={**identity,"status":"PRIVATE_ORIGINAL_BOOT_DEFAULTS_AND_APEX_MOUNTPOINT_INPUTS_ONLY",
+                      "private_readback_verified":True,"partitions":{"vendor":{"sha256":boot.sha(vendor),"bytes":len(vendor)}}}
+            result=boot.bind_zygote32_literals(main,identity,candidates,rc,literals,defaults,props)
+            self.assertEqual(result["vendor_property_record"],record)
+            self.assertEqual(set(result["members"]),set(members))
+            self.assertFalse(result["dynamic_imports_resolved"])
+            for bad in ({**literals,"literal_candidates":{"ro.zygote":["zygote32","zygote64"]}},
+                        {**literals,"build_prop_records":[{**record,"line":2}]},
+                        {**literals,"effective_property_values_verified":True}):
+                with self.assertRaises(ValueError):
+                    boot.bind_zygote32_literals(main,identity,candidates,rc,bad,defaults,props)
