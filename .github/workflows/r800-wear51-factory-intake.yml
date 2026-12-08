@@ -11,6 +11,8 @@ on:
       - build/r800_extract_super.py
       - build/r800_partition_identity.py
       - build/r800_wear51_boot_defaults.py
+      - build/r800_wear51_boot_script.py
+      - tests/test_r800_wear51_boot_script.py
       - tests/test_r800_wear51_boot_defaults.py
       - build/r800_pixel_runtime_layout.py
       - build/r800_android_linker_audit.py
@@ -103,6 +105,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           python3 -m unittest discover -s tests -p 'test_qemu_readonly_disks.py' -v
+          python3 -m unittest discover -s tests -p 'test_r800_wear51_boot_script.py' -v
       - name: Validate exact build archive selection
         run: python3 -m unittest discover -s tests -p 'test_r800_extract_wear51_factory.py' -v
       - name: Verify pure TBSS validation before inspecting original libraries
@@ -426,6 +429,17 @@ jobs:
                       tool=shutil.which("debugfs")
                       readelf=shutil.which("readelf")
                       assert tool and readelf
+                      from r800_wear51_boot_script import stage_original_boot_script
+                      boot_script_root=root/"private-boot-script-work"
+                      boot_script_root.mkdir(mode=0o700)
+                      boot_script=stage_original_boot_script(tool,private,scratch,boot_script_root/"original",
+                          source,pin,FACTORY_SHA256)
+                      assert boot_script["status"]=="PRIVATE_ORIGINAL_BOOT_SCRIPT_INTAKE_ONLY"
+                      assert boot_script["private_readback_verified"] is True
+                      assert boot_script["original_boot_script_parsed_verified"] is False
+                      assert boot_script["safe_to_flash"] is False
+                      (evidence/"original-boot-script-intake.json").write_text(json.dumps(boot_script,indent=2,sort_keys=True)+"\n")
+                      print("WEAR51_ORIGINAL_BOOT_SCRIPT_INTAKE",json.dumps(boot_script,sort_keys=True))
                       init_observation.update(inspect_init(tool,private,scratch))
                       init_observation["bootstrap_linker_probe"]=init_linker_probe(tool,private,scratch,init_observation,root/"qemu-noble")
                       from r800_wear51_init_payload import stage as stage_original_init
@@ -1700,6 +1714,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/original-init-apex-restorecon-entry.json
             ${{ runner.temp }}/wear51-evidence/original-init-post-property-service.json
             ${{ runner.temp }}/wear51-evidence/original-init-boot-script-missing.json
+            ${{ runner.temp }}/wear51-evidence/original-boot-script-intake.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json
