@@ -56,6 +56,25 @@ def boot_ramdisk(raw):
             "ramdisk_offset":offset,"ramdisk_bytes":size},raw[offset:offset+size]
 
 
+def boot_hardware_hints(raw,version):
+    """Only unquoted literal androidboot.hardware tokens in bounded header fields."""
+    fields=(("cmdline",raw[64:576]),("extra_cmdline",raw[608:1632])) if version<=2 else (
+        ("cmdline",raw[44:1580]),)
+    candidates=[]
+    for field,data in fields:
+        # A non-NUL-terminated field might split a token; do not infer a value.
+        if b"\0" not in data:
+            continue
+        value,padding=data.split(b"\0",1)
+        if any(padding):
+            continue
+        for token in value.split():
+            match=re.fullmatch(rb"androidboot\.hardware=([A-Za-z0-9_.-]{1,128})",token)
+            if match:
+                candidates.append({"field":field,"value":match[1].decode("ascii")})
+    return candidates
+
+
 def decompress(blob):
     if blob.startswith((b"070701",b"070702")):
         return "newc",blob
@@ -154,6 +173,8 @@ def audit(path,identity,source,factory,output):
     geometry,blob=boot_ramdisk(raw)
     report={"status":"ORIGINAL_BOOT_RAMDISK_METADATA_ONLY","source_sha":source,
             "factory_sha256":factory,"boot_sha256":identity["sha256"],**geometry,
+            "boot_header_hardware_candidates":boot_hardware_hints(raw,geometry["header_version"]),
+            "boot_header_hardware_effective_verified":False,
             "ramdisk_sha256":sha(blob),"root_import_path":"/init.environ.rc",
             "root_import_present":False,"root_import_retained":False,
             "root_import_absence_verified":False,"ramdisk_archive_parsed":False,

@@ -133,3 +133,51 @@ class BootScriptIntakeTests(unittest.TestCase):
                     boot.stage_direct_boot_imports("debugfs","system.img",root,root/"wrong",
                         "a"*40,"d"*64,"c"*64,main,root/"main")
                 reader.assert_not_called()
+
+
+    def test_root_env_lookup_keeps_alias_and_absence_distinct(self):
+        from types import SimpleNamespace
+        import r800_extract_ext4
+        context="u:object_r:system_file:s0"
+        label=context.encode()+b"\0"
+        main={"source_sha":"a"*40,"system_sha256":"b"*64,"factory_sha256":"c"*64,
+              "literal_import_candidates":[boot.ROOT_IMPORT],"sha256":"d"*64}
+        ramdisk={"source_sha":"a"*40,"factory_sha256":"c"*64,"safe_to_flash":False,
+                 "boot_sha256":"e"*64,"root_import_absence_verified":True}
+        observations=[
+            SimpleNamespace(stdout='Inode: 42 Type: symlink\nFast link dest: "/system/etc/init/hw/init.environ.rc"\n',stderr=""),
+            SimpleNamespace(stdout="Inode: 43 Type: regular\n",stderr=""),
+            SimpleNamespace(stdout="",stderr="File not found by ext2_lookup")]
+        with tempfile.TemporaryDirectory() as tmp,patch.object(boot,"checkout_sha"), \
+                patch.object(boot.os,"geteuid",return_value=1000), \
+                patch.object(r800_extract_ext4,"command",side_effect=observations), \
+                patch.object(boot,"ext4_member",return_value=b"on init\n") as reader, \
+                patch.object(boot,"read_original_xattr",return_value=(context,label)):
+            root=Path(tmp)
+            result=boot.inspect_system_root_env("debugfs","system.img",root,root/"env",
+                "a"*40,"b"*64,"c"*64,main,ramdisk)
+            reader.assert_called_once()
+            self.assertEqual(result["candidates"][boot.ROOT_IMPORT]["status"],"SYMLINK_NOT_FOLLOWED")
+            self.assertEqual(result["candidates"][boot.ROOT_ENV_CANDIDATES[2]]["status"],"ABSENT_AT_SELECTED_PATH")
+            self.assertFalse(result["root_system_member_retained"])
+            self.assertFalse(result["effective_root_import_verified"])
+            self.assertEqual((root/"env/candidate-1.rc").read_bytes(),b"on init\n")
+
+    def test_import_literals_do_not_choose_between_conflicting_sources(self):
+        raw=b"ro.zygote=zygote32\nro.zygote=zygote64\nro.hardware=\nro.serialno=private\n"
+        with tempfile.TemporaryDirectory() as tmp,patch.object(boot,"checkout_sha"):
+            root=Path(tmp)
+            path=root/"system.prop"
+            path.write_bytes(raw)
+            path.chmod(0o400)
+            defaults={"status":"PRIVATE_ORIGINAL_BOOT_DEFAULTS_AND_APEX_MOUNTPOINT_INPUTS_ONLY",
+                      "source_sha":"a"*40,"factory_sha256":"b"*64,"private_readback_verified":True,
+                      "partitions":{"system":{"build_prop_present":True,"sha256":boot.sha(raw),"bytes":len(raw)}}}
+            ramdisk={"source_sha":"a"*40,"factory_sha256":"b"*64,"safe_to_flash":False,
+                     "boot_sha256":"c"*64,"boot_header_hardware_candidates":[]}
+            result=boot.import_property_literals(defaults,root,ramdisk,"a"*40)
+            self.assertEqual(result["literal_candidates"]["ro.zygote"],["zygote32","zygote64"])
+            self.assertEqual(result["literal_candidates"]["ro.hardware"],[])
+            self.assertEqual(len(result["build_prop_records"]),3)
+            self.assertFalse(result["dynamic_imports_resolved"])
+            self.assertFalse(result["safe_to_flash"])

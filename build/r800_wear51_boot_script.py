@@ -259,3 +259,112 @@ def direct_import_entries(report,root,main,bootstrap):
         entries[path]={**{k:row[k] for k in ("bytes","sha256","context","xattr_sha256")},
                        "mode":0o444,"private_file":name,"private_xattr":name+".xattr"}
     return entries
+
+
+ROOT_ENV_CANDIDATES=(
+    "/init.environ.rc",
+    "/system/etc/init/hw/init.environ.rc",
+    "/system/etc/init/init.environ.rc",
+)
+
+
+def inspect_system_root_env(tool,image,scratch,output,source,system_pin,factory_pin,main,ramdisk):
+    """Check selected System-as-root paths without following aliases or inventing a root file."""
+    from r800_extract_ext4 import command
+    checkout_sha(source)
+    root=Path(output)
+    if (os.geteuid()==0 or root.parent.is_symlink() or not root.parent.is_dir() or
+            root.parent.stat().st_mode&0o077 or root.exists() or root.is_symlink() or
+            not PIN.fullmatch(system_pin) or not PIN.fullmatch(factory_pin) or
+            main["source_sha"]!=source or main["system_sha256"]!=system_pin or
+            main["factory_sha256"]!=factory_pin or ROOT_IMPORT not in main["literal_import_candidates"] or
+            ramdisk["source_sha"]!=source or ramdisk["factory_sha256"]!=factory_pin or
+            ramdisk["safe_to_flash"] is not False):
+        raise ValueError("Matching private donor boot and system inputs required")
+    rows={}
+    payload={}
+    for i,path in enumerate(ROOT_ENV_CANDIDATES):
+        result=command(tool,image,"stat "+path)
+        if "File not found" in result.stderr and not result.stdout.strip():
+            rows[path]={"status":"ABSENT_AT_SELECTED_PATH"}
+            continue
+        meta=re.search(r"Inode:\s+([1-9][0-9]*)\s+Type:\s+(\w+)",result.stdout)
+        if not meta:
+            raise ValueError("Unrecognized original root RC inode metadata: "+path)
+        kind=meta[2]
+        if kind=="symlink":
+            target=re.search(r'^Fast link dest:\s*"([^"\r\n]+)"\s*$',result.stdout,re.M)
+            rows[path]={"status":"SYMLINK_NOT_FOLLOWED","target":target[1] if target and
+                        len(target[1])<=512 and re.fullmatch(r"[A-Za-z0-9_./@+-]+",target[1]) else None}
+            continue
+        if kind!="regular":
+            rows[path]={"status":"UNSUPPORTED_INODE_TYPE","inode_type":kind}
+            continue
+        raw=ext4_member(tool,image,path,MAX_RC,scratch)
+        if raw is None:
+            raise ValueError("Root RC vanished during inspection")
+        context,label=read_original_xattr(tool,image,path,stat.S_IFREG,scratch)
+        if (not re.fullmatch(r"u:object_r:[A-Za-z0-9_]+:s0",context) or
+                label.rstrip(b"\0").decode("ascii")!=context):
+            raise ValueError("Original root RC context mismatch: "+path)
+        name=f"candidate-{i}.rc"
+        payload[name]=raw
+        payload[name+".xattr"]=label
+        rows[path]={"status":"REGULAR_PRIVATE_READBACK","bytes":len(raw),"sha256":sha(raw),
+                    "context":context,"xattr_sha256":sha(label),"private_name":name,**lexical_hints(raw)}
+    root.mkdir(mode=0o700,exist_ok=False)
+    for name,data in payload.items():
+        dest=root/name
+        with dest.open("xb") as out:
+            out.write(data)
+        dest.chmod(0o400)
+        if dest.read_bytes()!=data:
+            raise ValueError("Original root RC private readback mismatch")
+    checkout_sha(source)
+    return {"status":"ORIGINAL_SYSTEM_ROOT_RC_CANDIDATES_ONLY",
+            "source_sha":source,"factory_sha256":factory_pin,"system_sha256":system_pin,
+            "main_rc_sha256":main["sha256"],"boot_sha256":ramdisk["boot_sha256"],
+            "ramdisk_root_import_absence_verified":ramdisk["root_import_absence_verified"],
+            "candidates":rows,"root_system_member_retained":rows[ROOT_IMPORT]["status"]=="REGULAR_PRIVATE_READBACK",
+            "effective_root_import_verified":False,"import_closure_verified":False,
+            "original_boot_script_parsed_verified":False,"safe_to_flash":False}
+
+
+IMPORT_PROPERTY_KEYS=("ro.hardware","ro.boot.hardware","ro.zygote")
+
+
+def import_property_literals(defaults,root,ramdisk,source):
+    """Keep distinct literal observations; never decide property precedence or runtime values."""
+    from r800_wear51_boot_defaults import read_private, ALLOWED
+    checkout_sha(source)
+    if (defaults["status"]!="PRIVATE_ORIGINAL_BOOT_DEFAULTS_AND_APEX_MOUNTPOINT_INPUTS_ONLY" or
+            defaults["source_sha"]!=source or ramdisk["source_sha"]!=source or
+            defaults["factory_sha256"]!=ramdisk["factory_sha256"] or
+            defaults["private_readback_verified"] is not True or ramdisk["safe_to_flash"] is not False):
+        raise ValueError("Same-head original build.prop and boot evidence required")
+    records=[]
+    for base,row in sorted(defaults["partitions"].items()):
+        if base not in ALLOWED:
+            raise ValueError("Unexpected boot-default partition")
+        if not row["build_prop_present"]:
+            continue
+        raw=read_private(root,base+".prop",row["sha256"],row["bytes"])
+        for n,line in enumerate(raw.decode("utf-8").splitlines(),1):
+            if line.lstrip().startswith("#"):
+                continue
+            key,sep,value=line.partition("=")
+            key,value=key.strip(),value.strip()
+            if sep and key in IMPORT_PROPERTY_KEYS:
+                records.append({"key":key,"value":value if re.fullmatch(r"[A-Za-z0-9_.-]{1,128}",value) else None,
+                                "partition":base,"line":n,"file_sha256":row["sha256"]})
+                if len(records)>128:
+                    raise ValueError("Import property literal budget exceeded")
+    candidates={key:sorted({r["value"] for r in records if r["key"]==key and r["value"] is not None})
+                for key in IMPORT_PROPERTY_KEYS}
+    checkout_sha(source)
+    return {"status":"ORIGINAL_IMPORT_PROPERTY_LITERALS_ONLY","source_sha":source,
+            "factory_sha256":defaults["factory_sha256"],"boot_sha256":ramdisk["boot_sha256"],
+            "build_prop_records":records,"literal_candidates":candidates,
+            "boot_header_hardware_candidates":ramdisk["boot_header_hardware_candidates"],
+            "effective_property_values_verified":False,"dynamic_imports_resolved":False,
+            "import_closure_verified":False,"safe_to_flash":False}

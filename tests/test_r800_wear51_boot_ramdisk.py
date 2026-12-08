@@ -67,3 +67,14 @@ class BootRamdiskTests(unittest.TestCase):
         self.assertIsNone(selected)
         with self.assertRaises(ValueError):
             boot.decompress(b"unknown")
+
+
+    def test_header_hardware_is_literal_not_effective(self):
+        for version in (2,4):
+            raw=bytearray(image(version,b"fixture"))
+            offset=64 if version==2 else 44
+            args=b"androidboot.hardware=fixture androidboot.serialno=private"
+            raw[offset:offset+len(args)]=args
+            self.assertEqual(boot.boot_hardware_hints(raw,version),[{"field":"cmdline","value":"fixture"}])
+            raw[offset:offset+len(args)]=b"x"*len(args)
+            self.assertEqual(boot.boot_hardware_hints(raw,version),[])
