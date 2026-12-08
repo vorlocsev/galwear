@@ -47,6 +47,18 @@ class BootScriptIntakeTests(unittest.TestCase):
             self.assertEqual(result["xattr_sha256"],boot.sha(label))
             self.assertFalse(result["original_boot_script_parsed_verified"])
             self.assertFalse(result["safe_to_flash"])
+            entries=boot.boot_script_entries(result,root,result)
+            self.assertEqual(set(entries),{boot.BOOT_RC,*boot.BOOT_DIRS})
+            self.assertEqual(entries[boot.BOOT_RC]["sha256"],boot.sha(raw))
+            for path in boot.BOOT_DIRS:
+                self.assertEqual(entries[path]["bytes"],0)
+            for bad in ({**result,"source_sha":"z"*40},{**result,"safe_to_flash":True},
+                        {**result,"parent_inode_labels":{}},{**result,"sha256":"d"*64}):
+                with self.assertRaises(ValueError):
+                    boot.boot_script_entries(bad,root,result)
+            (root/"init.rc").chmod(0o600)
+            with self.assertRaises(ValueError):
+                boot.boot_script_entries(result,root,result)
 
     def test_missing_original_file_is_not_substituted(self):
         with tempfile.TemporaryDirectory() as tmp,patch.object(boot,"checkout_sha"), \

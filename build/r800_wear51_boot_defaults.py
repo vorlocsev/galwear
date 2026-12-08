@@ -202,7 +202,7 @@ def verify_disk_pin(image,pin,size):
             raise ValueError("Private boot-default disk identity mismatch")
 
 
-def stage_defaults_disk(base_image,bootstrap,inputs,root,output,source):
+def stage_defaults_disk(base_image,bootstrap,inputs,root,output,source,*,boot_script=None):
     """Clone the proven bootstrap disk; add only verified original inputs."""
     import shutil
     import subprocess
@@ -212,6 +212,15 @@ def stage_defaults_disk(base_image,bootstrap,inputs,root,output,source):
     checkout_sha(source)
     policy_manifest(bootstrap)
     entries=defaults_entries(inputs)
+    script_entries={}
+    script_root=None
+    if boot_script is not None:
+        from r800_wear51_boot_script import boot_script_entries
+        script_report,script_root=boot_script
+        script_entries=boot_script_entries(script_report,script_root,bootstrap)
+        if set(script_entries)&(set(entries)|set(bootstrap["source_inode_labels"])):
+            raise ValueError("Boot script paths overlap existing payload")
+        entries.update(script_entries)
     if (os.geteuid()==0 or bootstrap["source_sha"]!=source or inputs["source_sha"]!=source or
             bootstrap["factory_sha256"]!=inputs["factory_sha256"] or
             bootstrap["image_sha256"]!=inputs["bootstrap_image_sha256"] or
@@ -237,14 +246,15 @@ def stage_defaults_disk(base_image,bootstrap,inputs,root,output,source):
         work=Path(temp)
         commands=[]
         for i,(path,row) in enumerate(sorted(entries.items(),key=lambda x:(x[0].count("/"),x[0]))):
-            raw=read_private(root,row["private_xattr"],row["xattr_sha256"],limit=256)
+            member_root=script_root if path in script_entries else root
+            raw=read_private(member_root,row["private_xattr"],row["xattr_sha256"],limit=256)
             if raw.rstrip(b"\0").decode("ascii")!=row["context"]:
                 raise ValueError("Private label identity mismatch")
             label=work/f"label-{i}"
             label.write_bytes(raw)
             if row["bytes"]:
                 payload=work/f"file-{i}"
-                payload.write_bytes(read_private(root,row["private_file"],row["sha256"],row["bytes"]))
+                payload.write_bytes(read_private(member_root,row["private_file"],row["sha256"],row["bytes"]))
                 commands.append(f"write {payload} {path}")
             else:
                 commands.append(f"mkdir {path}")
@@ -285,7 +295,12 @@ def stage_defaults_disk(base_image,bootstrap,inputs,root,output,source):
     verify_disk_pin(disk,pin,SIZE)
     verify_disk_pin(base_image,bootstrap["image_sha256"],SIZE)
     checkout_sha(source)
-    return {"status":"PRIVATE_ORIGINAL_INIT_BOOT_DEFAULTS_EXT4_READBACK_ONLY",
+    if boot_script is not None and boot_script_entries(script_report,script_root,bootstrap)!=script_entries:
+        raise ValueError("Original boot script inputs changed")
+    return {"status":("PRIVATE_ORIGINAL_INIT_BOOT_SCRIPT_EXT4_READBACK_ONLY" if boot_script is not None else
+                      "PRIVATE_ORIGINAL_INIT_BOOT_DEFAULTS_EXT4_READBACK_ONLY"),
+            **({"original_boot_script_disk_readback_verified":True,"original_boot_script_parsed_verified":False,
+                "boot_script_sha256":script_report["sha256"]} if boot_script is not None else {}),
             "source_sha":source,"factory_sha256":inputs["factory_sha256"],
             "base_image_sha256":bootstrap["image_sha256"],"image_sha256":pin,"image_bytes":SIZE,
             "members":members,"source_inode_labels":labels,"added_paths":sorted(entries),
