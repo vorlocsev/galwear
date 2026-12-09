@@ -234,6 +234,9 @@ jobs:
           mkdir "$out/policy-pid1-init-defaults"
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_INIT_DISK_POLICY -DGALWEAR_WEAR51_INIT_DEFAULTS src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-init-defaults/init"
           python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-init-defaults/init" --list "$out/policy-pid1-init-defaults/initramfs.list" --report "$out/policy-pid1-init-defaults/initramfs-evidence.json"
+          mkdir "$out/policy-pid1-zygote-rc-access"
+          aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_INIT_DISK_POLICY -DGALWEAR_WEAR51_INIT_DEFAULTS -DGALWEAR_WEAR51_ZYGOTE_RC_ACCESS src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-zygote-rc-access/init"
+          python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-zygote-rc-access/init" --list "$out/policy-pid1-zygote-rc-access/initramfs.list" --report "$out/policy-pid1-zygote-rc-access/initramfs-evidence.json"
           mkdir "$out/policy-pid1-stock-defaults"
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_INIT_DISK_POLICY -DGALWEAR_WEAR51_INIT_STOCK -DGALWEAR_WEAR51_INIT_DEFAULTS src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-stock-defaults/init"
           python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-stock-defaults/init" --list "$out/policy-pid1-stock-defaults/initramfs.list" --report "$out/policy-pid1-stock-defaults/initramfs-evidence.json"
@@ -1918,6 +1921,49 @@ jobs:
           (evidence/"original-init-zygote32-disk.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
           print("WEAR51_ORIGINAL_INIT_ZYGOTE32_DISK",json.dumps(result,sort_keys=True))
           PY
+      - name: Observe original Zygote32 RC and alias access in enforcing isolated guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_boot_defaults import experiment_defaults_access,verify_disk_pin
+          from r800_wear51_init_payload import SIZE
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          load=lambda name:evidence_json(evidence/name,16*1024*1024)
+          work=root/"private-boot-script-work"
+          script_disk=load("original-init-boot-script-disk.json")
+          direct_disk=load("original-init-direct-imports-disk.json")
+          controls=[(root/"private-init-boot-script/init-defaults.ext4",script_disk),
+                    (root/"private-init-direct-imports/init-defaults.ext4",direct_disk)]
+          for path,row in controls:
+              verify_disk_pin(path,row["image_sha256"],SIZE)
+          result=experiment_defaults_access(root/"private-init-zygote32/init-defaults.ext4",
+              load("original-init-payload.json"),load("original-init-zygote32-disk.json"),
+              load("selinux-intake.json"),root/"private-property-guest",root/"system-guest",
+              root,os.environ["GITHUB_SHA"],load("original-init-property-progress.json"),
+              zygote_access=(load("original-init-boot-script-access.json"),script_disk,direct_disk,
+                  load("original-boot-script-intake.json"),work/"original",
+                  load("original-boot-script-imports.json"),work/"imports",
+                  load("original-zygote32-candidates.json"),work/"zygote32",
+                  load("original-import-property-literals.json"),load("original-boot-defaults-inputs.json"),
+                  root/"private-boot-defaults",load("original-boringssl-alias.json"),work/"boringssl-alias"))
+          for path,row in controls:
+              verify_disk_pin(path,row["image_sha256"],SIZE)
+          (evidence/"original-init-zygote32-access.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_ORIGINAL_INIT_ZYGOTE32_ACCESS",json.dumps(result,sort_keys=True))
+          assert result["status"]=="VIRT_WEAR51_ORIGINAL_ZYGOTE32_RC_ENFORCING_ACCESS_ONLY",result
+          for key in ("guest_original_zygote32_rc_read_verified","guest_symlink_resolution_verified",
+                      "guest_rc_alias_label_verified","guest_rc_alias_target_same_inode_verified",
+                      "enforcing_verified","mount_noexec_verified","disk_hash_unchanged"):
+              assert result[key] is True,key
+          for key in ("guest_sha256_recomputed","original_boot_script_parsed_verified","root_environment_installed",
+                      "dynamic_imports_resolved","android_init_started","safe_to_flash"):
+              assert result[key] is False,key
+          PY
       - name: Remove original and extracted binary images
         if: always()
         shell: bash
@@ -1979,6 +2025,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/original-init-boot-script-access.json
             ${{ runner.temp }}/wear51-evidence/original-init-direct-imports-disk.json
             ${{ runner.temp }}/wear51-evidence/original-init-zygote32-disk.json
+            ${{ runner.temp }}/wear51-evidence/original-init-zygote32-access.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json

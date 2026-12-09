@@ -665,3 +665,57 @@ def zygote_disk_entries(main,bootstrap,candidates,root,literals,defaults,default
                          "symlink_target":BORINGSSL_TARGET_NAME},
     }
     return entries
+
+
+def zygote_access_manifest(bootstrap,derived,baseline,main,main_root,imports,imports_root,
+                           candidates,zygote_root,literals,defaults,defaults_root,alias_report,alias_root):
+    """Validate every regular member and the single separately probed alias."""
+    from r800_wear51_boot_defaults import defaults_entries
+    base=defaults_entries(defaults)
+    additions=boot_script_entries(main,main_root,bootstrap)
+    direct=direct_import_entries(imports,imports_root,main,bootstrap)
+    zygote=zygote_disk_entries(main,bootstrap,candidates,zygote_root,literals,defaults,defaults_root,alias_report,alias_root)
+    entries={}
+    for group in (base,additions,direct,zygote):
+        if set(entries)&set(group) or set(group)&set(bootstrap["source_inode_labels"]):
+            raise ValueError("Overlapping Zygote32 access manifest")
+        entries.update(group)
+    regular={k:{field:v[field] for field in ("bytes","sha256","mode")}
+             for k,v in entries.items() if v["bytes"] and "symlink_target" not in v}
+    labels={k:{field:v[field] for field in ("context","xattr_sha256")} for k,v in entries.items()}
+    link=zygote[BORINGSSL_ALIAS]
+    expected_link={"target":link["symlink_target"],"target_sha256":link["sha256"],
+                   "bytes":link["bytes"],"mode":link["mode"]}
+    expected_members={**bootstrap["members"],**regular}
+    expected_labels={**bootstrap["source_inode_labels"],**labels}
+    if (derived["status"]!="PRIVATE_ORIGINAL_INIT_ZYGOTE32_RC_EXT4_READBACK_ONLY" or
+            baseline["status"]!="PRIVATE_ORIGINAL_INIT_DIRECT_IMPORTS_EXT4_READBACK_ONLY" or
+            any(derived[k]!=baseline[k] for k in ("source_sha","factory_sha256","base_image_sha256","image_bytes")) or
+            derived["source_sha"]!=bootstrap["source_sha"] or derived["factory_sha256"]!=bootstrap["factory_sha256"] or
+            derived["base_image_sha256"]!=bootstrap["image_sha256"] or
+            not PIN.fullmatch(derived["image_sha256"]) or derived["image_sha256"]==baseline["image_sha256"] or
+            derived["members"]!=expected_members or derived["source_inode_labels"]!=expected_labels or
+            derived["added_paths"]!=sorted(entries) or derived["symlinks"]!={BORINGSSL_ALIAS:expected_link} or
+            baseline["members"]!={k:v for k,v in expected_members.items() if k not in zygote} or
+            baseline["source_inode_labels"]!={k:v for k,v in expected_labels.items() if k not in zygote} or
+            any(derived.get(k) is not True for k in ("original_zygote32_rc_disk_readback_verified",
+                "original_rc_symlink_disk_readback_verified","all_original_members_readback_verified",
+                "previous_control_disks_unchanged","base_image_unchanged")) or
+            any(derived.get(k) is not False for k in ("guest_symlink_resolution_verified","root_environment_installed",
+                "dynamic_imports_resolved","original_boot_script_parsed_verified","import_closure_verified",
+                "android_init_started","safe_to_flash")) or
+            link["context"]!="u:object_r:system_file:s0" or regular[BORINGSSL_TARGET]["bytes"]!=392):
+        raise ValueError("Zygote32 disk evidence differs from fixed original extension")
+    # Existing regular-file diagnostic deliberately excludes the symlink.
+    lines=[]
+    for path,row in sorted(expected_labels.items()):
+        if path==BORINGSSL_ALIAS:
+            continue
+        member=expected_members.get(path)
+        size=member["bytes"] if member else 0
+        mode=member["mode"] if member else 0o755
+        lines.append(f"{path} {row['context']} {size} {mode:04o}".encode("ascii"))
+    result=b"\n".join(lines)+b"\n"
+    if len(result)>=16384 or len(lines)>256 or sum(r["bytes"] for r in expected_members.values())>48*1024**2:
+        raise ValueError("Zygote32 guest manifest exceeds diagnostic budget")
+    return result

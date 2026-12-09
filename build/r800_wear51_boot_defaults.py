@@ -407,12 +407,14 @@ def defaults_manifest(bootstrap,derived):
 DEFAULTS_MOUNT=b"r800-init-defaults: mounts=PASS vendor-ro=1 apex-ro=1 noexec=1 same-inode=1"
 
 
-def inspect_defaults_access(log,bootstrap,derived,*,boot_script=None):
+def inspect_defaults_access(log,bootstrap,derived,*,boot_script=None,zygote_manifest=None):
     from r800_wear51_policy_boot import inspect_init_transition,TRANSITION_MARKERS
     from r800_qemu_user_init import EXPECTED,HEARTBEAT_PREFIX
     result=inspect_init_transition(log)
     lines=log.replace(b"\r\n",b"\n").splitlines()
-    if boot_script is None:
+    if zygote_manifest is not None:
+        raw_manifest=zygote_manifest
+    elif boot_script is None:
         raw_manifest=defaults_manifest(bootstrap,derived)
     else:
         from r800_wear51_boot_script import boot_script_manifest
@@ -430,7 +432,14 @@ def inspect_defaults_access(log,bootstrap,derived,*,boot_script=None):
             any(x.startswith(HEARTBEAT_PREFIX) for x in lines[:lines.index(markers[-1])]) or
             any(x.startswith((b"r800-stock-init:",b"r800-init-interp:",b"r800-init-linker:")) for x in lines)):
         raise ValueError("Incomplete enforcing boot-default access evidence")
-    return {**result,**({"guest_original_boot_script_read_verified":True,
+    if zygote_manifest is not None:
+        verify_zygote_alias_marker(lines,markers[-1])
+    return {**result,**({"guest_original_zygote32_rc_read_verified":True,
+                         "guest_symlink_resolution_verified":True,"guest_rc_alias_label_verified":True,
+                         "guest_rc_alias_target_same_inode_verified":True,"guest_sha256_recomputed":False,
+                         "original_boot_script_parsed_verified":False,"root_environment_installed":False,
+                         "dynamic_imports_resolved":False} if zygote_manifest is not None else {}),
+            **({"guest_original_boot_script_read_verified":True,
                          "guest_original_boot_script_label_verified":True,
                          "guest_original_boot_script_parent_labels_verified":True,
                          "guest_original_boot_script_sha256_recomputed":False,
@@ -443,7 +452,16 @@ def inspect_defaults_access(log,bootstrap,derived,*,boot_script=None):
             "apex_tmpfs_mounted_by_init":False,"property_service_ready_verified":False,"safe_to_flash":False}
 
 
-def experiment_defaults_access(image,bootstrap,derived,inventory,policy_root,inputs,scratch,source,control,*,boot_script=None):
+def verify_zygote_alias_marker(lines,regular_done):
+    from r800_qemu_user_init import HEARTBEAT_PREFIX
+    marker=b"r800-zygote-rc: alias=PASS same-inode=1 bytes=392 label=PASS enforcing=1"
+    if ([x for x in lines if x.startswith(b"r800-zygote-rc:")]!=[marker] or
+            lines.count(regular_done)!=1 or lines.index(marker)<=lines.index(regular_done) or
+            any(x.startswith(HEARTBEAT_PREFIX) for x in lines[:lines.index(marker)])):
+        raise ValueError("Incomplete original RC alias guest evidence")
+
+
+def experiment_defaults_access(image,bootstrap,derived,inventory,policy_root,inputs,scratch,source,control,*,boot_script=None,zygote_access=None):
     import subprocess
     import tempfile
     from r800_wear51_init_payload import SIZE
@@ -459,7 +477,20 @@ def experiment_defaults_access(image,bootstrap,derived,inventory,policy_root,inp
             "property_service_ready_verified":False,"safe_to_flash":False}
     try:
         checkout_sha(source)
-        if boot_script is None:
+        if zygote_access is not None:
+            if boot_script is not None:
+                raise ValueError("Ambiguous guest experiment")
+            from r800_wear51_boot_script import zygote_access_manifest
+            baseline_access,script_disk,*args=zygote_access
+            manifest=zygote_access_manifest(bootstrap,derived,*args)
+            if (baseline_access["status"]!="VIRT_WEAR51_ORIGINAL_BOOT_SCRIPT_ENFORCING_ACCESS_ONLY" or
+                    baseline_access["source_sha"]!=source or baseline_access["image_sha256"]!=script_disk["image_sha256"] or
+                    script_disk["base_image_sha256"]!=derived["base_image_sha256"] or
+                    any(baseline_access.get(k) is not True for k in ("guest_original_boot_script_read_verified",
+                        "guest_all_members_read_verified","enforcing_verified","mount_noexec_verified","disk_hash_unchanged")) or
+                    baseline_access["android_init_started"] is not False or baseline_access["safe_to_flash"] is not False):
+                raise ValueError("Same-head original boot script enforcing control required")
+        elif boot_script is None:
             manifest=defaults_manifest(bootstrap,derived)
         else:
             from r800_wear51_boot_script import boot_script_manifest
@@ -490,10 +521,10 @@ def experiment_defaults_access(image,bootstrap,derived,inventory,policy_root,inp
         if (control["policy_sha256"]!=sha(policy) or control["kernel_sha256"]!=kpin or
                 control["config_sha256"]!=cfg["config_sha256"]):
             raise ValueError("Property checkpoint kernel/policy mismatch")
-        if boot_script is not None and (baseline_access["kernel_sha256"]!=kpin or
+        if (boot_script is not None or zygote_access is not None) and (baseline_access["kernel_sha256"]!=kpin or
                 baseline_access["config_sha256"]!=cfg["config_sha256"] or baseline_access["policy_sha256"]!=sha(policy)):
             raise ValueError("Boot script baseline kernel/policy mismatch")
-        pid1=inputs/"policy-pid1-init-defaults"
+        pid1=inputs/("policy-pid1-zygote-rc-access" if zygote_access is not None else "policy-pid1-init-defaults")
         archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",policy,{"galwear-init-policy.list":manifest})
         with tempfile.TemporaryDirectory(prefix="defaults-access-",dir=scratch) as temp:
             work=Path(temp)
@@ -505,7 +536,8 @@ def experiment_defaults_access(image,bootstrap,derived,inventory,policy_root,inp
                           policy_sha256=sha(policy),init_sha256=init_sha,archive_sha256=sha(archive))
             try:
                 live=observe_boot(original_command(command(kernel,cpio,[{"name":"init_payload","path":image}])),log)
-                markers=inspect_defaults_access(log.read_bytes(),bootstrap,derived,boot_script=boot_script)
+                markers=inspect_defaults_access(log.read_bytes(),bootstrap,derived,boot_script=boot_script,
+                    zygote_manifest=manifest if zygote_access is not None else None)
             finally:
                 if log.is_file():
                     result["console_tail"]=log.read_bytes()[-16384:].decode("utf-8","replace")
@@ -519,7 +551,13 @@ def experiment_defaults_access(image,bootstrap,derived,inventory,policy_root,inp
                 if boot_script_manifest(bootstrap,derived,baseline,script_report,script_root)!=manifest:
                     raise ValueError("Boot script guest manifest changed")
                 result.update(boot_script_sha256=script_report["sha256"],baseline_image_sha256=baseline["image_sha256"])
-            result.update(live,**markers,status=("VIRT_WEAR51_ORIGINAL_BOOT_SCRIPT_ENFORCING_ACCESS_ONLY"
+            if zygote_access is not None:
+                if zygote_access_manifest(bootstrap,derived,*args)!=manifest:
+                    raise ValueError("Zygote32 guest manifest changed")
+                result.update(boot_script_control_image_sha256=script_disk["image_sha256"],
+                              direct_import_control_image_sha256=args[0]["image_sha256"])
+            result.update(live,**markers,status=("VIRT_WEAR51_ORIGINAL_ZYGOTE32_RC_ENFORCING_ACCESS_ONLY"
+                          if zygote_access is not None else "VIRT_WEAR51_ORIGINAL_BOOT_SCRIPT_ENFORCING_ACCESS_ONLY"
                           if boot_script is not None else "VIRT_WEAR51_ORIGINAL_BOOT_DEFAULTS_ENFORCING_ACCESS_ONLY"))
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)

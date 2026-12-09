@@ -329,3 +329,17 @@ class BootScriptIntakeTests(unittest.TestCase):
             binding["members"]={}
             with self.assertRaises(ValueError):
                 boot.zygote_disk_entries(*([None]*9))
+
+
+    def test_guest_alias_marker_requires_exact_order_and_no_early_heartbeat(self):
+        from r800_wear51_boot_defaults import verify_zygote_alias_marker
+        from r800_qemu_user_init import HEARTBEAT_PREFIX
+        regular=b"r800-init-policy: PASS fixture"
+        alias=b"r800-zygote-rc: alias=PASS same-inode=1 bytes=392 label=PASS enforcing=1"
+        verify_zygote_alias_marker([regular,alias],regular)
+        for lines in ([regular],[alias,regular],[regular,alias,alias],
+                      [regular,HEARTBEAT_PREFIX+b"1",alias],
+                      [regular,alias.replace(b"bytes=392",b"bytes=391")],
+                      [regular,alias,b"r800-zygote-rc: alias=FAIL"]):
+            with self.assertRaises(ValueError):
+                verify_zygote_alias_marker(lines,regular)

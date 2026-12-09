@@ -1452,6 +1452,40 @@ static int init_disk_prepare(void)
     return 0;
 }
 
+#ifdef GALWEAR_WEAR51_ZYGOTE_RC_ACCESS
+static int zygote_rc_alias_access(int logfd)
+{
+    const char *alias="/system/etc/init/hw/init.boringssl.zygote32.rc";
+    const char *target="/system/etc/init/hw/init.boringssl.zygote64_32.rc";
+    const char *name="init.boringssl.zygote64_32.rc";
+    char link[128],context[128];
+    struct stat ls,ts,opened;
+    ssize_t n=readlink(alias,link,sizeof(link));
+    if (n!=(ssize_t)strlen(name) || memcmp(link,name,strlen(name)) ||
+        lstat(alias,&ls) || !S_ISLNK(ls.st_mode) || ls.st_uid || ls.st_gid ||
+        (ls.st_mode&07777)!=0777 || ls.st_size!=n ||
+        lstat(target,&ts) || !S_ISREG(ts.st_mode) || ts.st_uid || ts.st_gid ||
+        (ts.st_mode&07777)!=0444 || ts.st_size!=392) return 1;
+    n=lgetxattr(alias,"security.selinux",context,sizeof(context));
+    if (n<=0 || n>=(ssize_t)sizeof(context)) return 2;
+    if (context[n-1]=='\0') --n;
+    context[n]=0;
+    if (strcmp(context,"u:object_r:system_file:s0")) return 2;
+    int a=open(alias,O_RDONLY|O_CLOEXEC);
+    if (a<0) return 3;
+    int t=open(target,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if (t<0) { close(a); return 3; }
+    unsigned char ab[393],tb[393];
+    ssize_t an=read(a,ab,sizeof(ab)),tn=read(t,tb,sizeof(tb));
+    int same=!fstat(a,&opened) && opened.st_dev==ts.st_dev && opened.st_ino==ts.st_ino;
+    int ae=close(a),te=close(t);
+    if (ae || te || !same || an!=392 || tn!=392 || memcmp(ab,tb,392) ||
+        !read_equals("/proc/self/attr/current","u:r:init:s0") ||
+        !read_equals("/sys/fs/selinux/enforce","1")) return 4;
+    return emit(logfd,"r800-zygote-rc: alias=PASS same-inode=1 bytes=392 label=PASS enforcing=1");
+}
+#endif
+
 static int init_disk_access(int logfd,char *manifest_data)
 {
     char *save=NULL,previous[160]="";
@@ -1605,6 +1639,9 @@ static int second_stage(const char *minor_arg,char *labels)
         emit(fd, "r800-wear51-transition: PASS diagnostic-only stock-init=not-started")) return 24;
 #ifdef GALWEAR_WEAR51_INIT_DISK_POLICY
     if (!labels || init_disk_access(fd,labels)) return 54;
+#ifdef GALWEAR_WEAR51_ZYGOTE_RC_ACCESS
+    if (zygote_rc_alias_access(fd)) { emit(fd,"r800-zygote-rc: alias=FAIL"); return 56; }
+#endif
 #ifdef GALWEAR_WEAR51_INIT_LINKER_LIST
     if (init_linker_list(fd)) return 55;
 #endif
