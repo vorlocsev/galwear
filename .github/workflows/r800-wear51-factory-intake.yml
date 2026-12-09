@@ -1564,6 +1564,7 @@ jobs:
               load("original-init-payload.json"),load("original-zygote32-candidates.json"),
               root/"private-boot-script-work/zygote32",hints,result,root/"private-boot-defaults")
           assert zygote["status"]=="ORIGINAL_ZYGOTE32_LITERAL_BOUND_RC_CANDIDATES_ONLY"
+          assert zygote["all_zygote_candidates_retained"] is (not zygote["unretained_candidates"])
           assert not zygote["dynamic_imports_resolved"] and not zygote["safe_to_flash"]
           (evidence/"original-zygote32-literal-binding.json").write_text(json.dumps(zygote,indent=2,sort_keys=True)+"\n")
           print("WEAR51_ORIGINAL_ZYGOTE32_LITERAL_BINDING",json.dumps(zygote,sort_keys=True))

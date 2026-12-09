@@ -383,6 +383,32 @@ def zygote32_candidates(main):
     return sorted(path.replace(chr(36)+"{ro.zygote}","zygote32") for path in ZYGOTE_IMPORTS)
 
 
+def inspect_zygote_candidate_inode(tool,image,path):
+    """Classify exact source inode before attempting regular-file extraction."""
+    from r800_extract_ext4 import command
+    result=command(tool,image,"stat "+path)
+    if "File not found" in result.stderr and not result.stdout.strip():
+        return {"status":"ABSENT_AT_SELECTED_PATH"}
+    meta=re.search(r"Inode:\s+([1-9][0-9]*)\s+Type:\s+(\w+)",result.stdout)
+    size=re.search(r"\bSize:\s+([0-9]+)",result.stdout)
+    if not meta or not size:
+        raise ValueError("Unrecognized original ARM32 candidate inode: "+path)
+    kind=meta[2]
+    length=int(size[1])
+    if kind=="symlink":
+        target=re.search(r'^Fast link dest:\s*"([^"\r\n]+)"\s*$',result.stdout,re.M)
+        return {"status":"SYMLINK_NOT_FOLLOWED","bytes":length,
+                "target":target[1] if target and len(target[1])<=512 and
+                re.fullmatch(r"[A-Za-z0-9_./@+-]+",target[1]) else None}
+    if kind!="regular":
+        return {"status":"UNSUPPORTED_INODE_TYPE","inode_type":kind,"bytes":length}
+    if length==0:
+        return {"status":"EMPTY_REGULAR_NOT_STAGED","bytes":0}
+    if length>MAX_RC:
+        raise ValueError("Original ARM32 candidate exceeds size budget: "+path)
+    return {"status":"REGULAR_NONEMPTY","bytes":length}
+
+
 def stage_zygote32_candidates(tool,image,scratch,output,source,system_pin,factory_pin,main,main_root):
     """Retain explicitly named ARM32 candidates; selection is checked against vendor later."""
     checkout_sha(source)
@@ -396,12 +422,16 @@ def stage_zygote32_candidates(tool,image,scratch,output,source,system_pin,factor
     raw=read_private(main_root,"init.rc",main["sha256"],main["bytes"],limit=MAX_RC)
     if lexical_hints(raw)["unresolved_single_token_import_candidates"]!=main["unresolved_single_token_import_candidates"]:
         raise ValueError("Original import templates changed")
-    payload,rows={},{}
+    payload,rows,unretained={},{},{}
     for path in zygote32_candidates(main):
         name=path.rsplit("/",1)[1]
+        inode=inspect_zygote_candidate_inode(tool,image,path)
+        if inode["status"]!="REGULAR_NONEMPTY":
+            unretained[path]=inode
+            continue
         data=ext4_member(tool,image,path,MAX_RC,scratch)
-        if data is None:
-            raise ValueError("Original ARM32 import candidate missing: "+path)
+        if data is None or len(data)!=inode["bytes"]:
+            raise ValueError("Original ARM32 import changed during extraction: "+path)
         context,label=read_original_xattr(tool,image,path,stat.S_IFREG,scratch)
         if (not re.fullmatch(r"u:object_r:[A-Za-z0-9_]+:s0",context) or
                 label.rstrip(b"\0").decode("ascii")!=context):
@@ -422,6 +452,7 @@ def stage_zygote32_candidates(tool,image,scratch,output,source,system_pin,factor
     return {"status":"PRIVATE_ORIGINAL_ZYGOTE32_RC_CANDIDATES_ONLY",
             "source_sha":source,"system_sha256":system_pin,"factory_sha256":factory_pin,
             "main_rc_sha256":main["sha256"],"candidate_value":"zygote32","members":rows,
+            "unretained_candidates":unretained,"all_zygote_candidates_retained":not unretained,
             "private_readback_verified":True,"effective_property_values_verified":False,
             "dynamic_imports_resolved":False,"import_closure_verified":False,"safe_to_flash":False}
 
@@ -458,11 +489,34 @@ def bind_zygote32_literals(main,bootstrap,candidates,root,literals,defaults,defa
     if len(records)!=1 or records[0]["value"]!="zygote32" or records!=observed:
         raise ValueError("Vendor zygote literal evidence mismatch")
     paths=zygote32_candidates(main)
-    if set(candidates["members"])!=set(paths) or {p.name for p in root.iterdir()}!={
-            p.rsplit("/",1)[1]+suffix for p in paths for suffix in ("",".xattr")}:
+    retained=set(candidates["members"])
+    unretained=candidates["unretained_candidates"]
+    if (retained&set(unretained) or retained|set(unretained)!=set(paths) or
+            candidates["all_zygote_candidates_retained"] is not (not unretained) or
+            {p.name for p in root.iterdir()}!={p.rsplit("/",1)[1]+suffix
+                for p in retained for suffix in ("",".xattr")}):
         raise ValueError("Unexpected original ARM32 candidate paths")
+    for path,row in unretained.items():
+        status=row["status"]
+        if status=="ABSENT_AT_SELECTED_PATH":
+            valid=set(row)=={"status"}
+        elif status=="EMPTY_REGULAR_NOT_STAGED":
+            valid=set(row)=={"status","bytes"} and type(row["bytes"]) is int and row["bytes"]==0
+        elif status=="SYMLINK_NOT_FOLLOWED":
+            target=row["target"]
+            valid=(set(row)=={"status","bytes","target"} and type(row["bytes"]) is int and
+                   row["bytes"]>0 and (target is None or isinstance(target,str) and
+                   0<len(target)<=512 and re.fullmatch(r"[A-Za-z0-9_./@+-]+",target)))
+        elif status=="UNSUPPORTED_INODE_TYPE":
+            valid=(set(row)=={"status","bytes","inode_type"} and type(row["bytes"]) is int and
+                   row["bytes"]>=0 and row["inode_type"] not in ("regular","symlink") and
+                   re.fullmatch(r"\w+",row["inode_type"]))
+        else:
+            valid=False
+        if not valid:
+            raise ValueError("Invalid unretained ARM32 candidate observation: "+path)
     entries={}
-    for path in paths:
+    for path in sorted(retained):
         name=path.rsplit("/",1)[1]
         row=candidates["members"][path]
         if row["private_name"]!=name or type(row["bytes"]) is not int or not 0<row["bytes"]<=MAX_RC:
@@ -479,6 +533,7 @@ def bind_zygote32_literals(main,bootstrap,candidates,root,literals,defaults,defa
             "source_sha":main["source_sha"],"system_sha256":main["system_sha256"],
             "factory_sha256":main["factory_sha256"],"main_rc_sha256":main["sha256"],
             "vendor_property_record":records[0],"members":entries,
+            "unretained_candidates":unretained,"all_zygote_candidates_retained":not unretained,
             "unresolved_hardware_imports":[p for p in main["unresolved_single_token_import_candidates"]
                                           if p not in ZYGOTE_IMPORTS],
             "effective_property_values_verified":False,"dynamic_imports_resolved":False,

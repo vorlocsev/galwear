@@ -224,7 +224,8 @@ class BootScriptIntakeTests(unittest.TestCase):
                    "import_closure_verified":False,"safe_to_flash":False}
             candidates={**identity,**flags,"status":"PRIVATE_ORIGINAL_ZYGOTE32_RC_CANDIDATES_ONLY",
                         "main_rc_sha256":main["sha256"],"candidate_value":"zygote32",
-                        "members":members,"private_readback_verified":True}
+                        "members":members,"private_readback_verified":True,
+                        "unretained_candidates":{},"all_zygote_candidates_retained":True}
             record={"key":"ro.zygote","value":"zygote32","line":1,"partition":"vendor",
                     "file_sha256":boot.sha(vendor)}
             literals={**identity,**flags,"status":"ORIGINAL_IMPORT_PROPERTY_LITERALS_ONLY",
@@ -235,8 +236,45 @@ class BootScriptIntakeTests(unittest.TestCase):
             self.assertEqual(result["vendor_property_record"],record)
             self.assertEqual(set(result["members"]),set(members))
             self.assertFalse(result["dynamic_imports_resolved"])
+            self.assertTrue(result["all_zygote_candidates_retained"])
+            omitted=sorted(members)[0]
+            name=omitted.rsplit("/",1)[1]
+            (rc/name).unlink()
+            (rc/(name+".xattr")).unlink()
+            partial={**candidates,"members":{k:v for k,v in members.items() if k!=omitted},
+                     "unretained_candidates":{omitted:{"status":"SYMLINK_NOT_FOLLOWED","bytes":8,"target":"other.rc"}},
+                     "all_zygote_candidates_retained":False}
+            result=boot.bind_zygote32_literals(main,identity,partial,rc,literals,defaults,props)
+            self.assertFalse(result["all_zygote_candidates_retained"])
+            self.assertNotIn(omitted,result["members"])
+            self.assertEqual(result["unretained_candidates"],partial["unretained_candidates"])
+            self.assertFalse(result["dynamic_imports_resolved"])
+            for bad in ({**partial,"all_zygote_candidates_retained":True},
+                        {**partial,"unretained_candidates":{}},
+                        {**partial,"unretained_candidates":{omitted:{"status":"REGULAR_NONEMPTY","bytes":8}}}):
+                with self.assertRaises(ValueError):
+                    boot.bind_zygote32_literals(main,identity,bad,rc,literals,defaults,props)
             for bad in ({**literals,"literal_candidates":{"ro.zygote":["zygote32","zygote64"]}},
                         {**literals,"build_prop_records":[{**record,"line":2}]},
                         {**literals,"effective_property_values_verified":True}):
                 with self.assertRaises(ValueError):
                     boot.bind_zygote32_literals(main,identity,candidates,rc,bad,defaults,props)
+
+
+    def test_zygote_inode_classification(self):
+        from types import SimpleNamespace
+        import r800_extract_ext4
+        path="/system/etc/init/hw/init.boringssl.zygote32.rc"
+        cases=[
+            ("","File not found by ext2_lookup","ABSENT_AT_SELECTED_PATH"),
+            ("Inode: 42 Type: regular\nSize: 0\n","","EMPTY_REGULAR_NOT_STAGED"),
+            ("Inode: 42 Type: regular\nSize: 12\n","","REGULAR_NONEMPTY"),
+            ('Inode: 42 Type: symlink\nSize: 11\nFast link dest: "other.rc"\n',"","SYMLINK_NOT_FOLLOWED"),
+            ("Inode: 42 Type: directory\nSize: 4096\n","","UNSUPPORTED_INODE_TYPE"),
+        ]
+        for stdout,stderr,status in cases:
+            with patch.object(r800_extract_ext4,"command",return_value=SimpleNamespace(stdout=stdout,stderr=stderr)):
+                self.assertEqual(boot.inspect_zygote_candidate_inode("debugfs","system.img",path)["status"],status)
+        with patch.object(r800_extract_ext4,"command",return_value=SimpleNamespace(stdout="",stderr="I/O error")):
+            with self.assertRaises(ValueError):
+                boot.inspect_zygote_candidate_inode("debugfs","system.img",path)
