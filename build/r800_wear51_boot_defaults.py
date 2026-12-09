@@ -202,6 +202,17 @@ def verify_disk_pin(image,pin,size):
             raise ValueError("Private boot-default disk identity mismatch")
 
 
+def rc_alias_command(path,row,link):
+    """Only the fixed original BoringSSL alias is admitted, including literal dots."""
+    from r800_wear51_boot_script import BORINGSSL_ALIAS,BORINGSSL_TARGET_NAME
+    expected=BORINGSSL_TARGET_NAME.encode("ascii")
+    if (path!=BORINGSSL_ALIAS or row.get("symlink_target")!=BORINGSSL_TARGET_NAME or
+            row.get("mode")!=0o777 or row.get("bytes")!=len(expected) or
+            row.get("sha256")!=sha(expected) or link!=expected):
+        raise ValueError("Invalid relative RC alias")
+    return f"symlink {BORINGSSL_ALIAS} {BORINGSSL_TARGET_NAME}"
+
+
 def stage_defaults_disk(base_image,bootstrap,inputs,root,output,source,*,boot_script=None,direct_imports=None,zygote_imports=None):
     """Clone the proven bootstrap disk; add only verified original inputs."""
     import shutil
@@ -278,9 +289,7 @@ def stage_defaults_disk(base_image,bootstrap,inputs,root,output,source,*,boot_sc
             label.write_bytes(raw)
             if "symlink_target" in row:
                 link=read_private(member_root,row["private_file"],row["sha256"],row["bytes"],limit=512)
-                if link.decode("ascii")!=row["symlink_target"] or not re.fullmatch(r"[A-Za-z0-9_]+[.]rc",row["symlink_target"]):
-                    raise ValueError("Invalid relative RC alias")
-                commands.append(f"symlink {path} {row['symlink_target']}")
+                commands.append(rc_alias_command(path,row,link))
             elif row["bytes"]:
                 payload=work/f"file-{i}"
                 payload.write_bytes(read_private(member_root,row["private_file"],row["sha256"],row["bytes"]))

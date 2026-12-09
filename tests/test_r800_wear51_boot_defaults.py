@@ -155,3 +155,25 @@ class TestBootDefaults(unittest.TestCase):
         row["sha256"]="a"*64
         with self.assertRaises(ValueError):
             file_context_member(record,"product")
+
+
+    def test_exact_boringssl_alias_command_accepts_dotted_name_only(self):
+        from r800_wear51_boot_defaults import rc_alias_command
+        from r800_wear51_boot_script import BORINGSSL_ALIAS,BORINGSSL_TARGET_NAME
+        raw=BORINGSSL_TARGET_NAME.encode("ascii")
+        row={"symlink_target":BORINGSSL_TARGET_NAME,"bytes":len(raw),"sha256":sha(raw),"mode":0o777}
+        self.assertEqual(rc_alias_command(BORINGSSL_ALIAS,row,raw),
+                         "symlink "+BORINGSSL_ALIAS+" "+BORINGSSL_TARGET_NAME)
+        for target in ("../"+BORINGSSL_TARGET_NAME,"/system/"+BORINGSSL_TARGET_NAME,
+                       "init.other.rc","init.boringssl.zygote64_32.rc\nwrite other file",
+                       "init.boringssl.zygote64_32.rc "):
+            data=target.encode("ascii")
+            with self.assertRaises(ValueError):
+                rc_alias_command(BORINGSSL_ALIAS,{**row,"symlink_target":target,
+                                 "bytes":len(data),"sha256":sha(data)},data)
+        for path,metadata,data in (("/other.rc",row,raw),
+                                   (BORINGSSL_ALIAS,{**row,"sha256":"a"*64},raw),
+                                   (BORINGSSL_ALIAS,{**row,"mode":0o755},raw),
+                                   (BORINGSSL_ALIAS,row,b"wrong")):
+            with self.assertRaises(ValueError):
+                rc_alias_command(path,metadata,data)
