@@ -706,16 +706,34 @@ def zygote_access_manifest(bootstrap,derived,baseline,main,main_root,imports,imp
                 "android_init_started","safe_to_flash")) or
             link["context"]!="u:object_r:system_file:s0" or regular[BORINGSSL_TARGET]["bytes"]!=392):
         raise ValueError("Zygote32 disk evidence differs from fixed original extension")
-    # Existing regular-file diagnostic deliberately excludes the symlink.
-    lines=[]
-    for path,row in sorted(expected_labels.items()):
+    return zygote_guest_manifest(bootstrap,entries,expected_members)
+
+
+def zygote_guest_manifest(bootstrap,entries,members):
+    """Reuse the canonical guest manifest; EXT4 root inode is not guest root."""
+    from r800_wear51_init_payload import policy_manifest
+    lines=policy_manifest(bootstrap).splitlines()
+    for path,row in sorted(entries.items()):
         if path==BORINGSSL_ALIAS:
+            if row.get("symlink_target")!=BORINGSSL_TARGET_NAME:
+                raise ValueError("Unexpected original RC alias")
             continue
-        member=expected_members.get(path)
-        size=member["bytes"] if member else 0
-        mode=member["mode"] if member else 0o755
-        lines.append(f"{path} {row['context']} {size} {mode:04o}".encode("ascii"))
+        if (not literal_path(path) or len(path)>159 or
+                not (path.startswith("/system/") or path in ("/apex","/vendor","/vendor/build.prop")) or
+                "symlink_target" in row or not re.fullmatch(r"u:object_r:[A-Za-z0-9_]+:s0",row["context"]) or
+                len(row["context"])>95 or not PIN.fullmatch(row["xattr_sha256"]) or
+                type(row["bytes"]) is not int or not 0<=row["bytes"]<=16*1024**2 or
+                row["mode"]!=(0o444 if row["bytes"] else 0o755)):
+            raise ValueError("Invalid Zygote32 guest manifest addition: "+path)
+        lines.append(f"{path} {row['context']} {row['bytes']} {row['mode']:04o}".encode("ascii"))
+    lines.sort()
+    paths=[line.split()[0] for line in lines]
+    expected=set(bootstrap["source_inode_labels"])|set(entries)
+    expected-={"/",BORINGSSL_ALIAS}
+    if (len(paths)!=len(set(paths)) or set(paths)!={p.encode("ascii") for p in expected} or
+            b"/" in paths or BORINGSSL_ALIAS.encode("ascii") in paths):
+        raise ValueError("Guest manifest path coverage mismatch")
     result=b"\n".join(lines)+b"\n"
-    if len(result)>=16384 or len(lines)>256 or sum(r["bytes"] for r in expected_members.values())>48*1024**2:
+    if not 0<len(result)<16384 or len(lines)>256 or sum(r["bytes"] for r in members.values())>48*1024**2:
         raise ValueError("Zygote32 guest manifest exceeds diagnostic budget")
     return result

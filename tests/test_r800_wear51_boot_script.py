@@ -343,3 +343,38 @@ class BootScriptIntakeTests(unittest.TestCase):
                       [regular,alias,b"r800-zygote-rc: alias=FAIL"]):
             with self.assertRaises(ValueError):
                 verify_zygote_alias_marker(lines,regular)
+
+
+    def test_zygote_guest_manifest_excludes_backing_root_and_separate_alias(self):
+        from r800_wear51_init_payload import policy_manifest
+        context="u:object_r:system_file:s0"
+        label={"context":context,"xattr_sha256":"a"*64}
+        bootstrap={"source_inode_labels":{"/":label,"/system":label,
+                                           "/system/bin":label,"/system/bin/init":label}}
+        base=b"/system u:object_r:system_file:s0 0 0755\n/system/bin u:object_r:system_file:s0 0 0755\n/system/bin/init u:object_r:system_file:s0 12 0555\n"
+        entries={"/apex":{**label,"bytes":0,"mode":0o755},
+                 boot.ZYGOTE32_RC:{**label,"bytes":878,"mode":0o444},
+                 boot.BORINGSSL_TARGET:{**label,"bytes":392,"mode":0o444},
+                 boot.BORINGSSL_ALIAS:{**label,"bytes":29,"mode":0o777,
+                                     "symlink_target":boot.BORINGSSL_TARGET_NAME}}
+        members={"/system/bin/init":{"bytes":12},boot.ZYGOTE32_RC:{"bytes":878},
+                 boot.BORINGSSL_TARGET:{"bytes":392}}
+        with patch("r800_wear51_init_payload.policy_manifest",return_value=base) as canonical:
+            result=boot.zygote_guest_manifest(bootstrap,entries,members)
+            canonical.assert_called_once_with(bootstrap)
+            paths=[line.split()[0] for line in result.splitlines()]
+            self.assertEqual(paths,sorted(paths))
+            self.assertEqual(paths[0],b"/apex")
+            self.assertNotIn(b"/",paths)
+            self.assertNotIn(boot.BORINGSSL_ALIAS.encode(),paths)
+            self.assertIn(boot.BORINGSSL_TARGET.encode(),paths)
+            self.assertIn(boot.ZYGOTE32_RC.encode(),paths)
+            for bad in ({**entries,"/":{**label,"bytes":0,"mode":0o755}},
+                        {**entries,"/system/bin/init":{**label,"bytes":12,"mode":0o444}},
+                        {**entries,"/not-guest-path":{**label,"bytes":0,"mode":0o755}},
+                        {**entries,boot.BORINGSSL_ALIAS:{**entries[boot.BORINGSSL_ALIAS],"symlink_target":"other.rc"}}):
+                with self.assertRaises(ValueError):
+                    boot.zygote_guest_manifest(bootstrap,bad,members)
+        with patch("r800_wear51_init_payload.policy_manifest",return_value=b"/ u:object_r:rootfs:s0 0 0755\n"+base):
+            with self.assertRaises(ValueError):
+                boot.zygote_guest_manifest(bootstrap,entries,members)

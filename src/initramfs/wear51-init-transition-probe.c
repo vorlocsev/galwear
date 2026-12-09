@@ -1492,7 +1492,7 @@ static int init_disk_access(int logfd,char *manifest_data)
     unsigned count=0,files=0;
     unsigned long long total=0;
     for (char *line=strtok_r(manifest_data,"\n",&save);line;line=strtok_r(NULL,"\n",&save)) {
-        char path[160],expected[96],actual[128],message[256],extra;
+        char path[160]="",expected[96],actual[128],message[256],extra;
         unsigned long long size;
         unsigned mode;
         if (sscanf(line,"%159s %95s %llu %o %c",path,expected,&size,&mode,&extra)!=4 ||
@@ -1501,7 +1501,11 @@ static int init_disk_access(int logfd,char *manifest_data)
              && strcmp(path,"/vendor") && strcmp(path,"/vendor/build.prop") && strcmp(path,"/apex")
 #endif
             ) || strstr(path,"..") ||
-            strcmp(previous,path)>=0 || ++count>256 || size>16ULL*1024*1024) return 1;
+            strcmp(previous,path)>=0 || ++count>256 || size>16ULL*1024*1024) {
+            snprintf(message,sizeof(message),"r800-init-policy: FAIL manifest-row=%u path=%s",count+1,path);
+            emit(logfd,message);
+            return 1;
+        }
         struct stat st;
         ssize_t got=lgetxattr(path,"security.selinux",actual,sizeof(actual));
         if (got<=0 || got>=(ssize_t)sizeof(actual)) goto denied;
