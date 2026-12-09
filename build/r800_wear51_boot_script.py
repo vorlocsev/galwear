@@ -638,3 +638,30 @@ def verify_boringssl_alias(report,root,binding):
             "alias":alias,"target":target,"private_readback_verified":True,
             "guest_symlink_resolution_verified":False,"import_closure_verified":False,
             "original_boot_script_parsed_verified":False,"safe_to_flash":False}
+
+
+ZYGOTE32_RC="/system/etc/init/hw/init.zygote32.rc"
+
+
+def zygote_disk_entries(main,bootstrap,candidates,root,literals,defaults,defaults_root,alias_report,alias_root):
+    """Fixed System-only extension; preserve the relative symlink as a distinct inode."""
+    binding=bind_zygote32_literals(main,bootstrap,candidates,root,literals,defaults,defaults_root)
+    verified=verify_boringssl_alias(alias_report,alias_root,binding)
+    if (set(binding["members"])!={ZYGOTE32_RC} or
+            set(binding["unretained_candidates"])!={BORINGSSL_ALIAS}):
+        raise ValueError("Unexpected Zygote32 regular member or alias plan")
+    target=verified["target"]
+    alias=verified["alias"]
+    regular=binding["members"][ZYGOTE32_RC]
+    entries={
+        ZYGOTE32_RC:{**regular,"mode":0o444,"private_file":"init.zygote32.rc",
+                     "private_xattr":"init.zygote32.rc.xattr"},
+        BORINGSSL_TARGET:{**{k:target[k] for k in ("bytes","sha256","context","xattr_sha256")},
+                         "mode":0o444,"private_file":BORINGSSL_TARGET_NAME,
+                         "private_xattr":BORINGSSL_TARGET_NAME+".xattr"},
+        BORINGSSL_ALIAS:{"bytes":alias["bytes"],"sha256":alias["target_sha256"],
+                         "context":alias["context"],"xattr_sha256":alias["xattr_sha256"],
+                         "mode":0o777,"private_file":"alias.target","private_xattr":"alias.xattr",
+                         "symlink_target":BORINGSSL_TARGET_NAME},
+    }
+    return entries

@@ -310,3 +310,22 @@ class BootScriptIntakeTests(unittest.TestCase):
                         {**result,"target":{**result["target"],"sha256":"e"*64}}):
                 with self.assertRaises(ValueError):
                     boot.verify_boringssl_alias(bad,root,binding)
+
+
+    def test_zygote_disk_plan_preserves_distinct_alias(self):
+        regular={"bytes":8,"sha256":"a"*64,"context":"u:object_r:system_file:s0","xattr_sha256":"b"*64}
+        alias={"bytes":len(boot.BORINGSSL_TARGET_NAME),"target_sha256":boot.sha(boot.BORINGSSL_TARGET_NAME.encode()),
+               "context":regular["context"],"xattr_sha256":"c"*64}
+        binding={"members":{boot.ZYGOTE32_RC:regular},"unretained_candidates":{boot.BORINGSSL_ALIAS:{}}}
+        verified={"alias":alias,"target":{**regular,"bytes":9}}
+        with patch.object(boot,"bind_zygote32_literals",return_value=binding), \
+                patch.object(boot,"verify_boringssl_alias",return_value=verified):
+            entries=boot.zygote_disk_entries(*([None]*9))
+            self.assertEqual(set(entries),{boot.ZYGOTE32_RC,boot.BORINGSSL_ALIAS,boot.BORINGSSL_TARGET})
+            self.assertEqual(entries[boot.BORINGSSL_ALIAS]["symlink_target"],boot.BORINGSSL_TARGET_NAME)
+            self.assertEqual(entries[boot.BORINGSSL_ALIAS]["mode"],0o777)
+            self.assertNotIn("symlink_target",entries[boot.BORINGSSL_TARGET])
+            self.assertEqual(entries[boot.ZYGOTE32_RC]["mode"],0o444)
+            binding["members"]={}
+            with self.assertRaises(ValueError):
+                boot.zygote_disk_entries(*([None]*9))

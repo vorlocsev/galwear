@@ -1868,6 +1868,56 @@ jobs:
           (evidence/"original-init-direct-imports-disk.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
           print("WEAR51_ORIGINAL_INIT_DIRECT_IMPORTS_DISK",json.dumps(result,sort_keys=True))
           PY
+      - name: Stage original Zygote32 RC and BoringSSL symlink in separate EXT4
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_boot_defaults import stage_defaults_disk,verify_disk_pin
+          from r800_wear51_boot_script import ZYGOTE32_RC,BORINGSSL_ALIAS,BORINGSSL_TARGET,BORINGSSL_TARGET_NAME
+          from r800_wear51_init_payload import SIZE
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          load=lambda name:evidence_json(evidence/name,16*1024*1024)
+          source=os.environ["GITHUB_SHA"]
+          baseline=load("original-init-direct-imports-disk.json")
+          assert baseline["status"]=="PRIVATE_ORIGINAL_INIT_DIRECT_IMPORTS_EXT4_READBACK_ONLY"
+          assert baseline["source_sha"]==source and baseline["original_direct_imports_disk_readback_verified"] is True
+          controls=[(root/"private-init-direct-imports/init-defaults.ext4",baseline),
+                    (root/"private-init-boot-script/init-defaults.ext4",load("original-init-boot-script-disk.json")),
+                    (root/"private-init-defaults/init-defaults.ext4",load("original-init-defaults-disk.json"))]
+          for path,row in controls:
+              verify_disk_pin(path,row["image_sha256"],SIZE)
+          work=root/"private-boot-script-work"
+          result=stage_defaults_disk(root/"private-original-init/init-bootstrap.ext4",
+              load("original-init-payload.json"),load("original-boot-defaults-inputs.json"),
+              root/"private-boot-defaults",root/"private-init-zygote32",source,
+              boot_script=(load("original-boot-script-intake.json"),work/"original"),
+              direct_imports=(load("original-boot-script-imports.json"),work/"imports"),
+              zygote_imports=(load("original-zygote32-candidates.json"),work/"zygote32",
+                  load("original-import-property-literals.json"),load("original-boringssl-alias.json"),work/"boringssl-alias"))
+          for path,row in controls:
+              verify_disk_pin(path,row["image_sha256"],SIZE)
+          assert result["status"]=="PRIVATE_ORIGINAL_INIT_ZYGOTE32_RC_EXT4_READBACK_ONLY"
+          assert set(result["members"])-set(baseline["members"])=={ZYGOTE32_RC,BORINGSSL_TARGET}
+          assert set(result["source_inode_labels"])-set(baseline["source_inode_labels"])=={ZYGOTE32_RC,BORINGSSL_TARGET,BORINGSSL_ALIAS}
+          assert all(result["members"][k]==v for k,v in baseline["members"].items())
+          assert all(result["source_inode_labels"][k]==v for k,v in baseline["source_inode_labels"].items())
+          assert set(result["symlinks"])=={BORINGSSL_ALIAS}
+          assert result["symlinks"][BORINGSSL_ALIAS]["target"]==BORINGSSL_TARGET_NAME
+          for key in ("original_zygote32_rc_disk_readback_verified","original_rc_symlink_disk_readback_verified",
+                      "base_image_unchanged","all_original_members_readback_verified"):
+              assert result[key] is True,key
+          for key in ("guest_symlink_resolution_verified","root_environment_installed","dynamic_imports_resolved",
+                      "original_boot_script_parsed_verified","import_closure_verified","safe_to_flash"):
+              assert result[key] is False,key
+          result["previous_control_disks_unchanged"]=True
+          (evidence/"original-init-zygote32-disk.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_ORIGINAL_INIT_ZYGOTE32_DISK",json.dumps(result,sort_keys=True))
+          PY
       - name: Remove original and extracted binary images
         if: always()
         shell: bash
@@ -1928,6 +1978,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/original-init-boot-script-disk.json
             ${{ runner.temp }}/wear51-evidence/original-init-boot-script-access.json
             ${{ runner.temp }}/wear51-evidence/original-init-direct-imports-disk.json
+            ${{ runner.temp }}/wear51-evidence/original-init-zygote32-disk.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json

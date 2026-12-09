@@ -202,7 +202,7 @@ def verify_disk_pin(image,pin,size):
             raise ValueError("Private boot-default disk identity mismatch")
 
 
-def stage_defaults_disk(base_image,bootstrap,inputs,root,output,source,*,boot_script=None,direct_imports=None):
+def stage_defaults_disk(base_image,bootstrap,inputs,root,output,source,*,boot_script=None,direct_imports=None,zygote_imports=None):
     """Clone the proven bootstrap disk; add only verified original inputs."""
     import shutil
     import subprocess
@@ -216,6 +216,8 @@ def stage_defaults_disk(base_image,bootstrap,inputs,root,output,source,*,boot_sc
     script_root=None
     import_entries={}
     import_root=None
+    zygote_entries={}
+    zygote_roots={}
     if boot_script is not None:
         from r800_wear51_boot_script import boot_script_entries
         script_report,script_root=boot_script
@@ -232,6 +234,17 @@ def stage_defaults_disk(base_image,bootstrap,inputs,root,output,source,*,boot_sc
         if set(import_entries)&(set(entries)|set(bootstrap["source_inode_labels"])):
             raise ValueError("Direct import overlaps existing payload")
         entries.update(import_entries)
+    if zygote_imports is not None:
+        if direct_imports is None:
+            raise ValueError("Original direct imports required for Zygote32 extension")
+        from r800_wear51_boot_script import zygote_disk_entries,ZYGOTE32_RC
+        candidates,zygote_root,literals,alias_report,alias_root=zygote_imports
+        zygote_args=(script_report,bootstrap,candidates,zygote_root,literals,inputs,root,alias_report,alias_root)
+        zygote_entries=zygote_disk_entries(*zygote_args)
+        if set(zygote_entries)&(set(entries)|set(bootstrap["source_inode_labels"])):
+            raise ValueError("Zygote32 extension overlaps existing payload")
+        zygote_roots={p:zygote_root if p==ZYGOTE32_RC else alias_root for p in zygote_entries}
+        entries.update(zygote_entries)
     if (os.geteuid()==0 or bootstrap["source_sha"]!=source or inputs["source_sha"]!=source or
             bootstrap["factory_sha256"]!=inputs["factory_sha256"] or
             bootstrap["image_sha256"]!=inputs["bootstrap_image_sha256"] or
@@ -257,19 +270,24 @@ def stage_defaults_disk(base_image,bootstrap,inputs,root,output,source,*,boot_sc
         work=Path(temp)
         commands=[]
         for i,(path,row) in enumerate(sorted(entries.items(),key=lambda x:(x[0].count("/"),x[0]))):
-            member_root=import_root if path in import_entries else script_root if path in script_entries else root
+            member_root=zygote_roots.get(path,import_root if path in import_entries else script_root if path in script_entries else root)
             raw=read_private(member_root,row["private_xattr"],row["xattr_sha256"],limit=256)
             if raw.rstrip(b"\0").decode("ascii")!=row["context"]:
                 raise ValueError("Private label identity mismatch")
             label=work/f"label-{i}"
             label.write_bytes(raw)
-            if row["bytes"]:
+            if "symlink_target" in row:
+                link=read_private(member_root,row["private_file"],row["sha256"],row["bytes"],limit=512)
+                if link.decode("ascii")!=row["symlink_target"] or not re.fullmatch(r"[A-Za-z0-9_]+[.]rc",row["symlink_target"]):
+                    raise ValueError("Invalid relative RC alias")
+                commands.append(f"symlink {path} {row['symlink_target']}")
+            elif row["bytes"]:
                 payload=work/f"file-{i}"
                 payload.write_bytes(read_private(member_root,row["private_file"],row["sha256"],row["bytes"]))
                 commands.append(f"write {payload} {path}")
             else:
                 commands.append(f"mkdir {path}")
-            mode=(0o100000 if row["bytes"] else 0o40000)|row["mode"]
+            mode=(stat.S_IFLNK if "symlink_target" in row else stat.S_IFREG if row["bytes"] else stat.S_IFDIR)|row["mode"]
             commands.extend((f"ea_set -f {label} {path} security.selinux",
                              f"set_inode_field {path} uid 0",f"set_inode_field {path} gid 0",
                              f"set_inode_field {path} mode 0{mode:o}"))
@@ -281,20 +299,30 @@ def stage_defaults_disk(base_image,bootstrap,inputs,root,output,source,*,boot_sc
         if features!=bootstrap["ext4_features"]:
             raise ValueError("Derived disk feature contract changed")
         labels={**bootstrap["source_inode_labels"],**{k:{"context":v["context"],"xattr_sha256":v["xattr_sha256"]} for k,v in entries.items()}}
-        members={**bootstrap["members"],**{k:{"sha256":v["sha256"],"bytes":v["bytes"],"mode":v["mode"]} for k,v in entries.items() if v["bytes"]}}
+        members={**bootstrap["members"],**{k:{"sha256":v["sha256"],"bytes":v["bytes"],"mode":v["mode"]}
+                 for k,v in entries.items() if v["bytes"] and "symlink_target" not in v}}
+        symlinks={k:{"target":v["symlink_target"],"target_sha256":v["sha256"],
+                     "bytes":v["bytes"],"mode":v["mode"]} for k,v in entries.items() if "symlink_target" in v}
         if len(labels)!=len(bootstrap["source_inode_labels"])+len(entries):
             raise ValueError("Added paths overlap original bootstrap")
         for i,(path,label) in enumerate(sorted(labels.items())):
             row=members.get(path)
-            mode=(row["mode"] if row else 0o755)
+            link=symlinks.get(path)
+            mode=(link["mode"] if link else row["mode"] if row else 0o755)
             context,raw=read_original_xattr(tools["debugfs"],disk,path,
-                            (stat.S_IFREG if row else stat.S_IFDIR)|mode,work)
+                            (stat.S_IFLNK if link else stat.S_IFREG if row else stat.S_IFDIR)|mode,work)
             info=call("debugfs","-R","stat "+path,disk).stdout.decode("ascii")
             if (context!=label["context"] or sha(raw)!=label["xattr_sha256"] or
                     not re.search(r"User:\s+0\s+Group:\s+0(?:\s|$)",info) or
                     not re.search(r"Mode:\s+0*"+format(mode,"o")+r"(?:\s|$)",info)):
                 raise ValueError("Derived disk label or metadata mismatch: "+path)
-            if row:
+            if link:
+                from r800_wear51_boot_script import inspect_zygote_candidate_inode
+                observed=inspect_zygote_candidate_inode(tools["debugfs"],disk,path)
+                if (observed!={"status":"SYMLINK_NOT_FOLLOWED","bytes":link["bytes"],"target":link["target"]} or
+                        sha(link["target"].encode("ascii"))!=link["target_sha256"]):
+                    raise ValueError("Derived disk RC alias mismatch: "+path)
+            elif row:
                 member=work/f"member-{i}"
                 call("debugfs","-R",f"dump {path} {member}",disk)
                 if member.stat().st_size!=row["bytes"] or sha(member.read_bytes())!=row["sha256"]:
@@ -310,9 +338,16 @@ def stage_defaults_disk(base_image,bootstrap,inputs,root,output,source,*,boot_sc
         raise ValueError("Original boot script inputs changed")
     if direct_imports is not None and direct_import_entries(import_report,import_root,script_report,bootstrap)!=import_entries:
         raise ValueError("Original direct imports changed")
-    return {"status":("PRIVATE_ORIGINAL_INIT_DIRECT_IMPORTS_EXT4_READBACK_ONLY" if direct_imports is not None else
+    if zygote_imports is not None and zygote_disk_entries(*zygote_args)!=zygote_entries:
+        raise ValueError("Original Zygote32 extension inputs changed")
+    return {"status":("PRIVATE_ORIGINAL_INIT_ZYGOTE32_RC_EXT4_READBACK_ONLY" if zygote_imports is not None else
+                      "PRIVATE_ORIGINAL_INIT_DIRECT_IMPORTS_EXT4_READBACK_ONLY" if direct_imports is not None else
                       "PRIVATE_ORIGINAL_INIT_BOOT_SCRIPT_EXT4_READBACK_ONLY" if boot_script is not None else
                       "PRIVATE_ORIGINAL_INIT_BOOT_DEFAULTS_EXT4_READBACK_ONLY"),
+            **({"original_zygote32_rc_disk_readback_verified":True,"original_rc_symlink_disk_readback_verified":True,
+                "symlinks":symlinks,"guest_symlink_resolution_verified":False,"effective_property_values_verified":False,
+                "root_environment_installed":False,"dynamic_imports_resolved":False}
+                if zygote_imports is not None else {}),
             **({"original_direct_imports_disk_readback_verified":True,"import_closure_verified":False,
                 "direct_import_sha256":{k:v["sha256"] for k,v in import_entries.items()}}
                 if direct_imports is not None else {}),
