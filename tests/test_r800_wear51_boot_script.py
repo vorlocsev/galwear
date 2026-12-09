@@ -378,3 +378,43 @@ class BootScriptIntakeTests(unittest.TestCase):
         with patch("r800_wear51_init_payload.policy_manifest",return_value=b"/ u:object_r:rootfs:s0 0 0755\n"+base):
             with self.assertRaises(ValueError):
                 boot.zygote_guest_manifest(bootstrap,entries,members)
+
+
+    def test_root_env_archive_input_exact_original_bytes(self):
+        from tempfile import TemporaryDirectory
+        identity={"source_sha":"a"*40,"system_sha256":"b"*64,"factory_sha256":"c"*64}
+        main={**identity,"sha256":"d"*64,"literal_import_candidates":[boot.ROOT_IMPORT]}
+        raw=b"#"+b"x"*619+b"\n"
+        label=b"u:object_r:rootfs:s0\0"
+        row={"status":"REGULAR_PRIVATE_READBACK","private_name":"candidate-0.rc","bytes":621,
+             "sha256":boot.sha(raw),"context":"u:object_r:rootfs:s0","xattr_sha256":boot.sha(label),
+             **boot.lexical_hints(raw)}
+        report={**identity,"status":"ORIGINAL_SYSTEM_ROOT_RC_CANDIDATES_ONLY",
+                "main_rc_sha256":main["sha256"],"ramdisk_root_import_absence_verified":True,
+                "root_system_member_retained":True,"effective_root_import_verified":False,
+                "import_closure_verified":False,"original_boot_script_parsed_verified":False,"safe_to_flash":False,
+                "candidates":{p:row if p==boot.ROOT_IMPORT else {"status":"ABSENT_AT_SELECTED_PATH"}
+                              for p in boot.ROOT_ENV_CANDIDATES}}
+        with TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            for name,data in (("candidate-0.rc",raw),("candidate-0.rc.xattr",label)):
+                dest=root/name
+                dest.write_bytes(data)
+                dest.chmod(0o400)
+            self.assertEqual(boot.root_env_archive_input(report,root,main,identity),raw)
+            for bad in ({**report,"root_system_member_retained":False},
+                        {**report,"effective_root_import_verified":True},
+                        {**report,"candidates":{**report["candidates"],boot.ROOT_IMPORT:{**row,"sha256":"f"*64}}}):
+                with self.assertRaises(ValueError):
+                    boot.root_env_archive_input(bad,root,main,identity)
+
+    def test_root_env_marker_after_alias_before_heartbeat(self):
+        from r800_wear51_boot_defaults import verify_root_env_marker
+        from r800_qemu_user_init import HEARTBEAT_PREFIX
+        alias=b"r800-zygote-rc: alias=PASS same-inode=1 bytes=392 label=PASS enforcing=1"
+        marker=b"r800-root-env: path=/init.environ.rc bytes=621 label=rootfs mode=0644 enforcing=1 PASS"
+        verify_root_env_marker([alias,marker])
+        for bad in ([alias],[marker,alias],[alias,marker,marker],
+                    [alias,HEARTBEAT_PREFIX+b"1",marker],[alias,marker.replace(b"621",b"620")]):
+            with self.assertRaises(ValueError):
+                verify_root_env_marker(bad)

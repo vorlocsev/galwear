@@ -737,3 +737,34 @@ def zygote_guest_manifest(bootstrap,entries,members):
     if not 0<len(result)<16384 or len(lines)>256 or sum(r["bytes"] for r in members.values())>48*1024**2:
         raise ValueError("Zygote32 guest manifest exceeds diagnostic budget")
     return result
+
+
+def root_env_archive_input(report,root,main,bootstrap):
+    """Retain the exact System-as-root RC in a diagnostic initramfs, not an EXT4 alias."""
+    from r800_wear51_boot_defaults import read_private
+    root=Path(root)
+    if (root.is_symlink() or not root.is_dir() or root.stat().st_mode&0o077 or
+            report["status"]!="ORIGINAL_SYSTEM_ROOT_RC_CANDIDATES_ONLY" or
+            any(report[k]!=main[k] or report[k]!=bootstrap[k]
+                for k in ("source_sha","system_sha256","factory_sha256")) or
+            report["main_rc_sha256"]!=main["sha256"] or
+            report["ramdisk_root_import_absence_verified"] is not True or
+            report["root_system_member_retained"] is not True or
+            set(report["candidates"])!=set(ROOT_ENV_CANDIDATES) or
+            ROOT_IMPORT not in main["literal_import_candidates"] or
+            any(report.get(k) is not False for k in ("effective_root_import_verified",
+                "import_closure_verified","original_boot_script_parsed_verified","safe_to_flash"))):
+        raise ValueError("Original System root environment evidence required")
+    row=report["candidates"][ROOT_IMPORT]
+    if (row["status"]!="REGULAR_PRIVATE_READBACK" or row["private_name"]!="candidate-0.rc" or
+            row["bytes"]!=621 or row["context"]!="u:object_r:rootfs:s0" or
+            any(report["candidates"][p]!={"status":"ABSENT_AT_SELECTED_PATH"}
+                for p in ROOT_ENV_CANDIDATES if p!=ROOT_IMPORT) or
+            {p.name for p in root.iterdir()}!={"candidate-0.rc","candidate-0.rc.xattr"}):
+        raise ValueError("Unexpected original root RC candidate")
+    raw=read_private(root,"candidate-0.rc",row["sha256"],row["bytes"],limit=MAX_RC)
+    label=read_private(root,"candidate-0.rc.xattr",row["xattr_sha256"],limit=256)
+    if (label.rstrip(b"\0").decode("ascii")!=row["context"] or
+            any(row.get(k)!=v for k,v in lexical_hints(raw).items())):
+        raise ValueError("Original root environment content or label changed")
+    return raw

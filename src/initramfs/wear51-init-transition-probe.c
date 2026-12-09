@@ -1486,6 +1486,38 @@ static int zygote_rc_alias_access(int logfd)
 }
 #endif
 
+#ifdef GALWEAR_WEAR51_ROOT_ENV_ACCESS
+static int root_env_access(int logfd)
+{
+    const char *path="/init.environ.rc";
+    struct stat st,opened;
+    char context[128];
+    if (lstat(path,&st) || !S_ISREG(st.st_mode) || st.st_uid || st.st_gid ||
+        (st.st_mode&07777)!=0644 || st.st_size!=621) return 1;
+    ssize_t n=lgetxattr(path,"security.selinux",context,sizeof(context));
+    if (n<=0 || n>=(ssize_t)sizeof(context)) return 2;
+    if (context[n-1]=='\0') --n;
+    context[n]=0;
+    if (strcmp(context,"u:object_r:rootfs:s0")) return 2;
+    int fd=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+    if (fd<0) return 3;
+    unsigned char buf[622];
+    size_t off=0;
+    int same=!fstat(fd,&opened) && opened.st_dev==st.st_dev && opened.st_ino==st.st_ino;
+    while (off<sizeof(buf)) {
+        n=read(fd,buf+off,sizeof(buf)-off);
+        if (n<0 && errno==EINTR) continue;
+        if (n<=0) break;
+        off+=(size_t)n;
+    }
+    int closed=close(fd);
+    if (closed || !same || n!=0 || off!=621 || memchr(buf,0,off) ||
+        !read_equals("/proc/self/attr/current","u:r:init:s0") ||
+        !read_equals("/sys/fs/selinux/enforce","1")) return 4;
+    return emit(logfd,"r800-root-env: path=/init.environ.rc bytes=621 label=rootfs mode=0644 enforcing=1 PASS");
+}
+#endif
+
 static int init_disk_access(int logfd,char *manifest_data)
 {
     char *save=NULL,previous[160]="";
@@ -1645,6 +1677,15 @@ static int second_stage(const char *minor_arg,char *labels)
     if (!labels || init_disk_access(fd,labels)) return 54;
 #ifdef GALWEAR_WEAR51_ZYGOTE_RC_ACCESS
     if (zygote_rc_alias_access(fd)) { emit(fd,"r800-zygote-rc: alias=FAIL"); return 56; }
+#endif
+#ifdef GALWEAR_WEAR51_ROOT_ENV_ACCESS
+    int env_result=root_env_access(fd);
+    if (env_result) {
+        char msg[100];
+        snprintf(msg,sizeof(msg),"r800-root-env: FAIL stage=%d errno=%d",env_result,errno);
+        emit(fd,msg);
+        return 57;
+    }
 #endif
 #ifdef GALWEAR_WEAR51_INIT_LINKER_LIST
     if (init_linker_list(fd)) return 55;
