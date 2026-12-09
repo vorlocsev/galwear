@@ -278,3 +278,35 @@ class BootScriptIntakeTests(unittest.TestCase):
         with patch.object(r800_extract_ext4,"command",return_value=SimpleNamespace(stdout="",stderr="I/O error")):
             with self.assertRaises(ValueError):
                 boot.inspect_zygote_candidate_inode("debugfs","system.img",path)
+
+
+    def test_exact_boringssl_alias_retained_without_host_symlink(self):
+        identity={"source_sha":"a"*40,"system_sha256":"b"*64,"factory_sha256":"c"*64}
+        main={**identity,"sha256":"d"*64,"unresolved_single_token_import_candidates":sorted(boot.ZYGOTE_IMPORTS)}
+        link={"status":"SYMLINK_NOT_FOLLOWED","bytes":len(boot.BORINGSSL_TARGET_NAME),"target":boot.BORINGSSL_TARGET_NAME}
+        candidates={**identity,"status":"PRIVATE_ORIGINAL_ZYGOTE32_RC_CANDIDATES_ONLY",
+                    "private_readback_verified":True,"main_rc_sha256":main["sha256"],
+                    "unretained_candidates":{boot.BORINGSSL_ALIAS:link},"safe_to_flash":False}
+        binding={**candidates,"status":"ORIGINAL_ZYGOTE32_LITERAL_BOUND_RC_CANDIDATES_ONLY"}
+        raw=b"on init\n"
+        context="u:object_r:system_file:s0"
+        label=context.encode()+b"\0"
+        with tempfile.TemporaryDirectory() as tmp,patch.object(boot,"checkout_sha"), \
+                patch.object(boot.os,"geteuid",return_value=1000), \
+                patch.object(boot,"inspect_zygote_candidate_inode",side_effect=[
+                    link,{"status":"REGULAR_NONEMPTY","bytes":len(raw)}]), \
+                patch.object(boot,"ext4_member",return_value=raw) as reader, \
+                patch.object(boot,"read_original_xattr",return_value=(context,label)):
+            root=Path(tmp)/"alias"
+            result=boot.stage_boringssl_alias("debugfs","system.img",Path(tmp),root,
+                        "a"*40,"b"*64,"c"*64,main,candidates)
+            reader.assert_called_once_with("debugfs","system.img",boot.BORINGSSL_TARGET,boot.MAX_RC,Path(tmp))
+            self.assertFalse(any(p.is_symlink() for p in root.iterdir()))
+            verified=boot.verify_boringssl_alias(result,root,binding)
+            self.assertEqual(verified["target"]["sha256"],boot.sha(raw))
+            self.assertFalse(verified["guest_symlink_resolution_verified"])
+            for bad in ({**result,"alias":{**result["alias"],"target":"../other.rc"}},
+                        {**result,"guest_symlink_resolution_verified":True},
+                        {**result,"target":{**result["target"],"sha256":"e"*64}}):
+                with self.assertRaises(ValueError):
+                    boot.verify_boringssl_alias(bad,root,binding)

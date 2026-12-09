@@ -128,7 +128,7 @@ def read_original_xattr(tool,image,path,mode,scratch):
         raise ValueError("Unexpected APEX source inode path")
     meta=subprocess.run([str(tool),"-R","stat "+path,str(image)],
                         check=True,capture_output=True,text=True,timeout=10).stdout
-    expected="directory" if stat.S_ISDIR(mode) else "regular"
+    expected="directory" if stat.S_ISDIR(mode) else "symlink" if stat.S_ISLNK(mode) else "regular"
     if not re.search(r"\bType:\s+"+expected+r"\b",meta):
         raise ValueError("Original APEX inode type mismatch: "+path)
     with tempfile.TemporaryDirectory(prefix="apex-xattr-",dir=scratch) as tmp:

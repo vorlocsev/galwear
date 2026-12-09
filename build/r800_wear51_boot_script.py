@@ -538,3 +538,103 @@ def bind_zygote32_literals(main,bootstrap,candidates,root,literals,defaults,defa
                                           if p not in ZYGOTE_IMPORTS],
             "effective_property_values_verified":False,"dynamic_imports_resolved":False,
             "import_closure_verified":False,"safe_to_flash":False}
+
+
+BORINGSSL_ALIAS="/system/etc/init/hw/init.boringssl.zygote32.rc"
+BORINGSSL_TARGET_NAME="init.boringssl.zygote64_32.rc"
+BORINGSSL_TARGET="/system/etc/init/hw/"+BORINGSSL_TARGET_NAME
+
+
+def stage_boringssl_alias(tool,image,scratch,output,source,system_pin,factory_pin,main,candidates):
+    """Retain the exact one-hop donor alias and target without following host links."""
+    checkout_sha(source)
+    root=Path(output)
+    if (os.geteuid()==0 or root.parent.is_symlink() or not root.parent.is_dir() or
+            root.parent.stat().st_mode&0o077 or root.exists() or root.is_symlink() or
+            not PIN.fullmatch(system_pin) or not PIN.fullmatch(factory_pin) or
+            candidates["status"]!="PRIVATE_ORIGINAL_ZYGOTE32_RC_CANDIDATES_ONLY" or
+            candidates["private_readback_verified"] is not True or
+            candidates["main_rc_sha256"]!=main["sha256"] or
+            any(main[k]!=v or candidates[k]!=v for k,v in (
+                ("source_sha",source),("system_sha256",system_pin),("factory_sha256",factory_pin))) or
+            BORINGSSL_ALIAS not in zygote32_candidates(main) or candidates["safe_to_flash"] is not False):
+        raise ValueError("Same-head original alias inputs required")
+    link=inspect_zygote_candidate_inode(tool,image,BORINGSSL_ALIAS)
+    observed=candidates["unretained_candidates"].get(BORINGSSL_ALIAS)
+    if (link!=observed or link.get("status")!="SYMLINK_NOT_FOLLOWED" or
+            link.get("target")!=BORINGSSL_TARGET_NAME or link.get("bytes")!=len(BORINGSSL_TARGET_NAME)):
+        raise ValueError("Original BoringSSL alias identity mismatch")
+    target=inspect_zygote_candidate_inode(tool,image,BORINGSSL_TARGET)
+    if target["status"]!="REGULAR_NONEMPTY":
+        raise ValueError("Original BoringSSL alias target is not a nonempty regular file")
+    raw=ext4_member(tool,image,BORINGSSL_TARGET,MAX_RC,scratch)
+    if raw is None or len(raw)!=target["bytes"]:
+        raise ValueError("Original BoringSSL target changed")
+    alias_context,alias_label=read_original_xattr(tool,image,BORINGSSL_ALIAS,stat.S_IFLNK,scratch)
+    target_context,target_label=read_original_xattr(tool,image,BORINGSSL_TARGET,stat.S_IFREG,scratch)
+    for context,label in ((alias_context,alias_label),(target_context,target_label)):
+        if (not re.fullmatch(r"u:object_r:[A-Za-z0-9_]+:s0",context) or
+                label.rstrip(b"\0").decode("ascii")!=context):
+            raise ValueError("Original BoringSSL inode label mismatch")
+    hints=lexical_hints(raw)
+    files={"alias.target":BORINGSSL_TARGET_NAME.encode("ascii"),"alias.xattr":alias_label,
+           BORINGSSL_TARGET_NAME:raw,BORINGSSL_TARGET_NAME+".xattr":target_label}
+    root.mkdir(mode=0o700,exist_ok=False)
+    for name,data in files.items():
+        dest=root/name
+        with dest.open("xb") as out:
+            out.write(data)
+        dest.chmod(0o400)
+        if dest.read_bytes()!=data:
+            raise ValueError("Original BoringSSL alias private readback mismatch")
+    checkout_sha(source)
+    return {"status":"PRIVATE_ORIGINAL_BORINGSSL_RC_ALIAS_TARGET_ONLY","source_sha":source,
+            "system_sha256":system_pin,"factory_sha256":factory_pin,"main_rc_sha256":main["sha256"],
+            "alias":{"path":BORINGSSL_ALIAS,"target":BORINGSSL_TARGET_NAME,"bytes":link["bytes"],
+                     "target_sha256":sha(files["alias.target"]),"context":alias_context,
+                     "xattr_sha256":sha(alias_label)},
+            "target":{"path":BORINGSSL_TARGET,"bytes":len(raw),"sha256":sha(raw),
+                      "context":target_context,"xattr_sha256":sha(target_label),**hints},
+            "private_readback_verified":True,"symlink_created":False,
+            "guest_symlink_resolution_verified":False,"import_closure_verified":False,
+            "original_boot_script_parsed_verified":False,"safe_to_flash":False}
+
+
+def verify_boringssl_alias(report,root,binding):
+    """Revalidate the privately retained alias against the literal-bound candidate report."""
+    from r800_wear51_boot_defaults import read_private
+    root=Path(root)
+    alias,target=report["alias"],report["target"]
+    if (root.is_symlink() or not root.is_dir() or root.stat().st_mode&0o077 or
+            report["status"]!="PRIVATE_ORIGINAL_BORINGSSL_RC_ALIAS_TARGET_ONLY" or
+            binding["status"]!="ORIGINAL_ZYGOTE32_LITERAL_BOUND_RC_CANDIDATES_ONLY" or
+            any(report[k]!=binding[k] for k in ("source_sha","system_sha256","factory_sha256","main_rc_sha256")) or
+            binding["unretained_candidates"].get(BORINGSSL_ALIAS)!={
+                "status":"SYMLINK_NOT_FOLLOWED","bytes":len(BORINGSSL_TARGET_NAME),"target":BORINGSSL_TARGET_NAME} or
+            alias["path"]!=BORINGSSL_ALIAS or alias["target"]!=BORINGSSL_TARGET_NAME or
+            alias["bytes"]!=len(BORINGSSL_TARGET_NAME) or target["path"]!=BORINGSSL_TARGET or
+            type(target["bytes"]) is not int or not 0<target["bytes"]<=MAX_RC or
+            report["private_readback_verified"] is not True or
+            any(report.get(k) is not False for k in ("symlink_created","guest_symlink_resolution_verified",
+                "import_closure_verified","original_boot_script_parsed_verified","safe_to_flash")) or
+            binding["safe_to_flash"] is not False or
+            {p.name for p in root.iterdir()}!={"alias.target","alias.xattr",BORINGSSL_TARGET_NAME,
+                                               BORINGSSL_TARGET_NAME+".xattr"}):
+        raise ValueError("Original BoringSSL alias binding mismatch")
+    link=read_private(root,"alias.target",alias["target_sha256"],alias["bytes"],limit=512)
+    if link!=BORINGSSL_TARGET_NAME.encode("ascii"):
+        raise ValueError("Original BoringSSL alias destination changed")
+    raw=read_private(root,BORINGSSL_TARGET_NAME,target["sha256"],target["bytes"],limit=MAX_RC)
+    if any(target.get(k)!=v for k,v in lexical_hints(raw).items()):
+        raise ValueError("Original BoringSSL target hints changed")
+    for row,name in ((alias,"alias.xattr"),(target,BORINGSSL_TARGET_NAME+".xattr")):
+        label=read_private(root,name,row["xattr_sha256"],limit=256)
+        if (not re.fullmatch(r"u:object_r:[A-Za-z0-9_]+:s0",row["context"]) or
+                label.rstrip(b"\0").decode("ascii")!=row["context"]):
+            raise ValueError("Original BoringSSL alias or target context changed")
+    return {"status":"ORIGINAL_BORINGSSL_RC_ALIAS_LITERAL_BOUND_ONLY",
+            "source_sha":report["source_sha"],"system_sha256":report["system_sha256"],
+            "factory_sha256":report["factory_sha256"],"main_rc_sha256":report["main_rc_sha256"],
+            "alias":alias,"target":target,"private_readback_verified":True,
+            "guest_symlink_resolution_verified":False,"import_closure_verified":False,
+            "original_boot_script_parsed_verified":False,"safe_to_flash":False}

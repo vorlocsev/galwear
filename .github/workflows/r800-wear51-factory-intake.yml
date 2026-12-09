@@ -490,6 +490,13 @@ jobs:
                       assert zygote["private_readback_verified"] is True and not zygote["safe_to_flash"]
                       (evidence/"original-zygote32-candidates.json").write_text(json.dumps(zygote,indent=2,sort_keys=True)+"\n")
                       print("WEAR51_ORIGINAL_ZYGOTE32_CANDIDATES",json.dumps(zygote,sort_keys=True))
+                      from r800_wear51_boot_script import stage_boringssl_alias
+                      alias=stage_boringssl_alias(tool,private,scratch,boot_script_root/"boringssl-alias",
+                          source,pin,FACTORY_SHA256,boot_script,zygote)
+                      assert alias["status"]=="PRIVATE_ORIGINAL_BORINGSSL_RC_ALIAS_TARGET_ONLY"
+                      assert alias["private_readback_verified"] and not alias["safe_to_flash"]
+                      (evidence/"original-boringssl-alias.json").write_text(json.dumps(alias,indent=2,sort_keys=True)+"\n")
+                      print("WEAR51_ORIGINAL_BORINGSSL_ALIAS",json.dumps(alias,sort_keys=True))
                       init_observation.update(inspect_init(tool,private,scratch))
                       init_observation["bootstrap_linker_probe"]=init_linker_probe(tool,private,scratch,init_observation,root/"qemu-noble")
                       from r800_wear51_init_payload import stage as stage_original_init
@@ -1568,6 +1575,13 @@ jobs:
           assert not zygote["dynamic_imports_resolved"] and not zygote["safe_to_flash"]
           (evidence/"original-zygote32-literal-binding.json").write_text(json.dumps(zygote,indent=2,sort_keys=True)+"\n")
           print("WEAR51_ORIGINAL_ZYGOTE32_LITERAL_BINDING",json.dumps(zygote,sort_keys=True))
+          from r800_wear51_boot_script import verify_boringssl_alias
+          alias=verify_boringssl_alias(load("original-boringssl-alias.json"),
+              root/"private-boot-script-work/boringssl-alias",zygote)
+          assert alias["status"]=="ORIGINAL_BORINGSSL_RC_ALIAS_LITERAL_BOUND_ONLY"
+          assert not alias["guest_symlink_resolution_verified"] and not alias["safe_to_flash"]
+          (evidence/"original-boringssl-alias-binding.json").write_text(json.dumps(alias,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_ORIGINAL_BORINGSSL_ALIAS_BINDING",json.dumps(alias,sort_keys=True))
           assert result["status"]=="PRIVATE_ORIGINAL_BOOT_DEFAULTS_AND_APEX_MOUNTPOINT_INPUTS_ONLY"
           assert result["private_readback_verified"] is True
           for key in ("original_build_prop_loaded_verified","apex_mounted","property_service_ready_verified","safe_to_flash"):
@@ -1876,6 +1890,8 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/original-import-property-literals.json
             ${{ runner.temp }}/wear51-evidence/original-zygote32-candidates.json
             ${{ runner.temp }}/wear51-evidence/original-zygote32-literal-binding.json
+            ${{ runner.temp }}/wear51-evidence/original-boringssl-alias.json
+            ${{ runner.temp }}/wear51-evidence/original-boringssl-alias-binding.json
             ${{ runner.temp }}/wear51-evidence/super-inventory.json
             ${{ runner.temp }}/wear51-evidence/partitions.json
             ${{ runner.temp }}/wear51-evidence/runtime-layout.json
