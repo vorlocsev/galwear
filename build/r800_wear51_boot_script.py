@@ -768,3 +768,113 @@ def root_env_archive_input(report,root,main,bootstrap):
             any(row.get(k)!=v for k,v in lexical_hints(raw).items())):
         raise ValueError("Original root environment content or label changed")
     return raw
+
+
+HARDWARE_RC_DIRS={"system":("/",),"vendor":("/etc/init/hw","/vendor/etc/init/hw")}
+HARDWARE_RC_NAME=re.compile(r"init\.([A-Za-z0-9_][A-Za-z0-9_.-]{0,95})\.rc")
+
+
+def hardware_rc_names(listing):
+    """Report filenames, not an asserted hardware property or chosen board."""
+    if listing["status"]!="DIRECTORY_OBSERVED":
+        if listing["entries"]:
+            raise ValueError("Invalid absent hardware RC directory")
+        return {}
+    result={}
+    for name,row in sorted(listing["entries"].items()):
+        match=HARDWARE_RC_NAME.fullmatch(name)
+        if not match or name=="init.environ.rc":
+            continue
+        if row["type"] not in ("regular","symlink","directory","other"):
+            raise ValueError("Unknown hardware RC inode type")
+        result[name]={**row,"filename_suffix":match[1]}
+    if len(result)>256:
+        raise ValueError("Hardware RC name budget exceeded")
+    return result
+
+
+def inspect_hardware_rc_sources(image,pin,partition,source,factory):
+    """Inspect only the directories addressed by the original dynamic templates."""
+    import shutil,tempfile
+    from r800_extract_ext4 import snapshot_image
+    from r800_pixel_runtime_layout import list_directory
+    from r800_donor_preflight import digest
+    from r800_wear51_boot_defaults import partition_base
+    checkout_sha(source)
+    base=partition_base(partition)
+    if base not in HARDWARE_RC_DIRS or not PIN.fullmatch(pin) or not PIN.fullmatch(factory):
+        raise ValueError("Explicit pinned System or Vendor required")
+    tool=shutil.which("debugfs")
+    if not tool:
+        raise ValueError("debugfs required")
+    rows={}
+    with tempfile.TemporaryDirectory(prefix="r800-hardware-rc-") as tmp:
+        scratch=Path(tmp)
+        private=scratch/"partition.img"
+        snapshot_image(image,private,pin)
+        for directory in HARDWARE_RC_DIRS[base]:
+            listing=list_directory(tool,private,directory)
+            if listing["status"] not in ("DIRECTORY_OBSERVED","NOT_FOUND","NOT_DIRECTORY"):
+                raise ValueError("Unrecognized hardware RC directory observation")
+            candidates={}
+            for name,entry in hardware_rc_names(listing).items():
+                path=directory.rstrip("/")+"/"+name
+                inode=inspect_zygote_candidate_inode(tool,private,path)
+                row={**entry,"source_path":path,"inode_observation":inode}
+                if entry["type"]=="regular" and inode["status"]=="REGULAR_NONEMPTY":
+                    raw=ext4_member(tool,private,path,MAX_RC,scratch)
+                    if raw is None or len(raw)!=inode["bytes"] or len(raw)!=entry["bytes"]:
+                        raise ValueError("Hardware RC source changed")
+                    context,label=read_original_xattr(tool,private,path,stat.S_IFREG,scratch)
+                    row.update(sha256=sha(raw),context=context,xattr_sha256=sha(label),**lexical_hints(raw))
+                candidates[name]=row
+            rows[directory]={"status":listing["status"],"candidates":candidates}
+        if digest(private,4*1024**3)["sha256"]!=pin or digest(image,4*1024**3)["sha256"]!=pin:
+            raise ValueError("Original hardware RC partition changed")
+    checkout_sha(source)
+    return {"status":"ORIGINAL_HARDWARE_RC_FILENAME_INVENTORY_ONLY","source_sha":source,
+            "factory_sha256":factory,"partition":base,"image_sha256":pin,"directories":rows,
+            "effective_ro_hardware_verified":False,"hardware_rc_selected":False,
+            "r800_hardware_compatible":False,"safe_to_flash":False}
+
+
+def compare_hardware_rc_sources(rows,literals,scan,partitions,source):
+    from r800_wear51_boot_defaults import partition_base,STOCK_IMPORT_PATHS
+    checkout_sha(source)
+    if (set(rows)!={"system","vendor"} or literals["source_sha"]!=source or
+            partitions["source_sha"]!=source or scan["source_sha"]!=source or
+            literals["factory_sha256"]!=partitions["factory_sha256"] or
+            scan["status"]!="VIRT_WEAR51_DERIVED_BORINGSSL_REGULAR_RC_IMPORT_SCAN_ONLY" or
+            scan["original_import_failures_observed"]!={p:"No such file or directory" for p in STOCK_IMPORT_PATHS[2:4]} or
+            scan["hardware_unknown_import_path_expansion_observed"] is not True or
+            scan["derived_boringssl_regular_open_failure_observed"] is not False or
+            scan["disk_hash_unchanged"] is not True or scan["safe_to_flash"] is not False or
+            literals["effective_property_values_verified"] is not False):
+        raise ValueError("Same-head original hardware inventory and parser comparison required")
+    partition_rows={}
+    for name,row in partitions["partitions"].items():
+        base=partition_base(name)
+        if base in partition_rows:
+            raise ValueError("Ambiguous original partition identity")
+        partition_rows[base]=row
+    names={}
+    for base,row in sorted(rows.items()):
+        if (row["status"]!="ORIGINAL_HARDWARE_RC_FILENAME_INVENTORY_ONLY" or
+                row["partition"]!=base or row["source_sha"]!=source or
+                row["factory_sha256"]!=partitions["factory_sha256"] or
+                row["image_sha256"]!=partition_rows[base]["image_sha256"] or
+                set(row["directories"])!=set(HARDWARE_RC_DIRS[base]) or
+                any(row.get(k) is not False for k in ("effective_ro_hardware_verified",
+                    "hardware_rc_selected","r800_hardware_compatible","safe_to_flash"))):
+            raise ValueError("Original hardware RC provenance mismatch")
+        names[base]=sorted({entry["filename_suffix"] for directory in row["directories"].values()
+                            for entry in directory["candidates"].values()})
+    return {"status":"ORIGINAL_HARDWARE_RC_SOURCES_COMPARED_ONLY","source_sha":source,
+            "factory_sha256":partitions["factory_sha256"],"partition_inventory":rows,
+            "filename_suffix_candidates":names,
+            "boot_header_hardware_candidates":literals["boot_header_hardware_candidates"],
+            "build_prop_hardware_candidates":{k:literals["literal_candidates"][k]
+                                               for k in ("ro.hardware","ro.boot.hardware")},
+            "observed_unknown_import_paths":list(STOCK_IMPORT_PATHS[2:4]),
+            "effective_ro_hardware_verified":False,"hardware_rc_selected":False,
+            "r800_hardware_compatible":False,"import_closure_verified":False,"safe_to_flash":False}

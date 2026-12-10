@@ -428,6 +428,14 @@ jobs:
           def inspect_one(name,path,pin):
               identity=inspect_partition(path,pin,name,source,boot_defaults_root=boot_defaults_root)
               report["partitions"][name]=identity
+              base=name.removesuffix("_a").removesuffix("_b")
+              if base in ("system","vendor"):
+                  from r800_wear51_boot_script import inspect_hardware_rc_sources
+                  assert identity["filesystem"]["kind"]=="EXT4"
+                  hw=inspect_hardware_rc_sources(path,pin,name,source,FACTORY_SHA256)
+                  assert hw["status"]=="ORIGINAL_HARDWARE_RC_FILENAME_INVENTORY_ONLY"
+                  (evidence/("original-hardware-rc-"+base+".json")).write_text(json.dumps(hw,indent=2,sort_keys=True)+"\n")
+                  print("WEAR51_ORIGINAL_HARDWARE_RC",json.dumps(hw,sort_keys=True))
               policy_parts[name]=inspect_policy(path,pin,name,root,identity["filesystem"]["kind"])
               try:
                   stage_property_context(path,pin,policy_parts[name],property_root)
@@ -2179,6 +2187,27 @@ jobs:
                       "dynamic_imports_resolved","import_closure_verified","safe_to_flash"):
               assert result[key] is False,key
           PY
+      - name: Compare original hardware RC source names with observed unknown imports
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_boot_script import compare_hardware_rc_sources
+          evidence=Path(os.environ["RUNNER_TEMP"])/"wear51-evidence"
+          load=lambda name:evidence_json(evidence/name,16*1024*1024)
+          result=compare_hardware_rc_sources({base:load("original-hardware-rc-"+base+".json")
+              for base in ("system","vendor")},load("original-import-property-literals.json"),
+              load("derived-init-boringssl-regular-scan.json"),load("partitions.json"),os.environ["GITHUB_SHA"])
+          assert result["status"]=="ORIGINAL_HARDWARE_RC_SOURCES_COMPARED_ONLY"
+          for key in ("effective_ro_hardware_verified","hardware_rc_selected","r800_hardware_compatible",
+                      "import_closure_verified","safe_to_flash"):
+              assert result[key] is False,key
+          (evidence/"original-hardware-rc-comparison.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_ORIGINAL_HARDWARE_RC_COMPARISON",json.dumps(result,sort_keys=True))
+          PY
       - name: Remove original and extracted binary images
         if: always()
         shell: bash
@@ -2246,6 +2275,9 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/original-init-import-scan.json
             ${{ runner.temp }}/wear51-evidence/derived-init-boringssl-regular-disk.json
             ${{ runner.temp }}/wear51-evidence/derived-init-boringssl-regular-scan.json
+            ${{ runner.temp }}/wear51-evidence/original-hardware-rc-system.json
+            ${{ runner.temp }}/wear51-evidence/original-hardware-rc-vendor.json
+            ${{ runner.temp }}/wear51-evidence/original-hardware-rc-comparison.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json

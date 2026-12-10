@@ -418,3 +418,19 @@ class BootScriptIntakeTests(unittest.TestCase):
                     [alias,HEARTBEAT_PREFIX+b"1",marker],[alias,marker.replace(b"621",b"620")]):
             with self.assertRaises(ValueError):
                 verify_root_env_marker(bad)
+
+
+    def test_hardware_rc_filename_inventory_does_not_infer_board(self):
+        listing={"status":"DIRECTORY_OBSERVED","entries":{
+            "init.environ.rc":{"inode":1,"type":"regular","bytes":621},
+            "init.exynos.rc":{"inode":2,"type":"regular","bytes":200},
+            "init.board.rc":{"inode":3,"type":"symlink","bytes":12},
+            "init.rc":{"inode":4,"type":"regular","bytes":100},
+            "unrelated.rc":{"inode":5,"type":"regular","bytes":50}}}
+        rows=boot.hardware_rc_names(listing)
+        self.assertEqual(set(rows),{"init.exynos.rc","init.board.rc"})
+        self.assertEqual(rows["init.exynos.rc"]["filename_suffix"],"exynos")
+        self.assertEqual(rows["init.board.rc"]["type"],"symlink")
+        self.assertEqual(boot.hardware_rc_names({"status":"NOT_FOUND","entries":{}}),{})
+        with self.assertRaises(ValueError):
+            boot.hardware_rc_names({"status":"NOT_FOUND","entries":listing["entries"]})
