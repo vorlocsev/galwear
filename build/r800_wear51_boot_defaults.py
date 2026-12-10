@@ -850,7 +850,77 @@ def inspect_stock_root_env_parse(log,fingerprint,*,odm_absent=False):
             "property_service_ready_verified":False,"safe_to_flash":False}
 
 
-def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=False,file_context_mode=False,boot_script_mode=False,root_parse_mode=False):
+STOCK_IMPORT_PATHS=(
+    "/init.environ.rc",
+    "/system/etc/init/hw/init.usb.rc",
+    "/init.unknown.rc",
+    "/vendor/etc/init/hw/init.unknown.rc",
+    "/system/etc/init/hw/init.usb.configfs.rc",
+    "/system/etc/init/hw/init.zygote32.rc",
+    "/system/etc/init/hw/init.boringssl.zygote32.rc",
+)
+STOCK_IMPORT_DIRECTORY=b"init: Parsing directory /system/etc/init..."
+
+
+def stock_import_add(path):
+    return f"init: Added '{path}' to import list".encode("ascii")
+
+
+def stock_import_parse(path):
+    return f"init: Parsing file {path}...".encode("ascii")
+
+
+def stock_import_error(path,error):
+    return f"init: Unable to read config file '{path}': open() failed: {error}".encode("ascii")
+
+
+def inspect_stock_import_scan(log,fingerprint,*,odm_absent=False):
+    """Observe stock parser expansion and rejection, not an accepted import closure."""
+    from r800_wear51_init_payload import stock_init_fatal
+    result=inspect_stock_root_env_parse(log,fingerprint,odm_absent=odm_absent)
+    lines=[re.sub(rb"^\[\s*[0-9]+\.[0-9]+\]\s*",b"",x)
+           for x in log.replace(b"\r\n",b"\n").splitlines()]
+    if lines.count(STOCK_IMPORT_DIRECTORY)!=1:
+        raise ValueError("Original import directory checkpoint missing or duplicated")
+    start=lines.index(BOOT_SCRIPT_PARSE)
+    stop=lines.index(STOCK_IMPORT_DIRECTORY)
+    expected_add=[stock_import_add(p) for p in STOCK_IMPORT_PATHS]
+    expected_parse=[stock_import_parse(p) for p in STOCK_IMPORT_PATHS]
+    failures={
+        STOCK_IMPORT_PATHS[2]:"No such file or directory",
+        STOCK_IMPORT_PATHS[3]:"No such file or directory",
+        STOCK_IMPORT_PATHS[6]:"Too many symbolic links encountered",
+    }
+    expected=[]
+    for path in STOCK_IMPORT_PATHS:
+        expected.append(stock_import_parse(path))
+        if path in failures:
+            expected.append(stock_import_error(path,failures[path]))
+    relevant=[x for x in lines[start+1:stop] if
+              x.startswith((b"init: Added ",b"init: Parsing file ",b"init: Unable to read config file "))]
+    if (stop<=start or relevant!=expected_add+expected or
+            any(lines.count(x)!=1 for x in expected_add+expected_parse+[
+                stock_import_error(p,e) for p,e in failures.items()]) or
+            any(stock_init_fatal(x) or x.lower().startswith(b"init: starting service ") for x in lines[:stop+1])):
+        raise ValueError("Original import scan differs from observed donor parser sequence")
+    # Later messages are retained in the console but are outside the checkpoint.
+    return {**result,"original_import_list_expansion_observed":True,
+            "original_import_scan_directory_entry_observed":True,
+            "original_import_paths_observed":list(STOCK_IMPORT_PATHS),
+            "original_import_failures_observed":failures,
+            "zygote32_import_path_expansion_observed":True,
+            "hardware_unknown_import_path_expansion_observed":True,
+            "original_boringssl_alias_parser_open_rejected":True,
+            "original_boringssl_alias_parser_error":"ELOOP",
+            "root_env_read_failure_observed":False,
+            "original_boot_script_parsed_verified":False,
+            "effective_property_values_verified":False,
+            "effective_root_import_verified":False,"dynamic_imports_resolved":False,
+            "import_closure_verified":False,"service_start_absence_verified":False,
+            "safe_to_flash":False}
+
+
+def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=False,file_context_mode=False,boot_script_mode=False,root_parse_mode=False,import_scan_mode=False):
     import time
     import subprocess
     from r800_qemu_system_init import MAX_LOG
@@ -858,7 +928,7 @@ def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=Fal
     marker=RESTORECON_ENTRY if apex_mode else FINGERPRINT_PREFIX+fingerprint.encode("ascii")+b"'"
     if args.count("-nic")!=1 or args[args.index("-nic")+1]!="none" or args.count("-blockdev")!=1:
         raise ValueError("Stock defaults require isolated single-disk VM")
-    if (boot_script_mode or root_parse_mode) and not file_context_mode:
+    if (boot_script_mode or root_parse_mode or import_scan_mode) and not file_context_mode:
         raise ValueError("Boot script diagnostic requires original file contexts")
     deadline=time.monotonic()+25
     observed=False
@@ -871,7 +941,8 @@ def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=Fal
                     raise ValueError("Stock defaults console exceeds bound")
                 raw=log.read_bytes().replace(b"\r\n",b"\n")
                 complete=[re.sub(rb"^\[\s*[0-9]+\.[0-9]+\]\s*",b"",x) for x in raw.split(b"\n")[:-1]]
-                observed=(ROOT_ENV_PARSE in complete if root_parse_mode else
+                observed=(STOCK_IMPORT_DIRECTORY in complete if import_scan_mode else
+                          ROOT_ENV_PARSE in complete if root_parse_mode else
                           BOOT_SCRIPT_MISSING in complete if boot_script_mode else
                           any(post_service_marker(x) for x in complete) if file_context_mode else marker in complete)
                 if observed or any(stock_init_fatal(x) for x in complete) or proc.poll() is not None or time.monotonic()>=deadline:
@@ -885,7 +956,7 @@ def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=Fal
             if log.stat().st_size>MAX_LOG:
                 stream.truncate(MAX_LOG)
                 raise ValueError("Stock defaults console exceeded bound; truncated")
-    parser=(inspect_stock_root_env_parse if root_parse_mode else inspect_stock_boot_script if boot_script_mode else inspect_stock_post_service if file_context_mode
+    parser=(inspect_stock_import_scan if import_scan_mode else inspect_stock_root_env_parse if root_parse_mode else inspect_stock_boot_script if boot_script_mode else inspect_stock_post_service if file_context_mode
             else inspect_stock_apex_checkpoint if apex_mode else inspect_stock_defaults)
     result=parser(log.read_bytes(),fingerprint,odm_absent=odm_absent)
     if not observed:
@@ -894,7 +965,7 @@ def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=Fal
             "guest_shutdown_graceful_verified":False}
 
 
-def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,policy_root,inputs,scratch,source,access,prior,intake,*,apex_control=None,file_context_control=None,boot_script_control=None,root_parse=None):
+def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,policy_root,inputs,scratch,source,access,prior,intake,*,apex_control=None,file_context_control=None,boot_script_control=None,root_parse=None,import_scan_control=None):
     import subprocess
     import tempfile
     from r800_wear51_init_payload import (SIZE,INIT_LIST_CONFIG,STOCK_TOKEN,STOCK_PROPERTY_TOKEN,
@@ -912,6 +983,8 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
             "apex_tmpfs_mounted_by_init":False,"safe_to_flash":False,"device_contacted":False}
     try:
         checkout_sha(source)
+        if import_scan_control is not None and root_parse is None:
+            raise ValueError("Import scan requires original root parser inputs")
         if root_parse is not None:
             from r800_wear51_boot_script import zygote_access_manifest,root_env_archive_input
             minimal_image,minimal,missing,root_access,env_report,env_root,*zygote_args=root_parse
@@ -1023,6 +1096,19 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
                           root_access_control_archive_sha256=root_access["archive_sha256"])
         pid1=inputs/("policy-pid1-stock-apex" if apex_control is not None else "policy-pid1-stock-defaults")
         archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",policy,extras)
+        if import_scan_control is not None:
+            ctrl=import_scan_control
+            if (ctrl["status"]!="VIRT_WEAR51_ORIGINAL_ROOT_ENV_PARSE_ENTRY_ONLY" or
+                    ctrl["source_sha"]!=source or ctrl["image_sha256"]!=pin or
+                    ctrl["archive_sha256"]!=sha(archive) or ctrl["kernel_sha256"]!=kpin or
+                    ctrl["config_sha256"]!=cfg["config_sha256"] or ctrl["policy_sha256"]!=sha(policy) or
+                    ctrl["root_env_sha256"]!=sha(env_raw) or ctrl["original_file_context_sha256"]!=file_pins or
+                    any(ctrl.get(k) is not True for k in ("original_root_env_parse_attempt_observed",
+                        "root_env_archive_payload_verified","disk_hash_unchanged","minimal_control_disk_unchanged")) or
+                    any(ctrl.get(k) is not False for k in ("original_boot_script_parsed_verified",
+                        "effective_root_import_verified","import_closure_verified","safe_to_flash"))):
+                raise ValueError("Same-head original root parser archive control required")
+            result["root_parser_control_archive_sha256"]=ctrl["archive_sha256"]
         with tempfile.TemporaryDirectory(prefix="stock-defaults-",dir=scratch) as temp:
             work=Path(temp)
             cpio,log=work/"stock-defaults.cpio",work/"console.log"
@@ -1045,7 +1131,8 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
                                                 apex_mode=apex_control is not None,
                                                 file_context_mode=file_context_control is not None,
                                                 boot_script_mode=boot_script_control is not None and root_parse is None,
-                                                root_parse_mode=root_parse is not None)
+                                                root_parse_mode=root_parse is not None and import_scan_control is None,
+                                                import_scan_mode=import_scan_control is not None)
             finally:
                 if log.is_file():
                     result["console_tail"]=log.read_bytes()[-16384:].decode("utf-8","replace")
@@ -1064,7 +1151,8 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
                         root_env_archive_input(env_report,env_root,zygote_args[1],bootstrap)!=env_raw):
                     raise ValueError("Original root parser inputs changed")
                 result["minimal_control_disk_unchanged"]=True
-            result.update(observed,status=("VIRT_WEAR51_ORIGINAL_ROOT_ENV_PARSE_ENTRY_ONLY"
+            result.update(observed,status=("VIRT_WEAR51_ORIGINAL_RC_IMPORT_SCAN_ONLY"
+                          if import_scan_control is not None else "VIRT_WEAR51_ORIGINAL_ROOT_ENV_PARSE_ENTRY_ONLY"
                           if root_parse is not None else "VIRT_WEAR51_ORIGINAL_BOOT_SCRIPT_MISSING_CHECKPOINT_ONLY"
                           if boot_script_control is not None else
                           "VIRT_WEAR51_ORIGINAL_POST_PROPERTY_SERVICE_CHECKPOINT_ONLY"

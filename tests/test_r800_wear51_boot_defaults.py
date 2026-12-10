@@ -198,3 +198,36 @@ class TestBootDefaults(unittest.TestCase):
                         b"\n".join((POST_SERVICE_DONE,fork,ROOT_ENV_PARSE,BOOT_SCRIPT_PARSE))):
                 with self.assertRaises(ValueError):
                     inspect_stock_root_env_parse(bad,"fixture")
+
+
+    def test_stock_import_scan_requires_exact_expansion_and_preserves_alias_failure(self):
+        from unittest.mock import patch
+        from r800_wear51_boot_defaults import (inspect_stock_import_scan,BOOT_SCRIPT_PARSE,STOCK_IMPORT_PATHS,
+            STOCK_IMPORT_DIRECTORY,stock_import_add,stock_import_parse,stock_import_error)
+        paths=STOCK_IMPORT_PATHS
+        failures={paths[2]:"No such file or directory",paths[3]:"No such file or directory",
+                  paths[6]:"Too many symbolic links encountered"}
+        lines=[BOOT_SCRIPT_PARSE]+[stock_import_add(p) for p in paths]
+        for p in paths:
+            lines.append(stock_import_parse(p))
+            if p in failures:
+                lines.append(stock_import_error(p,failures[p]))
+        lines.append(STOCK_IMPORT_DIRECTORY)
+        good=b"\n".join(lines)+b"\n"
+        with patch("r800_wear51_boot_defaults.inspect_stock_root_env_parse",return_value={}):
+            result=inspect_stock_import_scan(good,"fixture")
+            self.assertTrue(result["zygote32_import_path_expansion_observed"])
+            self.assertTrue(result["hardware_unknown_import_path_expansion_observed"])
+            self.assertTrue(result["original_boringssl_alias_parser_open_rejected"])
+            self.assertEqual(result["original_import_failures_observed"],failures)
+            self.assertFalse(result["effective_property_values_verified"])
+            self.assertFalse(result["import_closure_verified"])
+            for bad in (good.replace(stock_import_add(paths[2]),stock_import_add("/init.fake.rc")),
+                        good.replace(stock_import_error(paths[6],failures[paths[6]]),b""),
+                        good.replace(STOCK_IMPORT_DIRECTORY,b""),
+                        good+STOCK_IMPORT_DIRECTORY+b"\n",
+                        good.replace(stock_import_parse(paths[4]),stock_import_parse(paths[5])),
+                        good.replace(stock_import_parse(paths[0]),b"init: starting service 'zygote'...\n"+stock_import_parse(paths[0])),
+                        good.replace(stock_import_parse(paths[0]),stock_import_parse(paths[0])+b"\n"+stock_import_error(paths[0],"Permission denied"))):
+                with self.assertRaises(ValueError):
+                    inspect_stock_import_scan(bad,"fixture")
