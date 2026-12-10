@@ -793,6 +793,46 @@ def hardware_rc_names(listing):
     return result
 
 
+
+def hardware_rc_dependency_hints(raw):
+    """Bounded literal path inventory; never parse shell or expand properties."""
+    lexical_hints(raw)
+    paths={"device":set(),"sysfs":set(),"module":set(),"other":set()}
+    unresolved=0
+    continued=False
+    for line in raw.decode("utf-8").splitlines():
+        previous=continued
+        continued=line.rstrip().endswith("\\")
+        stripped=line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if previous or continued:
+            unresolved+=1
+            continue
+        for token in stripped.split():
+            if token.startswith("#"):
+                break
+            if not token.startswith("/"):
+                if token.startswith(("\"", "'")) and "/" in token:
+                    unresolved+=1
+                continue
+            if not literal_path(token):
+                unresolved+=1
+                continue
+            kind=("device" if token=="/dev" or token.startswith("/dev/") else
+                  "sysfs" if token=="/sys" or token.startswith("/sys/") else
+                  "module" if token.endswith(".ko") or "/lib/modules/" in token else "other")
+            paths[kind].add(token)
+            if sum(map(len,paths.values()))>2048:
+                raise ValueError("Hardware RC dependency path budget exceeded")
+    return {"literal_path_candidates":{k:sorted(v) for k,v in paths.items()},
+            "unresolved_path_or_continuation_count":unresolved,
+            "lexical_dependency_hints_only":True,
+            "runtime_dependencies_verified":False,
+            "hardware_compatible_verified":False,
+            "commands_executed":False}
+
+
 def inspect_hardware_rc_sources(image,pin,partition,source,factory):
     """Inspect only the directories addressed by the original dynamic templates."""
     import shutil,tempfile
@@ -826,7 +866,8 @@ def inspect_hardware_rc_sources(image,pin,partition,source,factory):
                     if raw is None or len(raw)!=inode["bytes"] or len(raw)!=entry["bytes"]:
                         raise ValueError("Hardware RC source changed")
                     context,label=read_original_xattr(tool,private,path,stat.S_IFREG,scratch)
-                    row.update(sha256=sha(raw),context=context,xattr_sha256=sha(label),**lexical_hints(raw))
+                    row.update(sha256=sha(raw),context=context,xattr_sha256=sha(label),**lexical_hints(raw),
+                               dependency_hints=hardware_rc_dependency_hints(raw))
                 candidates[name]=row
             rows[directory]={"status":listing["status"],"candidates":candidates}
         if digest(private,4*1024**3)["sha256"]!=pin or digest(image,4*1024**3)["sha256"]!=pin:

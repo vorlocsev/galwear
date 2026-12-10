@@ -434,3 +434,29 @@ class BootScriptIntakeTests(unittest.TestCase):
         self.assertEqual(boot.hardware_rc_names({"status":"NOT_FOUND","entries":{}}),{})
         with self.assertRaises(ValueError):
             boot.hardware_rc_names({"status":"NOT_FOUND","entries":listing["entries"]})
+
+
+    def test_hardware_rc_dependency_hints_are_literal_only(self):
+        raw=(b"on boot\n"
+             b"    write /sys/devices/platform/foo/enable 1\n"
+             b"    chmod 0660 /dev/example\n"
+             b"    insmod /vendor/lib/modules/example.ko\n"
+             b"    write /sys/devices/platform/foo/enable 0 # /dev/comment\n"
+             b"    write /sys/\${ro.hardware}/node 1\n"
+             b"    write /sys/../invalid 1\n"
+             b"    exec /vendor/bin/helper\n"
+             b"    write /sys/continued \\\n"
+             b"        /dev/continuation\n")
+        report=boot.hardware_rc_dependency_hints(raw.replace(b"\\$",b"$"))
+        self.assertEqual(report["literal_path_candidates"],{
+            "device":["/dev/example"],"sysfs":["/sys/devices/platform/foo/enable"],
+            "module":["/vendor/lib/modules/example.ko"],"other":["/vendor/bin/helper"]})
+        self.assertEqual(report["unresolved_path_or_continuation_count"],4)
+        self.assertTrue(report["lexical_dependency_hints_only"])
+        for key in ("runtime_dependencies_verified","hardware_compatible_verified","commands_executed"):
+            self.assertIs(report[key],False)
+
+    def test_hardware_rc_dependency_hints_reject_invalid_bytes(self):
+        for raw in (b"",b"\0",b"\xff"):
+            with self.assertRaises(ValueError):
+                boot.hardware_rc_dependency_hints(raw)
