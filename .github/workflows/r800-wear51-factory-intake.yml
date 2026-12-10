@@ -2208,6 +2208,26 @@ jobs:
           (evidence/"original-hardware-rc-comparison.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
           print("WEAR51_ORIGINAL_HARDWARE_RC_COMPARISON",json.dumps(result,sort_keys=True))
           PY
+      - name: Correlate donor sysfs attributes with scoped patched kernel source tokens
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_driver_source_hints import inspect_driver_sources
+          root=Path(os.environ["RUNNER_TEMP"])
+          evidence=root/"wear51-evidence"
+          comparison=evidence_json(evidence/"original-hardware-rc-comparison.json",16*1024*1024)
+          result=inspect_driver_sources(comparison,root/"wear51-intake/system-guest/source",
+              os.environ["GITHUB_SHA"],Path.cwd())
+          assert result["status"]=="SCOPED_DRIVER_SOURCE_TOKEN_EVIDENCE_ONLY"
+          for key in ("runtime_sysfs_verified","driver_binding_verified","hardware_compatible_verified","commands_executed","safe_to_flash"):
+              assert result[key] is False,key
+          (evidence/"original-hardware-driver-source-hints.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_DRIVER_SOURCE_HINTS",json.dumps(result,sort_keys=True))
+          PY
       - name: Remove original and extracted binary images
         if: always()
         shell: bash
@@ -2278,6 +2298,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/original-hardware-rc-system.json
             ${{ runner.temp }}/wear51-evidence/original-hardware-rc-vendor.json
             ${{ runner.temp }}/wear51-evidence/original-hardware-rc-comparison.json
+            ${{ runner.temp }}/wear51-evidence/original-hardware-driver-source-hints.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json
