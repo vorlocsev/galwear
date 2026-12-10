@@ -879,6 +879,71 @@ def inspect_hardware_rc_sources(image,pin,partition,source,factory):
             "r800_hardware_compatible":False,"safe_to_flash":False}
 
 
+
+def hardware_rc_target_hints(dependencies,dts,config):
+    """Correlate literal donor paths with checked-in target metadata, not runtime."""
+    if not isinstance(dts,bytes) or not 0<len(dts)<=1024*1024 or not isinstance(config,bytes) or not 0<len(config)<=512*1024:
+        raise ValueError("Target metadata outside audit budget")
+    dt=dts.decode("utf-8")
+    settings={}
+    for line in config.decode("utf-8").splitlines():
+        enabled=re.fullmatch(r"(CONFIG_[A-Za-z0-9_]+)=(.*)",line)
+        disabled=re.fullmatch(r"# (CONFIG_[A-Za-z0-9_]+) is not set",line)
+        if enabled or disabled:
+            key=enabled[1] if enabled else disabled[1]
+            if key in settings:
+                raise ValueError("Duplicate target configuration setting")
+            settings[key]=enabled[2] if enabled else "n"
+    nodes={}
+    for match in re.finditer(r"(?m)^\s*([A-Za-z0-9_,.+-]+)@(?:0x)?([0-9a-fA-F]+)\s*\{",dt):
+        nodes.setdefault((match[1].lower(),int(match[2],16)),[]).append(match[0].strip())
+    cpu_ids=sorted(address for name,address in nodes if name=="cpu")
+    limit=settings.get("CONFIG_NR_CPUS")
+    if not limit or not re.fullmatch(r"[1-9][0-9]{0,3}",limit):
+        raise ValueError("Explicit target CPU limit required")
+    if dependencies.get("lexical_dependency_hints_only") is not True or any(
+            dependencies.get(k) is not False for k in ("runtime_dependencies_verified",
+            "hardware_compatible_verified","commands_executed")):
+        raise ValueError("Unverified literal donor inventory required")
+    groups=dependencies["literal_path_candidates"]
+    if set(groups)!={"device","sysfs","module","other"}:
+        raise ValueError("Unexpected donor dependency categories")
+    observations={}
+    for group,paths in sorted(groups.items()):
+        if not isinstance(paths,list) or len(paths)>2048 or any(not isinstance(p,str) or not literal_path(p) for p in paths) or len(paths)!=len(set(paths)):
+            raise ValueError("Invalid literal donor dependency paths")
+        for path in paths:
+            if path in observations:
+                raise ValueError("Duplicate donor dependency path")
+            row={"category":group,"status":"UNREVIEWED_LITERAL_PATH"}
+            cpu=re.match(r"/sys/devices/system/cpu/cpu([0-9]+)(?:/|$)",path)
+            platform=re.match(r"/sys/devices/platform/([0-9a-fA-F]+)\.([A-Za-z0-9_]+)(?:/|$)",path)
+            if cpu:
+                idx=int(cpu[1])
+                row.update(cpu_index=idx,status=("CPU_INDEX_OUTSIDE_TARGET_LIMIT" if idx>=int(limit)
+                    else "CPU_NODE_TEXT_MATCH" if idx in cpu_ids else "CPU_NODE_NOT_OBSERVED"))
+            elif platform:
+                address=int(platform[1],16)
+                exact=nodes.get((platform[2].lower(),address),[])
+                same_address=sorted(name for name,addr in nodes if addr==address)
+                row.update(status=("DT_NODE_NAME_ADDRESS_TEXT_MATCH" if exact else
+                    "DT_ADDRESS_ONLY_TEXT_MATCH" if same_address else "DT_ADDRESS_NOT_OBSERVED"),
+                    address=hex(address),node_name=platform[2],same_address_node_names=same_address)
+            if "nanohub" in path.lower():
+                row.update(status="NANOHUB_CONFIG_REVIEW",
+                           config_hints={k:settings.get(k,"UNOBSERVED") for k in
+                           ("CONFIG_NANOHUB","CONFIG_PIXEL_WATCH_NANOHUB","CONFIG_SENSORS_SSP")})
+            elif path.startswith("/sys/module/bcmdhd/"):
+                row.update(status="BCMDHD_CONFIG_REVIEW",
+                           config_hints={k:settings.get(k,"UNOBSERVED") for k in
+                           ("CONFIG_BCMDHD","CONFIG_BCMDHD_SDIO")})
+            observations[path]=row
+    return {"status":"TARGET_METADATA_CORRELATION_ONLY","dts_sha256":sha(dts),
+            "config_sha256":sha(config),"cpu_node_ids":cpu_ids,"configured_cpu_limit":int(limit),
+            "observations":observations,"runtime_sysfs_verified":False,
+            "hardware_compatible_verified":False,"commands_executed":False,"safe_to_flash":False}
+
+
 def compare_hardware_rc_sources(rows,literals,scan,partitions,source):
     from r800_wear51_boot_defaults import partition_base,STOCK_IMPORT_PATHS
     checkout_sha(source)
@@ -910,7 +975,17 @@ def compare_hardware_rc_sources(rows,literals,scan,partitions,source):
             raise ValueError("Original hardware RC provenance mismatch")
         names[base]=sorted({entry["filename_suffix"] for directory in row["directories"].values()
                             for entry in directory["candidates"].values()})
-    return {"status":"ORIGINAL_HARDWARE_RC_SOURCES_COMPARED_ONLY","source_sha":source,
+    repo=Path(__file__).resolve().parents[1]
+    dts=(repo/"src/dt/r800.dts").read_bytes()
+    config=(repo/"src/kernel/r800.config").read_bytes()
+    target_hints={}
+    for directory,entry in rows["vendor"]["directories"].items():
+        for name,candidate in entry["candidates"].items():
+            if "dependency_hints" in candidate:
+                target_hints[directory.rstrip("/")+"/"+name]=hardware_rc_target_hints(
+                    candidate["dependency_hints"],dts,config)
+    checkout_sha(source)
+    return {"status":"ORIGINAL_HARDWARE_RC_SOURCES_COMPARED_ONLY","target_metadata_hints":target_hints,"source_sha":source,
             "factory_sha256":partitions["factory_sha256"],"partition_inventory":rows,
             "filename_suffix_candidates":names,
             "boot_header_hardware_candidates":literals["boot_header_hardware_candidates"],

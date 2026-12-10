@@ -460,3 +460,35 @@ class BootScriptIntakeTests(unittest.TestCase):
         for raw in (b"",b"\0",b"\xff"):
             with self.assertRaises(ValueError):
                 boot.hardware_rc_dependency_hints(raw)
+
+
+    def test_hardware_rc_target_hints_distinguish_cpu_and_dt_conflicts(self):
+        raw=(b"on boot\n"
+             b"    write /sys/devices/system/cpu/cpu4/cpufreq/scaling_governor x\n"
+             b"    write /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor x\n"
+             b"    write /sys/devices/platform/148b0000.decon_f/ttw_disable 1\n"
+             b"    write /sys/devices/platform/148b0000.other/x 1\n"
+             b"    write /sys/class/nanohub/nanohub_comms/time_sync 1\n")
+        dts=b"/ {\n cpu@0 {\n };\n cpu@1 {\n };\n decon_f@0x148B0000 {\n };\n};\n"
+        cfg=(b"CONFIG_NR_CPUS=2\n# CONFIG_NANOHUB is not set\n"
+             b"# CONFIG_PIXEL_WATCH_NANOHUB is not set\nCONFIG_SENSORS_SSP=y\n")
+        dependencies=boot.hardware_rc_dependency_hints(raw)
+        result=boot.hardware_rc_target_hints(dependencies,dts,cfg)
+        observations=result["observations"]
+        self.assertEqual(result["cpu_node_ids"],[0,1])
+        self.assertEqual(result["configured_cpu_limit"],2)
+        self.assertEqual(observations["/sys/devices/system/cpu/cpu4/cpufreq/scaling_governor"]["status"],
+                         "CPU_INDEX_OUTSIDE_TARGET_LIMIT")
+        self.assertEqual(observations["/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"]["status"],
+                         "CPU_NODE_TEXT_MATCH")
+        self.assertEqual(observations["/sys/devices/platform/148b0000.decon_f/ttw_disable"]["status"],
+                         "DT_NODE_NAME_ADDRESS_TEXT_MATCH")
+        self.assertEqual(observations["/sys/devices/platform/148b0000.other/x"]["status"],
+                         "DT_ADDRESS_ONLY_TEXT_MATCH")
+        self.assertEqual(observations["/sys/class/nanohub/nanohub_comms/time_sync"]["config_hints"]["CONFIG_NANOHUB"],"n")
+        for key in ("runtime_sysfs_verified","hardware_compatible_verified","commands_executed","safe_to_flash"):
+            self.assertIs(result[key],False)
+        with self.assertRaises(ValueError):
+            boot.hardware_rc_target_hints({**dependencies,"commands_executed":True},dts,cfg)
+        with self.assertRaises(ValueError):
+            boot.hardware_rc_target_hints(dependencies,dts,cfg+b"CONFIG_NR_CPUS=4\n")
