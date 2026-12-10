@@ -213,7 +213,43 @@ def rc_alias_command(path,row,link):
     return f"symlink {BORINGSSL_ALIAS} {BORINGSSL_TARGET_NAME}"
 
 
-def stage_defaults_disk(base_image,bootstrap,inputs,root,output,source,*,boot_script=None,direct_imports=None,zygote_imports=None):
+def boringssl_regular_entry(entries):
+    """Exact original target bytes at the alias pathname; a derived inode, not stock."""
+    from r800_wear51_boot_script import BORINGSSL_ALIAS,BORINGSSL_TARGET,BORINGSSL_TARGET_NAME
+    alias,target=entries[BORINGSSL_ALIAS],entries[BORINGSSL_TARGET]
+    if (alias["symlink_target"]!=BORINGSSL_TARGET_NAME or alias["bytes"]!=29 or
+            alias["sha256"]!=sha(BORINGSSL_TARGET_NAME.encode("ascii")) or alias["mode"]!=0o777 or
+            target["bytes"]!=392 or target["mode"]!=0o444 or "symlink_target" in target or
+            alias["context"]!=target["context"] or alias["xattr_sha256"]!=target["xattr_sha256"]):
+        raise ValueError("Unexpected original BoringSSL alias/target pair")
+    return dict(target)
+
+
+def verify_boringssl_regular_delta(original,variant):
+    """Only the fixed alias inode may differ in the declared payload inventory."""
+    from r800_wear51_boot_script import BORINGSSL_ALIAS,BORINGSSL_TARGET,BORINGSSL_TARGET_NAME
+    if (original["status"]!="PRIVATE_ORIGINAL_INIT_ZYGOTE32_RC_EXT4_READBACK_ONLY" or
+            variant["status"]!="PRIVATE_DERIVED_BORINGSSL_REGULAR_RC_EXT4_READBACK_ONLY" or
+            any(original[k]!=variant[k] for k in ("source_sha","factory_sha256","base_image_sha256",
+                "image_bytes","added_paths","source_inode_labels")) or
+            original["image_sha256"]==variant["image_sha256"] or
+            not PIN.fullmatch(variant["image_sha256"]) or
+            original["symlinks"]!={BORINGSSL_ALIAS:{"target":BORINGSSL_TARGET_NAME,
+                "target_sha256":sha(BORINGSSL_TARGET_NAME.encode("ascii")),"bytes":29,"mode":0o777}} or
+            variant["symlinks"]!={} or BORINGSSL_ALIAS in original["members"] or
+            original["members"][BORINGSSL_TARGET]["bytes"]!=392 or
+            original["members"][BORINGSSL_TARGET]["mode"]!=0o444 or
+            variant["members"]!={**original["members"],BORINGSSL_ALIAS:original["members"][BORINGSSL_TARGET]} or
+            any(variant.get(k) is not True for k in ("all_original_members_readback_verified",
+                "base_image_unchanged","boringssl_regular_copy_readback_verified")) or
+            any(variant.get(k) is not False for k in ("original_rc_symlink_disk_readback_verified",
+                "android_init_started","import_closure_verified","safe_to_flash")) or
+            variant["boringssl_regular_source_image_sha256"]!=original["image_sha256"]):
+        raise ValueError("Derived regular RC differs from exact one-path inventory delta")
+    return True
+
+
+def stage_defaults_disk(base_image,bootstrap,inputs,root,output,source,*,boot_script=None,direct_imports=None,zygote_imports=None,boringssl_regular=None):
     """Clone the proven bootstrap disk; add only verified original inputs."""
     import shutil
     import subprocess
@@ -229,6 +265,8 @@ def stage_defaults_disk(base_image,bootstrap,inputs,root,output,source,*,boot_sc
     import_root=None
     zygote_entries={}
     zygote_roots={}
+    if boringssl_regular is not None and zygote_imports is None:
+        raise ValueError("Regular RC variant requires original Zygote32 inputs")
     if boot_script is not None:
         from r800_wear51_boot_script import boot_script_entries
         script_report,script_root=boot_script
@@ -256,6 +294,13 @@ def stage_defaults_disk(base_image,bootstrap,inputs,root,output,source,*,boot_sc
             raise ValueError("Zygote32 extension overlaps existing payload")
         zygote_roots={p:zygote_root if p==ZYGOTE32_RC else alias_root for p in zygote_entries}
         entries.update(zygote_entries)
+        if boringssl_regular is not None:
+            from r800_wear51_boot_script import BORINGSSL_ALIAS
+            original_image,original_report=boringssl_regular
+            verify_disk_pin(original_image,original_report["image_sha256"],SIZE)
+            if original_report["source_sha"]!=source:
+                raise ValueError("Same-head original RC disk required")
+            entries[BORINGSSL_ALIAS]=boringssl_regular_entry(zygote_entries)
     if (os.geteuid()==0 or bootstrap["source_sha"]!=source or inputs["source_sha"]!=source or
             bootstrap["factory_sha256"]!=inputs["factory_sha256"] or
             bootstrap["image_sha256"]!=inputs["bootstrap_image_sha256"] or
@@ -349,11 +394,12 @@ def stage_defaults_disk(base_image,bootstrap,inputs,root,output,source,*,boot_sc
         raise ValueError("Original direct imports changed")
     if zygote_imports is not None and zygote_disk_entries(*zygote_args)!=zygote_entries:
         raise ValueError("Original Zygote32 extension inputs changed")
-    return {"status":("PRIVATE_ORIGINAL_INIT_ZYGOTE32_RC_EXT4_READBACK_ONLY" if zygote_imports is not None else
+    result={"status":("PRIVATE_DERIVED_BORINGSSL_REGULAR_RC_EXT4_READBACK_ONLY" if boringssl_regular is not None else
+                      "PRIVATE_ORIGINAL_INIT_ZYGOTE32_RC_EXT4_READBACK_ONLY" if zygote_imports is not None else
                       "PRIVATE_ORIGINAL_INIT_DIRECT_IMPORTS_EXT4_READBACK_ONLY" if direct_imports is not None else
                       "PRIVATE_ORIGINAL_INIT_BOOT_SCRIPT_EXT4_READBACK_ONLY" if boot_script is not None else
                       "PRIVATE_ORIGINAL_INIT_BOOT_DEFAULTS_EXT4_READBACK_ONLY"),
-            **({"original_zygote32_rc_disk_readback_verified":True,"original_rc_symlink_disk_readback_verified":True,
+            **({"original_zygote32_rc_disk_readback_verified":True,"original_rc_symlink_disk_readback_verified":boringssl_regular is None,
                 "symlinks":symlinks,"guest_symlink_resolution_verified":False,"effective_property_values_verified":False,
                 "root_environment_installed":False,"dynamic_imports_resolved":False}
                 if zygote_imports is not None else {}),
@@ -368,6 +414,12 @@ def stage_defaults_disk(base_image,bootstrap,inputs,root,output,source,*,boot_sc
             "base_image_unchanged":True,"all_original_members_readback_verified":True,
             "original_build_prop_loaded_verified":False,"apex_mounted":False,
             "android_init_started":False,"property_service_ready_verified":False,"safe_to_flash":False}
+    if boringssl_regular is not None:
+        result.update(boringssl_regular_copy_readback_verified=True,
+                      boringssl_regular_source_image_sha256=original_report["image_sha256"])
+        verify_boringssl_regular_delta(original_report,result)
+        verify_disk_pin(original_image,original_report["image_sha256"],SIZE)
+    return result
 
 
 def defaults_manifest(bootstrap,derived):
@@ -874,7 +926,7 @@ def stock_import_error(path,error):
     return f"init: Unable to read config file '{path}': open() failed: {error}".encode("ascii")
 
 
-def inspect_stock_import_scan(log,fingerprint,*,odm_absent=False):
+def inspect_stock_import_scan(log,fingerprint,*,odm_absent=False,boringssl_regular=False):
     """Observe stock parser expansion and rejection, not an accepted import closure."""
     from r800_wear51_init_payload import stock_init_fatal
     result=inspect_stock_root_env_parse(log,fingerprint,odm_absent=odm_absent)
@@ -891,6 +943,8 @@ def inspect_stock_import_scan(log,fingerprint,*,odm_absent=False):
         STOCK_IMPORT_PATHS[3]:"No such file or directory",
         STOCK_IMPORT_PATHS[6]:"Too many symbolic links encountered",
     }
+    if boringssl_regular:
+        del failures[STOCK_IMPORT_PATHS[6]]
     expected=[]
     for path in STOCK_IMPORT_PATHS:
         expected.append(stock_import_parse(path))
@@ -910,8 +964,11 @@ def inspect_stock_import_scan(log,fingerprint,*,odm_absent=False):
             "original_import_failures_observed":failures,
             "zygote32_import_path_expansion_observed":True,
             "hardware_unknown_import_path_expansion_observed":True,
-            "original_boringssl_alias_parser_open_rejected":True,
-            "original_boringssl_alias_parser_error":"ELOOP",
+            "original_boringssl_alias_parser_open_rejected":not boringssl_regular,
+            "original_boringssl_alias_parser_error":None if boringssl_regular else "ELOOP",
+            **({"derived_boringssl_regular_parser_entry_observed":True,
+                "derived_boringssl_regular_open_failure_observed":False,
+                "derived_boringssl_regular_parse_completed_verified":False} if boringssl_regular else {}),
             "root_env_read_failure_observed":False,
             "original_boot_script_parsed_verified":False,
             "effective_property_values_verified":False,
@@ -920,7 +977,7 @@ def inspect_stock_import_scan(log,fingerprint,*,odm_absent=False):
             "safe_to_flash":False}
 
 
-def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=False,file_context_mode=False,boot_script_mode=False,root_parse_mode=False,import_scan_mode=False):
+def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=False,file_context_mode=False,boot_script_mode=False,root_parse_mode=False,import_scan_mode=False,boringssl_regular=False):
     import time
     import subprocess
     from r800_qemu_system_init import MAX_LOG
@@ -958,14 +1015,17 @@ def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=Fal
                 raise ValueError("Stock defaults console exceeded bound; truncated")
     parser=(inspect_stock_import_scan if import_scan_mode else inspect_stock_root_env_parse if root_parse_mode else inspect_stock_boot_script if boot_script_mode else inspect_stock_post_service if file_context_mode
             else inspect_stock_apex_checkpoint if apex_mode else inspect_stock_defaults)
-    result=parser(log.read_bytes(),fingerprint,odm_absent=odm_absent)
+    if boringssl_regular and not import_scan_mode:
+        raise ValueError("Regular RC comparison requires import scan")
+    result=parser(log.read_bytes(),fingerprint,odm_absent=odm_absent,
+                  **({"boringssl_regular":True} if boringssl_regular else {}))
     if not observed:
         raise ValueError("Requested stock init checkpoint not observed live")
     return {**result,"host_stopped_vm_after_observation":stopped,
             "guest_shutdown_graceful_verified":False}
 
 
-def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,policy_root,inputs,scratch,source,access,prior,intake,*,apex_control=None,file_context_control=None,boot_script_control=None,root_parse=None,import_scan_control=None):
+def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,policy_root,inputs,scratch,source,access,prior,intake,*,apex_control=None,file_context_control=None,boot_script_control=None,root_parse=None,import_scan_control=None,boringssl_comparison=None):
     import subprocess
     import tempfile
     from r800_wear51_init_payload import (SIZE,INIT_LIST_CONFIG,STOCK_TOKEN,STOCK_PROPERTY_TOKEN,
@@ -983,6 +1043,8 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
             "apex_tmpfs_mounted_by_init":False,"safe_to_flash":False,"device_contacted":False}
     try:
         checkout_sha(source)
+        if boringssl_comparison is not None and import_scan_control is None:
+            raise ValueError("Regular RC comparison requires original import scan")
         if import_scan_control is not None and root_parse is None:
             raise ValueError("Import scan requires original root parser inputs")
         if root_parse is not None:
@@ -1109,6 +1171,26 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
                         "effective_root_import_verified","import_closure_verified","safe_to_flash"))):
                 raise ValueError("Same-head original root parser archive control required")
             result["root_parser_control_archive_sha256"]=ctrl["archive_sha256"]
+        if boringssl_comparison is not None:
+            variant_image,variant,scan=boringssl_comparison
+            verify_boringssl_regular_delta(derived,variant)
+            if (scan["status"]!="VIRT_WEAR51_ORIGINAL_RC_IMPORT_SCAN_ONLY" or
+                    scan["source_sha"]!=source or scan["image_sha256"]!=pin or
+                    scan["archive_sha256"]!=sha(archive) or scan["kernel_sha256"]!=kpin or
+                    scan["config_sha256"]!=cfg["config_sha256"] or scan["policy_sha256"]!=sha(policy) or
+                    scan["original_boringssl_alias_parser_error"]!="ELOOP" or
+                    scan["original_import_paths_observed"]!=list(STOCK_IMPORT_PATHS) or
+                    scan["original_import_failures_observed"]!={STOCK_IMPORT_PATHS[2]:"No such file or directory",
+                        STOCK_IMPORT_PATHS[3]:"No such file or directory",STOCK_IMPORT_PATHS[6]:"Too many symbolic links encountered"} or
+                    scan["disk_hash_unchanged"] is not True or scan["safe_to_flash"] is not False):
+                raise ValueError("Same-head original ELOOP scan control required")
+            original_image,original_pin=image,pin
+            image,pin=Path(variant_image),variant["image_sha256"]
+            verify_disk_pin(image,pin,SIZE)
+            result.update(original_symlink_control_image_sha256=original_pin,
+                          original_import_scan_control_archive_sha256=scan["archive_sha256"],
+                          comparison_archive_identical=True,derived_boringssl_regular_inode=True,
+                          original_donor_symlink_preserved_in_control=True)
         with tempfile.TemporaryDirectory(prefix="stock-defaults-",dir=scratch) as temp:
             work=Path(temp)
             cpio,log=work/"stock-defaults.cpio",work/"console.log"
@@ -1132,7 +1214,8 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
                                                 file_context_mode=file_context_control is not None,
                                                 boot_script_mode=boot_script_control is not None and root_parse is None,
                                                 root_parse_mode=root_parse is not None and import_scan_control is None,
-                                                import_scan_mode=import_scan_control is not None)
+                                                import_scan_mode=import_scan_control is not None,
+                                                boringssl_regular=boringssl_comparison is not None)
             finally:
                 if log.is_file():
                     result["console_tail"]=log.read_bytes()[-16384:].decode("utf-8","replace")
@@ -1151,7 +1234,12 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
                         root_env_archive_input(env_report,env_root,zygote_args[1],bootstrap)!=env_raw):
                     raise ValueError("Original root parser inputs changed")
                 result["minimal_control_disk_unchanged"]=True
-            result.update(observed,status=("VIRT_WEAR51_ORIGINAL_RC_IMPORT_SCAN_ONLY"
+            if boringssl_comparison is not None:
+                verify_disk_pin(original_image,original_pin,SIZE)
+                verify_boringssl_regular_delta(derived,variant)
+                result["original_symlink_control_disk_unchanged"]=True
+            result.update(observed,status=("VIRT_WEAR51_DERIVED_BORINGSSL_REGULAR_RC_IMPORT_SCAN_ONLY"
+                          if boringssl_comparison is not None else "VIRT_WEAR51_ORIGINAL_RC_IMPORT_SCAN_ONLY"
                           if import_scan_control is not None else "VIRT_WEAR51_ORIGINAL_ROOT_ENV_PARSE_ENTRY_ONLY"
                           if root_parse is not None else "VIRT_WEAR51_ORIGINAL_BOOT_SCRIPT_MISSING_CHECKPOINT_ONLY"
                           if boot_script_control is not None else

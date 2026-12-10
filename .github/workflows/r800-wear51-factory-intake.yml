@@ -2102,6 +2102,83 @@ jobs:
                       "dynamic_imports_resolved","import_closure_verified","safe_to_flash"):
               assert result[key] is False,key
           PY
+      - name: Stage separate BoringSSL regular RC comparison disk
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_boot_defaults import stage_defaults_disk
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          load=lambda name:evidence_json(evidence/name,16*1024*1024)
+          work=root/"private-boot-script-work"
+          original=load("original-init-zygote32-disk.json")
+          result=stage_defaults_disk(root/"private-original-init/init-bootstrap.ext4",
+              load("original-init-payload.json"),load("original-boot-defaults-inputs.json"),
+              root/"private-boot-defaults",root/"private-init-boringssl-regular",os.environ["GITHUB_SHA"],
+              boot_script=(load("original-boot-script-intake.json"),work/"original"),
+              direct_imports=(load("original-boot-script-imports.json"),work/"imports"),
+              zygote_imports=(load("original-zygote32-candidates.json"),work/"zygote32",
+                  load("original-import-property-literals.json"),load("original-boringssl-alias.json"),work/"boringssl-alias"),
+              boringssl_regular=(root/"private-init-zygote32/init-defaults.ext4",original))
+          assert result["status"]=="PRIVATE_DERIVED_BORINGSSL_REGULAR_RC_EXT4_READBACK_ONLY"
+          assert result["boringssl_regular_copy_readback_verified"] and not result["safe_to_flash"]
+          (evidence/"derived-init-boringssl-regular-disk.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_DERIVED_BORINGSSL_REGULAR_DISK",json.dumps(result,sort_keys=True))
+          PY
+      - name: Compare original parser on the separate BoringSSL regular RC disk
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_boot_defaults import experiment_stock_defaults
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          load=lambda name:evidence_json(evidence/name,16*1024*1024)
+          work=root/"private-boot-script-work"
+          result=experiment_stock_defaults(root/"private-init-zygote32/init-defaults.ext4",
+              load("original-init-payload.json"),load("original-init-zygote32-disk.json"),
+              load("partitions.json"),load("selinux-intake.json"),root/"private-property-guest",
+              root/"system-guest",root,os.environ["GITHUB_SHA"],load("original-init-defaults-access.json"),
+              load("original-init-property-progress.json"),load("wear51-property-intake.json"),
+              apex_control=load("original-init-donor-fingerprint.json"),
+              file_context_control=load("original-init-apex-restorecon-entry.json"),
+              boot_script_control=load("original-init-post-property-service.json"),
+              root_parse=(root/"private-init-defaults/init-defaults.ext4",load("original-init-defaults-disk.json"),
+                  load("original-init-boot-script-missing.json"),load("original-init-root-env-access.json"),
+                  load("original-system-root-env.json"),work/"root-env",load("original-init-direct-imports-disk.json"),
+                  load("original-boot-script-intake.json"),work/"original",
+                  load("original-boot-script-imports.json"),work/"imports",
+                  load("original-zygote32-candidates.json"),work/"zygote32",
+                  load("original-import-property-literals.json"),load("original-boot-defaults-inputs.json"),
+                  root/"private-boot-defaults",load("original-boringssl-alias.json"),work/"boringssl-alias"),
+              import_scan_control=load("original-init-root-env-parse.json"),
+              boringssl_comparison=(root/"private-init-boringssl-regular/init-defaults.ext4",
+                  load("derived-init-boringssl-regular-disk.json"),load("original-init-import-scan.json")) )
+          (evidence/"derived-init-boringssl-regular-scan.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_DERIVED_BORINGSSL_REGULAR_SCAN",json.dumps(result,sort_keys=True))
+          assert result["status"]=="VIRT_WEAR51_DERIVED_BORINGSSL_REGULAR_RC_IMPORT_SCAN_ONLY",result.get("reason")
+          for key in ("original_root_env_parse_attempt_observed","original_boot_script_parse_attempt_observed",
+                      "root_env_archive_payload_verified","disk_hash_unchanged","minimal_control_disk_unchanged",
+                      "original_import_list_expansion_observed","original_import_scan_directory_entry_observed",
+                      "zygote32_import_path_expansion_observed","hardware_unknown_import_path_expansion_observed",
+                      "derived_boringssl_regular_parser_entry_observed","comparison_archive_identical",
+                      "original_symlink_control_disk_unchanged","original_donor_symlink_preserved_in_control"):
+              assert result[key] is True,key
+          for key in ("original_boot_script_parsed_verified","effective_root_import_verified",
+                      "root_environment_actions_executed_verified","service_start_absence_verified",
+                      "effective_property_values_verified","root_env_read_failure_observed",
+                      "original_boringssl_alias_parser_open_rejected","derived_boringssl_regular_open_failure_observed",
+                      "derived_boringssl_regular_parse_completed_verified",
+                      "dynamic_imports_resolved","import_closure_verified","safe_to_flash"):
+              assert result[key] is False,key
+          PY
       - name: Remove original and extracted binary images
         if: always()
         shell: bash
@@ -2167,6 +2244,8 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/original-init-root-env-access.json
             ${{ runner.temp }}/wear51-evidence/original-init-root-env-parse.json
             ${{ runner.temp }}/wear51-evidence/original-init-import-scan.json
+            ${{ runner.temp }}/wear51-evidence/derived-init-boringssl-regular-disk.json
+            ${{ runner.temp }}/wear51-evidence/derived-init-boringssl-regular-scan.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json

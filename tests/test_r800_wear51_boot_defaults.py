@@ -231,3 +231,56 @@ class TestBootDefaults(unittest.TestCase):
                         good.replace(stock_import_parse(paths[0]),stock_import_parse(paths[0])+b"\n"+stock_import_error(paths[0],"Permission denied"))):
                 with self.assertRaises(ValueError):
                     inspect_stock_import_scan(bad,"fixture")
+
+
+    def test_regular_boringssl_variant_is_exact_inventory_delta(self):
+        from r800_wear51_boot_defaults import verify_boringssl_regular_delta,boringssl_regular_entry
+        from r800_wear51_boot_script import BORINGSSL_ALIAS as a,BORINGSSL_TARGET as b,BORINGSSL_TARGET_NAME as name
+        from r800_wear51_boot_defaults import sha
+        member={"bytes":392,"mode":0o444,"sha256":"d"*64}
+        label={"context":"u:object_r:system_file:s0","xattr_sha256":"e"*64}
+        link={"target":name,"target_sha256":sha(name.encode()),"bytes":29,"mode":0o777}
+        entry={**member,**label,"private_file":name,"private_xattr":name+".xattr"}
+        self.assertEqual(boringssl_regular_entry({a:{**label,"symlink_target":name,
+            "bytes":29,"sha256":link["target_sha256"],"mode":0o777},b:entry}),entry)
+        original={"status":"PRIVATE_ORIGINAL_INIT_ZYGOTE32_RC_EXT4_READBACK_ONLY",
+            "source_sha":"a"*40,"factory_sha256":"b"*64,"base_image_sha256":"c"*64,
+            "image_bytes":64*1024**2,"added_paths":[a,b],"source_inode_labels":{a:label,b:label},
+            "image_sha256":"1"*64,"symlinks":{a:link},"members":{b:member}}
+        variant={**original,"status":"PRIVATE_DERIVED_BORINGSSL_REGULAR_RC_EXT4_READBACK_ONLY",
+            "image_sha256":"2"*64,"symlinks":{},"members":{a:member,b:member},
+            "all_original_members_readback_verified":True,"base_image_unchanged":True,
+            "boringssl_regular_copy_readback_verified":True,"original_rc_symlink_disk_readback_verified":False,
+            "android_init_started":False,"import_closure_verified":False,"safe_to_flash":False,
+            "boringssl_regular_source_image_sha256":original["image_sha256"]}
+        self.assertTrue(verify_boringssl_regular_delta(original,variant))
+        for bad in ({**variant,"image_sha256":original["image_sha256"]},
+                    {**variant,"members":{a:{**member,"sha256":"f"*64},b:member}},
+                    {**variant,"symlinks":{a:link}},{**variant,"safe_to_flash":True}):
+            with self.assertRaises(ValueError):
+                verify_boringssl_regular_delta(original,bad)
+
+    def test_regular_boringssl_scan_requires_only_two_hardware_failures(self):
+        from unittest.mock import patch
+        from r800_wear51_boot_defaults import (inspect_stock_import_scan,BOOT_SCRIPT_PARSE,STOCK_IMPORT_PATHS,
+            STOCK_IMPORT_DIRECTORY,stock_import_add,stock_import_parse,stock_import_error)
+        paths=STOCK_IMPORT_PATHS
+        lines=[BOOT_SCRIPT_PARSE]+[stock_import_add(p) for p in paths]
+        for p in paths:
+            lines.append(stock_import_parse(p))
+            if p in paths[2:4]:
+                lines.append(stock_import_error(p,"No such file or directory"))
+        lines.append(STOCK_IMPORT_DIRECTORY)
+        good=b"\n".join(lines)+b"\n"
+        with patch("r800_wear51_boot_defaults.inspect_stock_root_env_parse",return_value={}):
+            result=inspect_stock_import_scan(good,"fixture",boringssl_regular=True)
+            self.assertTrue(result["derived_boringssl_regular_parser_entry_observed"])
+            self.assertFalse(result["derived_boringssl_regular_parse_completed_verified"])
+            self.assertFalse(result["original_boringssl_alias_parser_open_rejected"])
+            self.assertFalse(result["import_closure_verified"])
+            with self.assertRaises(ValueError):
+                inspect_stock_import_scan(good,"fixture")
+            with self.assertRaises(ValueError):
+                inspect_stock_import_scan(good.replace(STOCK_IMPORT_DIRECTORY,
+                    stock_import_error(paths[6],"Too many symbolic links encountered")+b"\n"+STOCK_IMPORT_DIRECTORY),
+                    "fixture",boringssl_regular=True)
