@@ -12,6 +12,10 @@ on:
       - build/r800_partition_identity.py
       - build/r800_wear51_boot_defaults.py
       - build/r800_wear51_boot_script.py
+      - build/r800_wear51_driver_source_hints.py
+      - tests/test_r800_wear51_driver_source_hints.py
+      - build/r800_wear51_rc_adaptation.py
+      - tests/test_r800_wear51_rc_adaptation.py
       - build/r800_wear51_boot_ramdisk.py
       - tests/test_r800_wear51_boot_ramdisk.py
       - tests/test_r800_wear51_boot_script.py
@@ -108,6 +112,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           python3 -m unittest discover -s tests -p 'test_qemu_readonly_disks.py' -v
           python3 -m unittest discover -s tests -p 'test_r800_wear51_boot_script.py' -v
+          python3 -m unittest discover -s tests -p 'test_r800_wear51_driver_source_hints.py' -v
+          python3 -m unittest discover -s tests -p 'test_r800_wear51_rc_adaptation.py' -v
           python3 -m unittest discover -s tests -p 'test_r800_wear51_boot_ramdisk.py' -v
       - name: Validate exact build archive selection
         run: python3 -m unittest discover -s tests -p 'test_r800_extract_wear51_factory.py' -v
@@ -2228,6 +2234,25 @@ jobs:
           (evidence/"original-hardware-driver-source-hints.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
           print("WEAR51_DRIVER_SOURCE_HINTS",json.dumps(result,sort_keys=True))
           PY
+      - name: Build non-executable R800 donor RC adaptation review matrix
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_rc_adaptation import inspect_rc_adaptation
+          evidence=Path(os.environ["RUNNER_TEMP"])/"wear51-evidence"
+          comparison=evidence_json(evidence/"original-hardware-rc-comparison.json",16*1024*1024)
+          drivers=evidence_json(evidence/"original-hardware-driver-source-hints.json",16*1024*1024)
+          result=inspect_rc_adaptation(comparison,drivers,os.environ["GITHUB_SHA"],Path.cwd())
+          assert result["status"]=="R800_RC_ADAPTATION_REVIEW_ONLY"
+          assert result["approved_reference_count"]==0 and not result["rc_generated"]
+          assert not result["safe_to_flash"] and not result["commands_executed"]
+          (evidence/"r800-hardware-rc-adaptation-review.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_RC_ADAPTATION_REVIEW",json.dumps(result,sort_keys=True))
+          PY
       - name: Remove original and extracted binary images
         if: always()
         shell: bash
@@ -2299,6 +2324,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/original-hardware-rc-vendor.json
             ${{ runner.temp }}/wear51-evidence/original-hardware-rc-comparison.json
             ${{ runner.temp }}/wear51-evidence/original-hardware-driver-source-hints.json
+            ${{ runner.temp }}/wear51-evidence/r800-hardware-rc-adaptation-review.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json
