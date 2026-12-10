@@ -177,3 +177,24 @@ class TestBootDefaults(unittest.TestCase):
                                    (BORINGSSL_ALIAS,row,b"wrong")):
             with self.assertRaises(ValueError):
                 rc_alias_command(path,metadata,data)
+
+
+    def test_root_env_parser_entry_is_not_parse_completion(self):
+        from unittest.mock import patch
+        from r800_wear51_boot_defaults import (inspect_stock_root_env_parse,POST_SERVICE_DONE,
+            BOOT_SCRIPT_PARSE,BOOT_SCRIPT_MISSING,ROOT_ENV_PARSE)
+        fork=b"init: Forked subcontext for 'u:r:vendor_init:s0' with pid 31"
+        good=b"\n".join((POST_SERVICE_DONE,fork,BOOT_SCRIPT_PARSE,ROOT_ENV_PARSE))+b"\n"
+        with patch("r800_wear51_boot_defaults.inspect_stock_post_service",return_value={"android_init_started":True}):
+            result=inspect_stock_root_env_parse(good,"fixture")
+            self.assertTrue(result["original_root_env_parse_attempt_observed"])
+            for key in ("original_boot_script_parsed_verified","effective_root_import_verified",
+                        "root_environment_actions_executed_verified","service_start_absence_verified","safe_to_flash"):
+                self.assertFalse(result[key])
+            for bad in (good.replace(ROOT_ENV_PARSE,b""),good+ROOT_ENV_PARSE+b"\n",
+                        good.replace(BOOT_SCRIPT_PARSE,BOOT_SCRIPT_MISSING),
+                        good.replace(ROOT_ENV_PARSE,b"init: starting service 'zygote'...\n"+ROOT_ENV_PARSE),
+                        good+b"init: Unable to read config file '/init.environ.rc': open() failed: No such file or directory\n",
+                        b"\n".join((POST_SERVICE_DONE,fork,ROOT_ENV_PARSE,BOOT_SCRIPT_PARSE))):
+                with self.assertRaises(ValueError):
+                    inspect_stock_root_env_parse(bad,"fixture")
