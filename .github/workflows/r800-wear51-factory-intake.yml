@@ -13,6 +13,8 @@ on:
       - build/r800_wear51_boot_defaults.py
       - build/r800_wear51_boot_script.py
       - build/r800_wear51_cgroup_intake.py
+      - build/r800_wear51_cgroup_payload.py
+      - tests/test_r800_wear51_cgroup_payload.py
       - tests/test_r800_wear51_cgroup_intake.py
       - build/r800_wear51_driver_source_hints.py
       - tests/test_r800_wear51_driver_source_hints.py
@@ -123,6 +125,7 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_qemu_readonly_disks.py' -v
           python3 -m unittest discover -s tests -p 'test_r800_wear51_boot_script.py' -v
           python3 -m unittest discover -s tests -p 'test_r800_wear51_cgroup_intake.py' -v
+          python3 -m unittest discover -s tests -p 'test_r800_wear51_cgroup_payload.py' -v
           python3 -m unittest discover -s tests -p 'test_r800_wear51_driver_source_hints.py' -v
           python3 -m unittest discover -s tests -p 'test_r800_wear51_rc_adaptation.py' -v
           python3 -m unittest discover -s tests -p 'test_r800_wear51_rc_candidate.py' -v
@@ -439,6 +442,7 @@ jobs:
           property_root.mkdir(mode=0o700)
           boot_defaults_root=root/"private-boot-defaults"
           boot_defaults_root.mkdir(mode=0o700)
+          (root/"private-cgroup-json").mkdir(mode=0o700)
           property_stage_errors=[]
           policy_parts={}
           cil_rows=[]
@@ -452,7 +456,8 @@ jobs:
                   from r800_wear51_boot_script import inspect_hardware_rc_sources
                   assert identity["filesystem"]["kind"]=="EXT4"
                   hw=inspect_hardware_rc_sources(path,pin,name,source,FACTORY_SHA256,
-                      vendor_labels=root/"private-vendor-fixture-labels" if base=="vendor" else None)
+                      vendor_labels=root/"private-vendor-fixture-labels" if base=="vendor" else None,
+                      cgroup_payload=root/"private-cgroup-json"/base)
                   assert hw["status"]=="ORIGINAL_HARDWARE_RC_FILENAME_INVENTORY_ONLY"
                   (evidence/("original-hardware-rc-"+base+".json")).write_text(json.dumps(hw,indent=2,sort_keys=True)+"\n")
                   print("WEAR51_ORIGINAL_HARDWARE_RC",json.dumps(hw,sort_keys=True))
@@ -2470,6 +2475,30 @@ jobs:
           (evidence/"r800-cgroups-virt-build.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
           print("WEAR51_CGROUPS_VIRT_BUILD",json.dumps(result,sort_keys=True))
           PY
+      - name: Stage original cgroup JSON files on separate read-only diagnostic disk
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_cgroup_payload import stage_disk
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          load=lambda name:evidence_json(evidence/name,16*1024*1024)
+          result=stage_disk(root/"private-init-vendor-rc-fixture/init-defaults.ext4",
+              load("r800-inert-vendor-rc-disk.json"),load("r800-inert-root-vendor-import-scan.json"),
+              load("r800-cgroups-virt-build.json"),{base:load("original-hardware-rc-"+base+".json")
+                  for base in ("system","vendor")},root/"private-cgroup-json",
+              root/"private-init-cgroup-json",os.environ["GITHUB_SHA"])
+          assert result["status"]=="PRIVATE_DERIVED_ORIGINAL_CGROUP_JSON_EXT4_READBACK_ONLY"
+          assert len(result["added_paths"])==3 and result["control_disk_unchanged"]
+          assert result["all_declared_members_readback_verified"]
+          assert not result["original_json_guest_read_verified"] and not result["safe_to_flash"]
+          (evidence/"r800-original-cgroup-json-disk.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_ORIGINAL_CGROUP_JSON_DISK",json.dumps(result,sort_keys=True))
+          PY
       - name: Remove original and extracted binary images
         if: always()
         shell: bash
@@ -2548,6 +2577,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/r800-inert-root-vendor-import-scan.json
             ${{ runner.temp }}/wear51-evidence/r800-cgroup-config-comparison.json
             ${{ runner.temp }}/wear51-evidence/r800-cgroups-virt-build.json
+            ${{ runner.temp }}/wear51-evidence/r800-original-cgroup-json-disk.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json

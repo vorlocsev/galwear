@@ -833,7 +833,7 @@ def hardware_rc_dependency_hints(raw):
             "commands_executed":False}
 
 
-def inspect_hardware_rc_sources(image,pin,partition,source,factory,*,vendor_labels=None):
+def inspect_hardware_rc_sources(image,pin,partition,source,factory,*,vendor_labels=None,cgroup_payload=None):
     """Inspect only the directories addressed by the original dynamic templates."""
     import shutil,tempfile
     from r800_extract_ext4 import snapshot_image
@@ -879,12 +879,19 @@ def inspect_hardware_rc_sources(image,pin,partition,source,factory,*,vendor_labe
             vendor_label_report=None
         from r800_wear51_cgroup_intake import inspect_cgroup_members
         cgroup_report=inspect_cgroup_members(tool,private,scratch,base)
+        if cgroup_payload is not None:
+            from r800_wear51_cgroup_payload import stage_original_members
+            cgroup_payload_report=stage_original_members(tool,private,scratch,cgroup_payload,base,
+                source,pin,factory,cgroup_report)
+        else:
+            cgroup_payload_report=None
         if digest(private,4*1024**3)["sha256"]!=pin or digest(image,4*1024**3)["sha256"]!=pin:
             raise ValueError("Original hardware RC partition changed")
     checkout_sha(source)
     return {"status":"ORIGINAL_HARDWARE_RC_FILENAME_INVENTORY_ONLY","source_sha":source,
             "factory_sha256":factory,"partition":base,"image_sha256":pin,"directories":rows,
             "cgroup_config_inventory":cgroup_report,
+            **({"cgroup_private_payload":cgroup_payload_report} if cgroup_payload_report is not None else {}),
             **({"vendor_fixture_labels":vendor_label_report} if vendor_label_report is not None else {}),
             "effective_ro_hardware_verified":False,"hardware_rc_selected":False,
             "r800_hardware_compatible":False,"safe_to_flash":False}
