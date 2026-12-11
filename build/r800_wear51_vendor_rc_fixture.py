@@ -172,3 +172,32 @@ def stage_vendor_fixture(image,control,scan,candidate,vendor,labels_root,output,
             "added_fixture_paths":list(ORIGINS),"source_inode_labels":all_labels,"members":all_members,
             "candidate_sha256":sha(raw),"control_disk_unchanged":True,"all_declared_members_readback_verified":True,
             "android_init_parser_verified":False,"commands_executed":False,"safe_to_flash":False}
+
+
+def verify_fixture_delta(control,variant,raw):
+    """Check declared delta; the staging routine independently reads every declared inode."""
+    verify_new_paths(control)
+    validate_inert_fixture(raw)
+    if (variant.get("status")!="PRIVATE_DERIVED_INERT_VENDOR_RC_EXT4_READBACK_ONLY" or
+            variant.get("source_sha")!=control["source_sha"] or
+            variant.get("factory_sha256")!=control["factory_sha256"] or
+            variant.get("control_image_sha256")!=control["image_sha256"] or
+            variant.get("image_sha256")==control["image_sha256"] or
+            not re.fullmatch(r"[a-f0-9]{64}",variant.get("image_sha256","")) or
+            variant.get("image_bytes")!=control["image_bytes"] or
+            variant.get("added_fixture_paths")!=list(ORIGINS) or
+            variant.get("candidate_sha256")!=sha(raw) or
+            variant.get("members")!={**control["members"],TARGET:{"sha256":sha(raw),"bytes":len(raw),"mode":0o444}} or
+            variant.get("control_disk_unchanged") is not True or
+            variant.get("all_declared_members_readback_verified") is not True or
+            any(variant.get(k) is not False for k in ("safe_to_flash","commands_executed","android_init_parser_verified"))):
+        raise ValueError("Unexpected vendor fixture disk delta")
+    labels=variant["source_inode_labels"]
+    if set(labels)!=set(control["source_inode_labels"])|set(ORIGINS) or any(
+            labels[p]!=v for p,v in control["source_inode_labels"].items()):
+        raise ValueError("Unexpected vendor fixture label delta")
+    for p in ORIGINS:
+        if (labels[p].get("context")!="u:object_r:vendor_configs_file:s0" or
+                not re.fullmatch(r"[a-f0-9]{64}",labels[p].get("xattr_sha256",""))):
+            raise ValueError("Unexpected vendor fixture label evidence")
+    return True

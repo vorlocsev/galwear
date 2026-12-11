@@ -926,7 +926,7 @@ def stock_import_error(path,error):
     return f"init: Unable to read config file '{path}': open() failed: {error}".encode("ascii")
 
 
-def inspect_stock_import_scan(log,fingerprint,*,odm_absent=False,boringssl_regular=False,rc_candidate=False):
+def inspect_stock_import_scan(log,fingerprint,*,odm_absent=False,boringssl_regular=False,rc_candidate=False,vendor_candidate=False):
     """Observe stock parser expansion and rejection, not an accepted import closure."""
     from r800_wear51_init_payload import stock_init_fatal
     result=inspect_stock_root_env_parse(log,fingerprint,odm_absent=odm_absent)
@@ -949,6 +949,10 @@ def inspect_stock_import_scan(log,fingerprint,*,odm_absent=False,boringssl_regul
         if not boringssl_regular:
             raise ValueError("RC fixture requires regular BoringSSL control")
         del failures[STOCK_IMPORT_PATHS[2]]
+    if vendor_candidate:
+        if not rc_candidate:
+            raise ValueError("Vendor fixture requires root RC control")
+        del failures[STOCK_IMPORT_PATHS[3]]
     expected=[]
     for path in STOCK_IMPORT_PATHS:
         expected.append(stock_import_parse(path))
@@ -976,6 +980,9 @@ def inspect_stock_import_scan(log,fingerprint,*,odm_absent=False,boringssl_regul
             **({"candidate_root_parser_entry_observed":True,
                 "candidate_root_open_failure_observed":False,
                 "candidate_root_parse_completed_verified":False} if rc_candidate else {}),
+            **({"candidate_vendor_parser_entry_observed":True,
+                "candidate_vendor_open_failure_observed":False,
+                "candidate_vendor_parse_completed_verified":False} if vendor_candidate else {}),
             "root_env_read_failure_observed":False,
             "original_boot_script_parsed_verified":False,
             "effective_property_values_verified":False,
@@ -984,7 +991,7 @@ def inspect_stock_import_scan(log,fingerprint,*,odm_absent=False,boringssl_regul
             "safe_to_flash":False}
 
 
-def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=False,file_context_mode=False,boot_script_mode=False,root_parse_mode=False,import_scan_mode=False,boringssl_regular=False,rc_candidate=False):
+def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=False,file_context_mode=False,boot_script_mode=False,root_parse_mode=False,import_scan_mode=False,boringssl_regular=False,rc_candidate=False,vendor_candidate=False):
     import time
     import subprocess
     from r800_qemu_system_init import MAX_LOG
@@ -1026,14 +1033,15 @@ def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=Fal
         raise ValueError("Regular RC comparison requires import scan")
     result=parser(log.read_bytes(),fingerprint,odm_absent=odm_absent,
                   **({"boringssl_regular":True} if boringssl_regular else {}),
-                  **({"rc_candidate":True} if rc_candidate else {}))
+                  **({"rc_candidate":True} if rc_candidate else {}),
+                  **({"vendor_candidate":True} if vendor_candidate else {}))
     if not observed:
         raise ValueError("Requested stock init checkpoint not observed live")
     return {**result,"host_stopped_vm_after_observation":stopped,
             "guest_shutdown_graceful_verified":False}
 
 
-def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,policy_root,inputs,scratch,source,access,prior,intake,*,apex_control=None,file_context_control=None,boot_script_control=None,root_parse=None,import_scan_control=None,boringssl_comparison=None,rc_candidate_comparison=None):
+def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,policy_root,inputs,scratch,source,access,prior,intake,*,apex_control=None,file_context_control=None,boot_script_control=None,root_parse=None,import_scan_control=None,boringssl_comparison=None,rc_candidate_comparison=None,vendor_candidate_comparison=None):
     import subprocess
     import tempfile
     from r800_wear51_init_payload import (SIZE,INIT_LIST_CONFIG,STOCK_TOKEN,STOCK_PROPERTY_TOKEN,
@@ -1051,6 +1059,8 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
             "apex_tmpfs_mounted_by_init":False,"safe_to_flash":False,"device_contacted":False}
     try:
         checkout_sha(source)
+        if vendor_candidate_comparison is not None and rc_candidate_comparison is None:
+            raise ValueError("Vendor RC comparison requires root fixture control")
         if rc_candidate_comparison is not None and boringssl_comparison is None:
             raise ValueError("RC fixture comparison requires regular BoringSSL control")
         if boringssl_comparison is not None and import_scan_control is None:
@@ -1229,6 +1239,24 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
                           candidate_control_disk_sha256=pin,candidate_root_path=STOCK_IMPORT_PATHS[2],
                           candidate_rc_sha256=sha(raw),candidate_archive_single_extra_input=True,
                           effective_ro_hardware_verified=False,hardware_rc_selected=False)
+        if vendor_candidate_comparison is not None:
+            from r800_wear51_vendor_rc_fixture import verify_fixture_delta
+            vendor_image,vendor_variant,root_scan=vendor_candidate_comparison
+            verify_fixture_delta(variant,vendor_variant,raw)
+            if (root_scan.get("status")!="VIRT_WEAR51_INERT_R800_RC_ROOT_IMPORT_SCAN_ONLY" or
+                    root_scan.get("source_sha")!=source or root_scan.get("image_sha256")!=pin or
+                    root_scan.get("archive_sha256")!=sha(archive) or root_scan.get("kernel_sha256")!=kpin or
+                    root_scan.get("config_sha256")!=cfg["config_sha256"] or root_scan.get("policy_sha256")!=sha(policy) or
+                    root_scan.get("candidate_rc_sha256")!=sha(raw) or
+                    root_scan.get("original_import_failures_observed")!={STOCK_IMPORT_PATHS[3]:"No such file or directory"} or
+                    root_scan.get("disk_hash_unchanged") is not True or root_scan.get("safe_to_flash") is not False):
+                raise ValueError("Same-head root fixture parser control required")
+            vendor_control_image,vendor_control_pin=image,pin
+            image,pin=Path(vendor_image),vendor_variant["image_sha256"]
+            verify_disk_pin(image,pin,SIZE)
+            result.update(vendor_control_image_sha256=vendor_control_pin,
+                          vendor_control_archive_sha256=root_scan["archive_sha256"],
+                          vendor_comparison_archive_identical=True,vendor_fixture_delta_verified=True)
         with tempfile.TemporaryDirectory(prefix="stock-defaults-",dir=scratch) as temp:
             work=Path(temp)
             cpio,log=work/"stock-defaults.cpio",work/"console.log"
@@ -1254,7 +1282,8 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
                                                 root_parse_mode=root_parse is not None and import_scan_control is None,
                                                 import_scan_mode=import_scan_control is not None,
                                                 boringssl_regular=boringssl_comparison is not None,
-                                                rc_candidate=rc_candidate_comparison is not None)
+                                                rc_candidate=rc_candidate_comparison is not None,
+                                                vendor_candidate=vendor_candidate_comparison is not None)
             finally:
                 if log.is_file():
                     result["console_tail"]=log.read_bytes()[-16384:].decode("utf-8","replace")
@@ -1281,7 +1310,12 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
                 if read_bounded(Path(__file__).resolve().parents[1],FIXTURE)!=raw:
                     raise ValueError("Inert candidate changed during experiment")
                 result["candidate_control_disk_unchanged"]=True
-            result.update(observed,status=("VIRT_WEAR51_INERT_R800_RC_ROOT_IMPORT_SCAN_ONLY"
+            if vendor_candidate_comparison is not None:
+                verify_disk_pin(vendor_control_image,vendor_control_pin,SIZE)
+                verify_fixture_delta(variant,vendor_variant,raw)
+                result["vendor_control_disk_unchanged"]=True
+            result.update(observed,status=("VIRT_WEAR51_INERT_R800_ROOT_VENDOR_DIRECT_IMPORT_SCAN_ONLY"
+                          if vendor_candidate_comparison is not None else "VIRT_WEAR51_INERT_R800_RC_ROOT_IMPORT_SCAN_ONLY"
                           if rc_candidate_comparison is not None else "VIRT_WEAR51_DERIVED_BORINGSSL_REGULAR_RC_IMPORT_SCAN_ONLY"
                           if boringssl_comparison is not None else "VIRT_WEAR51_ORIGINAL_RC_IMPORT_SCAN_ONLY"
                           if import_scan_control is not None else "VIRT_WEAR51_ORIGINAL_ROOT_ENV_PARSE_ENTRY_ONLY"

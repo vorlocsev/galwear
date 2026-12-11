@@ -312,3 +312,27 @@ class TestBootDefaults(unittest.TestCase):
                              stock_import_error(paths[2],"Permission denied"))
             with self.assertRaises(ValueError):
                 inspect_stock_import_scan(bad,"fixture",boringssl_regular=True,rc_candidate=True)
+
+
+    def test_inert_root_vendor_scan_requires_no_direct_open_failures(self):
+        from unittest.mock import patch
+        from r800_wear51_boot_defaults import (inspect_stock_import_scan,BOOT_SCRIPT_PARSE,STOCK_IMPORT_PATHS,
+            STOCK_IMPORT_DIRECTORY,stock_import_add,stock_import_parse,stock_import_error)
+        paths=STOCK_IMPORT_PATHS
+        good=b"\n".join([BOOT_SCRIPT_PARSE]+[stock_import_add(p) for p in paths]+
+                        [stock_import_parse(p) for p in paths]+[STOCK_IMPORT_DIRECTORY])+b"\n"
+        kw=dict(boringssl_regular=True,rc_candidate=True,vendor_candidate=True)
+        with patch("r800_wear51_boot_defaults.inspect_stock_root_env_parse",return_value={}):
+            result=inspect_stock_import_scan(good,"fixture",**kw)
+            self.assertEqual(result["original_import_failures_observed"],{})
+            self.assertTrue(result["candidate_vendor_parser_entry_observed"])
+            self.assertFalse(result["candidate_vendor_parse_completed_verified"])
+            self.assertFalse(result["import_closure_verified"])
+            self.assertFalse(result["safe_to_flash"])
+            for p in paths:
+                bad=good.replace(stock_import_parse(p),stock_import_parse(p)+b"\n"+
+                                 stock_import_error(p,"Permission denied"))
+                with self.assertRaises(ValueError):
+                    inspect_stock_import_scan(bad,"fixture",**kw)
+            with self.assertRaises(ValueError):
+                inspect_stock_import_scan(good,"fixture",boringssl_regular=True,vendor_candidate=True)

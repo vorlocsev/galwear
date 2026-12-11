@@ -2349,6 +2349,54 @@ jobs:
           (evidence/"r800-inert-vendor-rc-disk.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
           print("WEAR51_R800_INERT_VENDOR_RC_DISK",json.dumps(result,sort_keys=True))
           PY
+      - name: Compare stock direct imports on inert root and vendor RC fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_boot_defaults import experiment_stock_defaults
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          load=lambda name:evidence_json(evidence/name,16*1024*1024)
+          work=root/"private-boot-script-work"
+          result=experiment_stock_defaults(root/"private-init-zygote32/init-defaults.ext4",
+              load("original-init-payload.json"),load("original-init-zygote32-disk.json"),
+              load("partitions.json"),load("selinux-intake.json"),root/"private-property-guest",
+              root/"system-guest",root,os.environ["GITHUB_SHA"],load("original-init-defaults-access.json"),
+              load("original-init-property-progress.json"),load("wear51-property-intake.json"),
+              apex_control=load("original-init-donor-fingerprint.json"),
+              file_context_control=load("original-init-apex-restorecon-entry.json"),
+              boot_script_control=load("original-init-post-property-service.json"),
+              root_parse=(root/"private-init-defaults/init-defaults.ext4",load("original-init-defaults-disk.json"),
+                  load("original-init-boot-script-missing.json"),load("original-init-root-env-access.json"),
+                  load("original-system-root-env.json"),work/"root-env",load("original-init-direct-imports-disk.json"),
+                  load("original-boot-script-intake.json"),work/"original",
+                  load("original-boot-script-imports.json"),work/"imports",
+                  load("original-zygote32-candidates.json"),work/"zygote32",
+                  load("original-import-property-literals.json"),load("original-boot-defaults-inputs.json"),
+                  root/"private-boot-defaults",load("original-boringssl-alias.json"),work/"boringssl-alias"),
+              import_scan_control=load("original-init-root-env-parse.json"),
+              boringssl_comparison=(root/"private-init-boringssl-regular/init-defaults.ext4",
+                  load("derived-init-boringssl-regular-disk.json"),load("original-init-import-scan.json")),
+              rc_candidate_comparison=(load("r800-hardware-rc-candidate-review.json"),
+                  load("derived-init-boringssl-regular-scan.json")),
+              vendor_candidate_comparison=(root/"private-init-vendor-rc-fixture/init-defaults.ext4",
+                  load("r800-inert-vendor-rc-disk.json"),load("r800-inert-rc-root-import-scan.json")) )
+          (evidence/"r800-inert-root-vendor-import-scan.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_R800_INERT_ROOT_VENDOR_IMPORT_SCAN",json.dumps(result,sort_keys=True))
+          assert result["status"]=="VIRT_WEAR51_INERT_R800_ROOT_VENDOR_DIRECT_IMPORT_SCAN_ONLY",result.get("reason")
+          assert result["original_import_failures_observed"]=={}
+          for key in ("candidate_root_parser_entry_observed","candidate_vendor_parser_entry_observed",
+                      "vendor_comparison_archive_identical","vendor_fixture_delta_verified",
+                      "vendor_control_disk_unchanged","disk_hash_unchanged","original_symlink_control_disk_unchanged"):
+              assert result[key] is True,key
+          for key in ("candidate_vendor_open_failure_observed","candidate_vendor_parse_completed_verified",
+                      "effective_ro_hardware_verified","hardware_rc_selected","import_closure_verified","safe_to_flash"):
+              assert result[key] is False,key
+          PY
       - name: Remove original and extracted binary images
         if: always()
         shell: bash
@@ -2424,6 +2472,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/r800-hardware-rc-candidate-review.json
             ${{ runner.temp }}/wear51-evidence/r800-inert-rc-root-import-scan.json
             ${{ runner.temp }}/wear51-evidence/r800-inert-vendor-rc-disk.json
+            ${{ runner.temp }}/wear51-evidence/r800-inert-root-vendor-import-scan.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json
