@@ -284,3 +284,31 @@ class TestBootDefaults(unittest.TestCase):
                 inspect_stock_import_scan(good.replace(STOCK_IMPORT_DIRECTORY,
                     stock_import_error(paths[6],"Too many symbolic links encountered")+b"\n"+STOCK_IMPORT_DIRECTORY),
                     "fixture",boringssl_regular=True)
+
+
+    def test_inert_root_candidate_scan_only_one_remaining_failure(self):
+        from unittest.mock import patch
+        from r800_wear51_boot_defaults import (inspect_stock_import_scan,BOOT_SCRIPT_PARSE,STOCK_IMPORT_PATHS,
+            STOCK_IMPORT_DIRECTORY,stock_import_add,stock_import_parse,stock_import_error)
+        paths=STOCK_IMPORT_PATHS
+        lines=[BOOT_SCRIPT_PARSE]+[stock_import_add(p) for p in paths]
+        for p in paths:
+            lines.append(stock_import_parse(p))
+            if p==paths[3]:
+                lines.append(stock_import_error(p,"No such file or directory"))
+        lines.append(STOCK_IMPORT_DIRECTORY)
+        good=b"\n".join(lines)+b"\n"
+        with patch("r800_wear51_boot_defaults.inspect_stock_root_env_parse",return_value={}):
+            result=inspect_stock_import_scan(good,"fixture",boringssl_regular=True,rc_candidate=True)
+            self.assertTrue(result["candidate_root_parser_entry_observed"])
+            self.assertFalse(result["candidate_root_open_failure_observed"])
+            self.assertFalse(result["candidate_root_parse_completed_verified"])
+            self.assertEqual(result["original_import_failures_observed"],{paths[3]:"No such file or directory"})
+            self.assertFalse(result["safe_to_flash"])
+            for kw in ({},{"boringssl_regular":True},{"rc_candidate":True}):
+                with self.assertRaises(ValueError):
+                    inspect_stock_import_scan(good,"fixture",**kw)
+            bad=good.replace(stock_import_parse(paths[2]),stock_import_parse(paths[2])+b"\n"+
+                             stock_import_error(paths[2],"Permission denied"))
+            with self.assertRaises(ValueError):
+                inspect_stock_import_scan(bad,"fixture",boringssl_regular=True,rc_candidate=True)
