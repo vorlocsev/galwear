@@ -45,10 +45,16 @@ def verify_image(image,pin):
         if stream_sha256(stream)!=pin:
             raise ValueError("Private labeled EXT4 identity mismatch")
 
-def verify_config(cfg,pin,*,trace=False):
+def verify_config(cfg,pin,*,trace=False,cgroups=False):
+    from r800_qemu_virt_contract import CGROUP_REQUIRED
+    if trace and cgroups:
+        raise ValueError("Distinct trace and Cgroups profiles required")
     required=set(REQUIRED+BLOCK_REQUIRED+PROPERTY_REQUIRED+("COMPAT",))
     forbidden=set(x for x in FORBIDDEN if x!="NET")|set(BLOCK_FORBIDDEN+PROPERTY_FORBIDDEN)
-    if (cfg.get("status")!="VIRT_CONFIG_STATIC_ONLY" or cfg.get("profile")!="compat-policy-block"
+    if cgroups:
+        required.update(CGROUP_REQUIRED)
+    if (cfg.get("status")!="VIRT_CONFIG_STATIC_ONLY" or cfg.get("profile")!=("compat-policy-block-cgroups" if cgroups else "compat-policy-block")
+            or (cgroups and cfg.get("cgroups_profile") is not True)
             or cfg.get("compiled_kernel_sha256")!=pin or cfg.get("safe_to_flash") is not False
             or cfg.get("diagnostic_trace_only",False) is not trace
             or cfg.get("arm32_compat_configured") is not True or cfg.get("virtio_block_profile") is not True

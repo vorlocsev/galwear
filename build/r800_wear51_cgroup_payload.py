@@ -196,3 +196,31 @@ def stage_disk(image,control,scan,build,reports,private_root,output,source):
             "control_disk_unchanged":True,"all_declared_members_readback_verified":True,
             "original_json_guest_read_verified":False,"cgroup_setup_runtime_verified":False,
             "effective_donor_merge_verified":False,"cgroup_v2_freezer_verified":False,"safe_to_flash":False}
+
+
+def verify_payload_delta(control,disk,build,source):
+    paths={p for group in ORIGINS.values() for p in group}
+    if (disk.get("status")!="PRIVATE_DERIVED_ORIGINAL_CGROUP_JSON_EXT4_READBACK_ONLY" or
+            disk.get("source_sha")!=source or disk.get("factory_sha256")!=control["factory_sha256"] or
+            disk.get("control_image_sha256")!=control["image_sha256"] or
+            disk.get("image_sha256")==control["image_sha256"] or not PIN.fullmatch(disk.get("image_sha256","")) or
+            disk.get("image_bytes")!=control["image_bytes"] or disk.get("added_paths")!=sorted(paths) or
+            disk.get("diagnostic_kernel_sha256")!=build["variant"]["compiled_kernel_sha256"] or
+            disk.get("diagnostic_config_sha256")!=build["variant"]["config_sha256"] or
+            disk.get("control_disk_unchanged") is not True or disk.get("all_declared_members_readback_verified") is not True or
+            any(disk.get(k) is not False for k in ("safe_to_flash","original_json_guest_read_verified",
+                "cgroup_setup_runtime_verified","effective_donor_merge_verified","cgroup_v2_freezer_verified"))):
+        raise ValueError("Unexpected Cgroups payload disk delta")
+    for key in ("members","source_inode_labels"):
+        before,after=control[key],disk[key]
+        if set(after)!=set(before)|paths or any(after[p]!=row for p,row in before.items()):
+            raise ValueError("Unexpected Cgroups payload inventory delta")
+    expected={"/system/etc/cgroups.json":"cgroup_desc_file",
+              "/system/etc/task_profiles.json":"task_profiles_file",
+              "/vendor/etc/task_profiles.json":"vendor_task_profiles_file"}
+    for path in paths:
+        member,label=disk["members"][path],disk["source_inode_labels"][path]
+        if (member["mode"]!=0o444 or not 0<member["bytes"]<=MAX_JSON or not PIN.fullmatch(member["sha256"]) or
+                label["context"]!="u:object_r:"+expected[path]+":s0" or not PIN.fullmatch(label["xattr_sha256"])):
+            raise ValueError("Unexpected original Cgroups payload metadata")
+    return True

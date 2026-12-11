@@ -336,3 +336,21 @@ class TestBootDefaults(unittest.TestCase):
                     inspect_stock_import_scan(bad,"fixture",**kw)
             with self.assertRaises(ValueError):
                 inspect_stock_import_scan(good,"fixture",boringssl_regular=True,vendor_candidate=True)
+
+
+    def test_setup_cgroups_observation_requires_next_action_not_success_claim(self):
+        from unittest.mock import patch
+        from r800_wear51_boot_defaults import (inspect_stock_cgroup_action,CGROUP_ACTION,STOCK_IMPORT_DIRECTORY)
+        next_action=b"init: processing action (early-init) from (/system/etc/init/hw/init.rc:1)"
+        raw=b"\n".join((STOCK_IMPORT_DIRECTORY,CGROUP_ACTION,
+                        b"init: Cgroups support in kernel is not enabled",next_action))+b"\n"
+        with patch("r800_wear51_boot_defaults.inspect_stock_import_scan",return_value={}):
+            result=inspect_stock_cgroup_action(raw,"fixture")
+            self.assertTrue(result["setup_cgroups_action_entry_observed"])
+            self.assertTrue(result["kernel_cgroups_disabled_message_observed"])
+            self.assertFalse(result["cgroup_setup_runtime_verified"])
+            self.assertFalse(result["safe_to_flash"])
+            for bad in (raw.replace(next_action,b""),raw.replace(CGROUP_ACTION,b""),
+                        raw.replace(next_action,CGROUP_ACTION+b"\n"+next_action)):
+                with self.assertRaises(ValueError):
+                    inspect_stock_cgroup_action(bad,"fixture")

@@ -991,7 +991,39 @@ def inspect_stock_import_scan(log,fingerprint,*,odm_absent=False,boringssl_regul
             "safe_to_flash":False}
 
 
-def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=False,file_context_mode=False,boot_script_mode=False,root_parse_mode=False,import_scan_mode=False,boringssl_regular=False,rc_candidate=False,vendor_candidate=False):
+CGROUP_ACTION=b"init: processing action (SetupCgroups) from (<Builtin Action>:0)"
+
+
+def cgroup_action_boundary(lines):
+    if CGROUP_ACTION not in lines:
+        return None
+    start=lines.index(CGROUP_ACTION)
+    return next((i for i in range(start+1,len(lines)) if lines[i].startswith(b"init: processing action ")),None)
+
+
+def inspect_stock_cgroup_action(log,fingerprint,*,odm_absent=False):
+    from r800_wear51_init_payload import stock_init_fatal
+    result=inspect_stock_import_scan(log,fingerprint,odm_absent=odm_absent,
+                                    boringssl_regular=True,rc_candidate=True,vendor_candidate=True)
+    lines=[re.sub(rb"^\[\s*[0-9]+\.[0-9]+\]\s*",b"",x) for x in log.replace(b"\r\n",b"\n").splitlines()]
+    stop=cgroup_action_boundary(lines)
+    if (lines.count(CGROUP_ACTION)!=1 or stop is None or
+            lines.index(CGROUP_ACTION)<=lines.index(STOCK_IMPORT_DIRECTORY) or
+            any(stock_init_fatal(x) or x.lower().startswith(b"init: starting service ") for x in lines[:stop+1])):
+        raise ValueError("SetupCgroups action boundary not observed")
+    messages=lines[lines.index(CGROUP_ACTION)+1:stop]
+    if len(messages)>512:
+        raise ValueError("Cgroups action console budget exceeded")
+    return {**result,"setup_cgroups_action_entry_observed":True,
+            "subsequent_init_action_observed":True,
+            "subsequent_init_action":lines[stop].decode("utf-8","replace")[:512],
+            "setup_cgroups_console_messages":[x.decode("utf-8","replace")[:1024] for x in messages],
+            "kernel_cgroups_disabled_message_observed":any(b"Cgroups support in kernel is not enabled" in x for x in messages),
+            "cgroup_setup_runtime_verified":False,"original_json_guest_read_verified":False,
+            "effective_donor_merge_verified":False,"cgroup_v2_freezer_verified":False,"safe_to_flash":False}
+
+
+def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=False,file_context_mode=False,boot_script_mode=False,root_parse_mode=False,import_scan_mode=False,boringssl_regular=False,rc_candidate=False,vendor_candidate=False,cgroup_action=False):
     import time
     import subprocess
     from r800_qemu_system_init import MAX_LOG
@@ -1001,6 +1033,8 @@ def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=Fal
         raise ValueError("Stock defaults require isolated single-disk VM")
     if (boot_script_mode or root_parse_mode or import_scan_mode) and not file_context_mode:
         raise ValueError("Boot script diagnostic requires original file contexts")
+    if cgroup_action and not (import_scan_mode and boringssl_regular and rc_candidate and vendor_candidate):
+        raise ValueError("Cgroups action requires direct import control")
     deadline=time.monotonic()+25
     observed=False
     stopped=False
@@ -1012,7 +1046,8 @@ def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=Fal
                     raise ValueError("Stock defaults console exceeds bound")
                 raw=log.read_bytes().replace(b"\r\n",b"\n")
                 complete=[re.sub(rb"^\[\s*[0-9]+\.[0-9]+\]\s*",b"",x) for x in raw.split(b"\n")[:-1]]
-                observed=(STOCK_IMPORT_DIRECTORY in complete if import_scan_mode else
+                observed=(cgroup_action_boundary(complete) is not None if cgroup_action else
+                          STOCK_IMPORT_DIRECTORY in complete if import_scan_mode else
                           ROOT_ENV_PARSE in complete if root_parse_mode else
                           BOOT_SCRIPT_MISSING in complete if boot_script_mode else
                           any(post_service_marker(x) for x in complete) if file_context_mode else marker in complete)
@@ -1031,7 +1066,10 @@ def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=Fal
             else inspect_stock_apex_checkpoint if apex_mode else inspect_stock_defaults)
     if boringssl_regular and not import_scan_mode:
         raise ValueError("Regular RC comparison requires import scan")
-    result=parser(log.read_bytes(),fingerprint,odm_absent=odm_absent,
+    if cgroup_action:
+        result=inspect_stock_cgroup_action(log.read_bytes(),fingerprint,odm_absent=odm_absent)
+    else:
+        result=parser(log.read_bytes(),fingerprint,odm_absent=odm_absent,
                   **({"boringssl_regular":True} if boringssl_regular else {}),
                   **({"rc_candidate":True} if rc_candidate else {}),
                   **({"vendor_candidate":True} if vendor_candidate else {}))
@@ -1041,7 +1079,7 @@ def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=Fal
             "guest_shutdown_graceful_verified":False}
 
 
-def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,policy_root,inputs,scratch,source,access,prior,intake,*,apex_control=None,file_context_control=None,boot_script_control=None,root_parse=None,import_scan_control=None,boringssl_comparison=None,rc_candidate_comparison=None,vendor_candidate_comparison=None):
+def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,policy_root,inputs,scratch,source,access,prior,intake,*,apex_control=None,file_context_control=None,boot_script_control=None,root_parse=None,import_scan_control=None,boringssl_comparison=None,rc_candidate_comparison=None,vendor_candidate_comparison=None,cgroup_comparison=None):
     import subprocess
     import tempfile
     from r800_wear51_init_payload import (SIZE,INIT_LIST_CONFIG,STOCK_TOKEN,STOCK_PROPERTY_TOKEN,
@@ -1059,6 +1097,8 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
             "apex_tmpfs_mounted_by_init":False,"safe_to_flash":False,"device_contacted":False}
     try:
         checkout_sha(source)
+        if cgroup_comparison is not None and vendor_candidate_comparison is None:
+            raise ValueError("Cgroups comparison requires verified direct import controls")
         if vendor_candidate_comparison is not None and rc_candidate_comparison is None:
             raise ValueError("Vendor RC comparison requires root fixture control")
         if rc_candidate_comparison is not None and boringssl_comparison is None:
@@ -1257,6 +1297,30 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
             result.update(vendor_control_image_sha256=vendor_control_pin,
                           vendor_control_archive_sha256=root_scan["archive_sha256"],
                           vendor_comparison_archive_identical=True,vendor_fixture_delta_verified=True)
+        if cgroup_comparison is not None:
+            from r800_wear51_cgroup_payload import verify_control,verify_payload_delta
+            cgroup_image,cgroup_disk,cgroup_build,direct_scan=cgroup_comparison
+            verify_control(vendor_variant,direct_scan,cgroup_build,source)
+            verify_payload_delta(vendor_variant,cgroup_disk,cgroup_build,source)
+            if (direct_scan.get("archive_sha256")!=sha(archive) or
+                    direct_scan.get("policy_sha256")!=sha(policy) or
+                    direct_scan.get("kernel_sha256")!=kpin or
+                    direct_scan.get("config_sha256")!=cfg["config_sha256"]):
+                raise ValueError("Same archive, policy and direct import kernel control required")
+            cgroup_control_image,cgroup_control_pin=image,pin
+            cgroup_control_kernel,cgroup_control_kpin=kernel,kpin
+            kernel=inputs/"cgroups-kernel/arch/arm64/boot/Image"
+            kpin=verify_baseline(inputs/"cgroups-baseline.json",kernel)
+            cfg=read_bounded_json(inputs/"cgroups-kernel/virt-config-evidence.json")
+            verify_config(cfg,kpin,cgroups=True)
+            if cfg!=cgroup_build["variant"] or kpin==cgroup_control_kpin:
+                raise ValueError("Cgroups kernel evidence mismatch")
+            image,pin=Path(cgroup_image),cgroup_disk["image_sha256"]
+            verify_disk_pin(image,pin,SIZE)
+            result.update(cgroups_control_image_sha256=cgroup_control_pin,
+                          cgroups_control_kernel_sha256=cgroup_control_kpin,
+                          cgroups_comparison_archive_identical=True,cgroups_payload_delta_verified=True,
+                          diagnostic_cgroups_kernel=True)
         with tempfile.TemporaryDirectory(prefix="stock-defaults-",dir=scratch) as temp:
             work=Path(temp)
             cpio,log=work/"stock-defaults.cpio",work/"console.log"
@@ -1283,7 +1347,8 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
                                                 import_scan_mode=import_scan_control is not None,
                                                 boringssl_regular=boringssl_comparison is not None,
                                                 rc_candidate=rc_candidate_comparison is not None,
-                                                vendor_candidate=vendor_candidate_comparison is not None)
+                                                vendor_candidate=vendor_candidate_comparison is not None,
+                                                cgroup_action=cgroup_comparison is not None)
             finally:
                 if log.is_file():
                     result["console_tail"]=log.read_bytes()[-16384:].decode("utf-8","replace")
@@ -1314,7 +1379,14 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
                 verify_disk_pin(vendor_control_image,vendor_control_pin,SIZE)
                 verify_fixture_delta(variant,vendor_variant,raw)
                 result["vendor_control_disk_unchanged"]=True
-            result.update(observed,status=("VIRT_WEAR51_INERT_R800_ROOT_VENDOR_DIRECT_IMPORT_SCAN_ONLY"
+            if cgroup_comparison is not None:
+                verify_disk_pin(cgroup_control_image,cgroup_control_pin,SIZE)
+                if sha(kernel_bytes(cgroup_control_kernel))!=cgroup_control_kpin:
+                    raise ValueError("Cgroups control kernel changed")
+                verify_payload_delta(vendor_variant,cgroup_disk,cgroup_build,source)
+                result["cgroups_control_disk_and_kernel_unchanged"]=True
+            result.update(observed,status=("VIRT_WEAR51_ORIGINAL_SETUP_CGROUPS_ACTION_BOUNDARY_ONLY"
+                          if cgroup_comparison is not None else "VIRT_WEAR51_INERT_R800_ROOT_VENDOR_DIRECT_IMPORT_SCAN_ONLY"
                           if vendor_candidate_comparison is not None else "VIRT_WEAR51_INERT_R800_RC_ROOT_IMPORT_SCAN_ONLY"
                           if rc_candidate_comparison is not None else "VIRT_WEAR51_DERIVED_BORINGSSL_REGULAR_RC_IMPORT_SCAN_ONLY"
                           if boringssl_comparison is not None else "VIRT_WEAR51_ORIGINAL_RC_IMPORT_SCAN_ONLY"
