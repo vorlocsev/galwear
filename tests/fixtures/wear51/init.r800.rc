@@ -1,0 +1,4 @@
+# SM-R800 Wear OS 5.1 hardware RC candidate (offline parser fixture only).
+# No triggers, services, imports, writes, mounts, or property changes.
+# CPU4 references excluded; Samsung SSP replacement pending.
+# Existing vendor init and donor images are not modified.

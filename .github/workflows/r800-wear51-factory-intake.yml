@@ -15,6 +15,10 @@ on:
       - build/r800_wear51_driver_source_hints.py
       - tests/test_r800_wear51_driver_source_hints.py
       - build/r800_wear51_rc_adaptation.py
+      - build/r800_wear51_rc_candidate.py
+      - tests/test_r800_wear51_rc_candidate.py
+      - tests/fixtures/wear51/init.r800.rc
+      - src/vendor/etc/init/init.r800.rc
       - tests/test_r800_wear51_rc_adaptation.py
       - build/r800_wear51_boot_ramdisk.py
       - tests/test_r800_wear51_boot_ramdisk.py
@@ -114,6 +118,7 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_r800_wear51_boot_script.py' -v
           python3 -m unittest discover -s tests -p 'test_r800_wear51_driver_source_hints.py' -v
           python3 -m unittest discover -s tests -p 'test_r800_wear51_rc_adaptation.py' -v
+          python3 -m unittest discover -s tests -p 'test_r800_wear51_rc_candidate.py' -v
           python3 -m unittest discover -s tests -p 'test_r800_wear51_boot_ramdisk.py' -v
       - name: Validate exact build archive selection
         run: python3 -m unittest discover -s tests -p 'test_r800_extract_wear51_factory.py' -v
@@ -2253,6 +2258,24 @@ jobs:
           (evidence/"r800-hardware-rc-adaptation-review.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
           print("WEAR51_RC_ADAPTATION_REVIEW",json.dumps(result,sort_keys=True))
           PY
+      - name: Verify isolated comment-only target RC fixture and inventory legacy RC
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_rc_candidate import inspect_candidate
+          evidence=Path(os.environ["RUNNER_TEMP"])/"wear51-evidence"
+          matrix=evidence_json(evidence/"r800-hardware-rc-adaptation-review.json",16*1024*1024)
+          result=inspect_candidate(matrix,os.environ["GITHUB_SHA"],Path.cwd())
+          assert result["candidate"]["active_directive_count"]==0
+          assert not result["production_rc_replaced"] and not result["candidate_packaged"]
+          assert not result["android_init_parser_verified"] and not result["safe_to_flash"]
+          (evidence/"r800-hardware-rc-candidate-review.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_RC_CANDIDATE_REVIEW",json.dumps(result,sort_keys=True))
+          PY
       - name: Remove original and extracted binary images
         if: always()
         shell: bash
@@ -2325,6 +2348,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/original-hardware-rc-comparison.json
             ${{ runner.temp }}/wear51-evidence/original-hardware-driver-source-hints.json
             ${{ runner.temp }}/wear51-evidence/r800-hardware-rc-adaptation-review.json
+            ${{ runner.temp }}/wear51-evidence/r800-hardware-rc-candidate-review.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json
