@@ -354,3 +354,16 @@ class TestBootDefaults(unittest.TestCase):
                         raw.replace(next_action,CGROUP_ACTION+b"\n"+next_action)):
                 with self.assertRaises(ValueError):
                     inspect_stock_cgroup_action(bad,"fixture")
+
+
+    def test_root_etc_alias_requires_exact_original_inode(self):
+        from r800_wear51_boot_defaults import root_etc_alias_input
+        report={"status":"ORIGINAL_HARDWARE_RC_FILENAME_INVENTORY_ONLY","partition":"system",
+                "source_sha":"a"*40,"factory_sha256":"b"*64,"safe_to_flash":False,
+                "cgroup_config_inventory":{"root_etc_inode":{
+                    "status":"SYMLINK_NOT_FOLLOWED","target":"/system/etc","bytes":11}}}
+        self.assertEqual(root_etc_alias_input(report,"a"*40,"b"*64),b"/system/etc")
+        for target in ("../../system/etc","/vendor/etc","/system/etc/","/"):
+            report["cgroup_config_inventory"]["root_etc_inode"].update(target=target,bytes=len(target))
+            with self.assertRaises(ValueError):
+                root_etc_alias_input(report,"a"*40,"b"*64)

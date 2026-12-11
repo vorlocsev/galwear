@@ -1023,6 +1023,19 @@ def inspect_stock_cgroup_action(log,fingerprint,*,odm_absent=False):
             "effective_donor_merge_verified":False,"cgroup_v2_freezer_verified":False,"safe_to_flash":False}
 
 
+def root_etc_alias_input(report,source,factory):
+    if (report.get("status")!="ORIGINAL_HARDWARE_RC_FILENAME_INVENTORY_ONLY" or
+            report.get("partition")!="system" or report.get("source_sha")!=source or
+            report.get("factory_sha256")!=factory or report.get("safe_to_flash") is not False):
+        raise ValueError("Same-head original System inode evidence required")
+    inode=report["cgroup_config_inventory"]["root_etc_inode"]
+    target=inode.get("target")
+    if (inode.get("status")!="SYMLINK_NOT_FOLLOWED" or target not in ("/system/etc","system/etc") or
+            inode.get("bytes")!=len(target)):
+        raise ValueError("Original root etc symlink not verified")
+    return target.encode("ascii")
+
+
 def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=False,file_context_mode=False,boot_script_mode=False,root_parse_mode=False,import_scan_mode=False,boringssl_regular=False,rc_candidate=False,vendor_candidate=False,cgroup_action=False):
     import time
     import subprocess
@@ -1079,7 +1092,7 @@ def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=Fal
             "guest_shutdown_graceful_verified":False}
 
 
-def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,policy_root,inputs,scratch,source,access,prior,intake,*,apex_control=None,file_context_control=None,boot_script_control=None,root_parse=None,import_scan_control=None,boringssl_comparison=None,rc_candidate_comparison=None,vendor_candidate_comparison=None,cgroup_comparison=None):
+def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,policy_root,inputs,scratch,source,access,prior,intake,*,apex_control=None,file_context_control=None,boot_script_control=None,root_parse=None,import_scan_control=None,boringssl_comparison=None,rc_candidate_comparison=None,vendor_candidate_comparison=None,cgroup_comparison=None,cgroup_etc_comparison=None):
     import subprocess
     import tempfile
     from r800_wear51_init_payload import (SIZE,INIT_LIST_CONFIG,STOCK_TOKEN,STOCK_PROPERTY_TOKEN,
@@ -1097,6 +1110,8 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
             "apex_tmpfs_mounted_by_init":False,"safe_to_flash":False,"device_contacted":False}
     try:
         checkout_sha(source)
+        if cgroup_etc_comparison is not None and cgroup_comparison is None:
+            raise ValueError("Root etc alias comparison requires Cgroups control")
         if cgroup_comparison is not None and vendor_candidate_comparison is None:
             raise ValueError("Cgroups comparison requires verified direct import controls")
         if vendor_candidate_comparison is not None and rc_candidate_comparison is None:
@@ -1321,6 +1336,29 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
                           cgroups_control_kernel_sha256=cgroup_control_kpin,
                           cgroups_comparison_archive_identical=True,cgroups_payload_delta_verified=True,
                           diagnostic_cgroups_kernel=True)
+        if cgroup_etc_comparison is not None:
+            system_report,action_control=cgroup_etc_comparison
+            alias=root_etc_alias_input(system_report,source,derived["factory_sha256"])
+            messages=action_control.get("setup_cgroups_console_messages",[])
+            if (action_control.get("status")!="VIRT_WEAR51_ORIGINAL_SETUP_CGROUPS_ACTION_BOUNDARY_ONLY" or
+                    action_control.get("source_sha")!=source or action_control.get("archive_sha256")!=sha(archive) or
+                    action_control.get("image_sha256")!=pin or action_control.get("kernel_sha256")!=kpin or
+                    action_control.get("config_sha256")!=cfg["config_sha256"] or
+                    action_control.get("policy_sha256")!=sha(policy) or
+                    action_control.get("disk_hash_unchanged") is not True or action_control.get("safe_to_flash") is not False or
+                    not any("Failed to read task profiles from /etc/cgroups.json: No such file or directory" in x for x in messages)):
+                raise ValueError("Same-head root etc ENOENT control required")
+            alias_control_archive=sha(archive)
+            archive,alias_init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",policy,
+                {**extras,name:raw},root_etc_alias=alias)
+            if alias_init_sha!=init_sha or sha(archive)==alias_control_archive:
+                raise ValueError("Root etc alias archive delta not observed")
+            result.update(root_etc_alias_target=alias.decode("ascii"),
+                          root_etc_alias_source_inode_verified=True,root_etc_alias_original_label_preserved=False,
+                          root_etc_control_archive_sha256=alias_control_archive,
+                          root_etc_archive_single_symlink_added=True,
+                          root_etc_control_disk_sha256=pin,root_etc_control_kernel_sha256=kpin,
+                          cgroups_comparison_archive_identical=False)
         with tempfile.TemporaryDirectory(prefix="stock-defaults-",dir=scratch) as temp:
             work=Path(temp)
             cpio,log=work/"stock-defaults.cpio",work/"console.log"
@@ -1385,7 +1423,14 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
                     raise ValueError("Cgroups control kernel changed")
                 verify_payload_delta(vendor_variant,cgroup_disk,cgroup_build,source)
                 result["cgroups_control_disk_and_kernel_unchanged"]=True
-            result.update(observed,status=("VIRT_WEAR51_ORIGINAL_SETUP_CGROUPS_ACTION_BOUNDARY_ONLY"
+            if cgroup_etc_comparison is not None:
+                if root_etc_alias_input(system_report,source,derived["factory_sha256"])!=alias:
+                    raise ValueError("Root etc alias evidence changed")
+                result["root_etc_enoent_message_observed"]=any(
+                    "Failed to read task profiles from /etc/cgroups.json: No such file or directory" in x
+                    for x in observed["setup_cgroups_console_messages"])
+            result.update(observed,status=("VIRT_WEAR51_ROOT_ETC_ALIAS_SETUP_CGROUPS_BOUNDARY_ONLY"
+                          if cgroup_etc_comparison is not None else "VIRT_WEAR51_ORIGINAL_SETUP_CGROUPS_ACTION_BOUNDARY_ONLY"
                           if cgroup_comparison is not None else "VIRT_WEAR51_INERT_R800_ROOT_VENDOR_DIRECT_IMPORT_SCAN_ONLY"
                           if vendor_candidate_comparison is not None else "VIRT_WEAR51_INERT_R800_RC_ROOT_IMPORT_SCAN_ONLY"
                           if rc_candidate_comparison is not None else "VIRT_WEAR51_DERIVED_BORINGSSL_REGULAR_RC_IMPORT_SCAN_ONLY"

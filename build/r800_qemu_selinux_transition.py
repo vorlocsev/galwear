@@ -41,7 +41,7 @@ def inspect_console(log):
             "property_service_started": False}
 
 
-def make_archive(init, compile_report, policy, contexts, *, executable_contexts=()):
+def make_archive(init, compile_report, policy, contexts, *, executable_contexts=(), root_etc_alias=None):
     info = validate_init(init)
     evidence = read_bounded_json(compile_report)
     if evidence.get("status") != "NON_RELEASE_INITRAMFS_SPEC_ONLY" or evidence.get("init") != info:
@@ -61,6 +61,11 @@ def make_archive(init, compile_report, policy, contexts, *, executable_contexts=
         raise ValueError("Unexpected diagnostic executable archive entry")
     entries += [(rel, (0o100555 if rel in executable_contexts else 0o100644, blob, 0, 0))
                 for rel, blob in sorted(contexts.items())]
+    if root_etc_alias is not None:
+        if root_etc_alias not in (b"/system/etc",b"system/etc") or any(
+                name=="etc" or name.startswith("etc/") for name,_ in entries):
+            raise ValueError("Unexpected root etc alias or archive path collision")
+        entries.append(("etc",(0o120777,root_etc_alias,0,0)))
     return newc(entries), info["sha256"]
 
 

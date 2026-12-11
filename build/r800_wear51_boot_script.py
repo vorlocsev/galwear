@@ -879,6 +879,8 @@ def inspect_hardware_rc_sources(image,pin,partition,source,factory,*,vendor_labe
             vendor_label_report=None
         from r800_wear51_cgroup_intake import inspect_cgroup_members
         cgroup_report=inspect_cgroup_members(tool,private,scratch,base)
+        if base=="system":
+            cgroup_report["root_etc_inode"]=inspect_zygote_candidate_inode(tool,private,"/etc")
         if cgroup_payload is not None:
             from r800_wear51_cgroup_payload import stage_original_members
             cgroup_payload_report=stage_original_members(tool,private,scratch,cgroup_payload,base,
