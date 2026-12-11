@@ -12,6 +12,8 @@ on:
       - build/r800_partition_identity.py
       - build/r800_wear51_boot_defaults.py
       - build/r800_wear51_boot_script.py
+      - build/r800_wear51_cgroup_intake.py
+      - tests/test_r800_wear51_cgroup_intake.py
       - build/r800_wear51_driver_source_hints.py
       - tests/test_r800_wear51_driver_source_hints.py
       - build/r800_wear51_rc_adaptation.py
@@ -118,6 +120,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           python3 -m unittest discover -s tests -p 'test_qemu_readonly_disks.py' -v
           python3 -m unittest discover -s tests -p 'test_r800_wear51_boot_script.py' -v
+          python3 -m unittest discover -s tests -p 'test_r800_wear51_cgroup_intake.py' -v
           python3 -m unittest discover -s tests -p 'test_r800_wear51_driver_source_hints.py' -v
           python3 -m unittest discover -s tests -p 'test_r800_wear51_rc_adaptation.py' -v
           python3 -m unittest discover -s tests -p 'test_r800_wear51_rc_candidate.py' -v
@@ -2397,6 +2400,28 @@ jobs:
                       "effective_ro_hardware_verified","hardware_rc_selected","import_closure_verified","safe_to_flash"):
               assert result[key] is False,key
           PY
+      - name: Compare original cgroup JSON inventory against target and effective QEMU kernel config
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_cgroup_intake import inspect_comparison
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          load=lambda name:evidence_json(evidence/name,16*1024*1024)
+          kernel=root/"system-guest/compat-policy-block-kernel"
+          cfg=evidence_json(kernel/"virt-config-evidence.json",1024*1024)
+          result=inspect_comparison({base:load("original-hardware-rc-"+base+".json")
+              for base in ("system","vendor")},load("r800-inert-root-vendor-import-scan.json"),
+              cfg,kernel/".config",os.environ["GITHUB_SHA"],Path.cwd())
+          assert result["status"]=="CGROUP_DONOR_AND_KERNEL_CONFIG_COMPARISON_ONLY"
+          assert not result["cgroup_setup_runtime_verified"] and not result["safe_to_flash"]
+          (evidence/"r800-cgroup-config-comparison.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_CGROUP_CONFIG_COMPARISON",json.dumps(result,sort_keys=True))
+          PY
       - name: Remove original and extracted binary images
         if: always()
         shell: bash
@@ -2473,6 +2498,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/r800-inert-rc-root-import-scan.json
             ${{ runner.temp }}/wear51-evidence/r800-inert-vendor-rc-disk.json
             ${{ runner.temp }}/wear51-evidence/r800-inert-root-vendor-import-scan.json
+            ${{ runner.temp }}/wear51-evidence/r800-cgroup-config-comparison.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json

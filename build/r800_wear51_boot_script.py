@@ -877,11 +877,14 @@ def inspect_hardware_rc_sources(image,pin,partition,source,factory,*,vendor_labe
             vendor_label_report=stage_vendor_labels(tool,private,scratch,vendor_labels,source,pin,factory)
         else:
             vendor_label_report=None
+        from r800_wear51_cgroup_intake import inspect_cgroup_members
+        cgroup_report=inspect_cgroup_members(tool,private,scratch,base)
         if digest(private,4*1024**3)["sha256"]!=pin or digest(image,4*1024**3)["sha256"]!=pin:
             raise ValueError("Original hardware RC partition changed")
     checkout_sha(source)
     return {"status":"ORIGINAL_HARDWARE_RC_FILENAME_INVENTORY_ONLY","source_sha":source,
             "factory_sha256":factory,"partition":base,"image_sha256":pin,"directories":rows,
+            "cgroup_config_inventory":cgroup_report,
             **({"vendor_fixture_labels":vendor_label_report} if vendor_label_report is not None else {}),
             "effective_ro_hardware_verified":False,"hardware_rc_selected":False,
             "r800_hardware_compatible":False,"safe_to_flash":False}
