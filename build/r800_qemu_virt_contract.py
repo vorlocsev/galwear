@@ -31,22 +31,29 @@ BLOCK_FORBIDDEN = ("PCI", "VIRTIO_PCI", "VIRTIO_BLK_SCSI", "VIRTIO_NET", "BLK_DE
                    "VIRTIO_MMIO_CMDLINE_DEVICES")
 NO_BLOCK_TRANSPORT = ("VIRTIO_BLK", "VIRTIO_MMIO", "EXT4_FS")
 
+CGROUP_REQUIRED = ("CGROUPS", "CGROUP_SCHED", "FAIR_GROUP_SCHED", "CGROUP_CPUACCT",
+                   "CPUSETS", "MEMCG", "BLK_CGROUP", "CGROUP_FREEZER")
+
 
 def inspect(text: str, source: str, profile: str = "minimal") -> dict:
-    if profile not in ("minimal", "property", "block", "compat", "compat-policy", "compat-policy-block"):
+    if profile not in ("minimal", "property", "block", "compat", "compat-policy", "compat-policy-block", "compat-policy-block-cgroups"):
         raise ValueError("Unknown virt profile")
-    property_profile = profile in ("property", "block", "compat-policy", "compat-policy-block")
-    block_profile = profile in ("block", "compat-policy-block")
+    property_profile = profile in ("property", "block", "compat-policy", "compat-policy-block", "compat-policy-block-cgroups")
+    block_profile = profile in ("block", "compat-policy-block", "compat-policy-block-cgroups")
     required = REQUIRED + (PROPERTY_REQUIRED if property_profile else ())
     if profile == "compat":
         required += ("COMPAT", "EVENTFD", "EPOLL")
-    if profile in ("compat-policy", "compat-policy-block"):
+    if profile in ("compat-policy", "compat-policy-block", "compat-policy-block-cgroups"):
         required += ("COMPAT",)
     if block_profile:
         required += BLOCK_REQUIRED
     forbidden = (tuple(key for key in FORBIDDEN if key != "NET") + PROPERTY_FORBIDDEN
                  if property_profile else FORBIDDEN + ("SECURITY_SELINUX",))
     forbidden += BLOCK_FORBIDDEN if block_profile else NO_BLOCK_TRANSPORT
+    if profile == "compat-policy-block-cgroups":
+        required += CGROUP_REQUIRED
+    else:
+        forbidden += ("CGROUPS",)
     config = parse(text)
     for key in required:
         if config.get("CONFIG_" + key) != "y":
@@ -67,7 +74,9 @@ def inspect(text: str, source: str, profile: str = "minimal") -> dict:
     return {"status": "VIRT_CONFIG_STATIC_ONLY", "profile": profile, "required": list(required),
             "disabled": list(forbidden), "selinux_policy_loaded": False, "property_service_started": False, "nr_cpus": 2,
             "config_sha256": hashlib.sha256(text.encode()).hexdigest(),
-            "virtio_block_profile": block_profile, "property_event_loop_configured": property_profile,
+            "virtio_block_profile": block_profile,
+            "cgroups_profile": profile == "compat-policy-block-cgroups",
+            "cgroup_setup_runtime_verified": False, "cgroup_v2_freezer_verified": False, "property_event_loop_configured": property_profile,
             "arm32_compat_configured": config.get("CONFIG_COMPAT") == "y",
             "eventfd_configured": config.get("CONFIG_EVENTFD") == "y",
             "signalfd_configured": config.get("CONFIG_SIGNALFD") == "y",
@@ -81,7 +90,7 @@ def main() -> int:
     p.add_argument("--config", type=Path, required=True)
     p.add_argument("--list", type=Path, required=True)
     p.add_argument("--report", type=Path, required=True)
-    p.add_argument("--profile", choices=("minimal", "property", "block", "compat", "compat-policy", "compat-policy-block"), default="minimal")
+    p.add_argument("--profile", choices=("minimal", "property", "block", "compat", "compat-policy", "compat-policy-block", "compat-policy-block-cgroups"), default="minimal")
     a = p.parse_args()
     try:
         if not a.list.is_absolute() or a.list.name != "initramfs.list":

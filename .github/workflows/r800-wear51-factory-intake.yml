@@ -63,6 +63,8 @@ on:
       - build/r800_qemu_virt_compile.sh
       - build/r800_qemu_virt_contract.py
       - src/kernel/qemu-virt-property.config
+      - src/kernel/qemu-virt-cgroups.config
+      - tests/test_qemu_virt_contract.py
       - tests/test_r800_qemu_sm_trace.py
       - build/r800_wear51_sm_diagnostic_disk.py
       - tests/test_r800_wear51_sm_disk_policy.py
@@ -2422,6 +2424,52 @@ jobs:
           (evidence/"r800-cgroup-config-comparison.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
           print("WEAR51_CGROUP_CONFIG_COMPARISON",json.dumps(result,sort_keys=True))
           PY
+      - name: Compile isolated cgroups-enabled QEMU kernel without changing previous controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tests -p 'test_qemu_virt_contract.py' -v
+          out="$RUNNER_TEMP/wear51-intake/system-guest"
+          evidence="$RUNNER_TEMP/wear51-evidence"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          docker run --rm --pull=always \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            -v "$out:/scratch" \
+            alpine:3.21 sh -eu -c '
+              apk add --no-cache clang19=19.1.4-r0 lld=19.1.4-r0 llvm19=19.1.4-r1 git make bash bc bison flex perl python3 openssl-dev elfutils-dev build-base linux-headers coreutils findutils
+              git config --global --add safe.directory /scratch/source
+              git -C /scratch/source worktree add --detach /scratch/cgroups-source HEAD
+              git config --global --add safe.directory /scratch/cgroups-source
+              sh /repo/build/r800_qemu_virt_compile.sh /scratch/cgroups-source /repo /scratch/cgroups-kernel /scratch/baseline-init/initramfs.list compat-policy-block-cgroups
+            '
+          python3 build/r800_qemu_system_init.py --init "$out/baseline-init/init" --compile-evidence "$out/baseline-init/initramfs-evidence.json" --generic-kernel "$out/cgroups-kernel/arch/arm64/boot/Image" --embedded-archive "$out/cgroups-kernel/usr/initramfs_data.cpio" --out-dir "$out/cgroups-baseline" --report "$out/cgroups-baseline.json"
+          PYTHONPATH=build python3 - <<'PY'
+          import hashlib,json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake/system-guest"
+          evidence=root.parent.parent/"wear51-evidence"
+          load=lambda p:evidence_json(p,16*1024*1024)
+          control=load(root/"compat-policy-block-kernel/virt-config-evidence.json")
+          variant=load(root/"cgroups-kernel/virt-config-evidence.json")
+          baseline=load(root/"cgroups-baseline.json")
+          comparison=load(evidence/"r800-cgroup-config-comparison.json")
+          assert comparison["source_sha"]==os.environ["GITHUB_SHA"]
+          assert comparison["virt_config_sha256"]==control["config_sha256"]
+          assert variant["profile"]=="compat-policy-block-cgroups" and variant["cgroups_profile"]
+          for name,cfg in (("compat-policy-block-kernel",control),("cgroups-kernel",variant)):
+              assert hashlib.sha256((root/name/".config").read_bytes()).hexdigest()==cfg["config_sha256"]
+              assert hashlib.sha256((root/name/"arch/arm64/boot/Image").read_bytes()).hexdigest()==cfg["compiled_kernel_sha256"]
+          assert control["compiled_kernel_sha256"]!=variant["compiled_kernel_sha256"]
+          assert baseline["generic_kernel_sha256"]==variant["compiled_kernel_sha256"]
+          result={"status":"VIRT_CGROUPS_KERNEL_COMPILE_AND_GENERIC_BASELINE_ONLY",
+                  "source_sha":os.environ["GITHUB_SHA"],"control":control,"variant":variant,
+                  "baseline":baseline,"cgroup_setup_runtime_verified":False,
+                  "cgroup_v2_freezer_verified":False,"android_init_started":False,
+                  "target_kernel_changed":False,"safe_to_flash":False}
+          (evidence/"r800-cgroups-virt-build.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_CGROUPS_VIRT_BUILD",json.dumps(result,sort_keys=True))
+          PY
       - name: Remove original and extracted binary images
         if: always()
         shell: bash
@@ -2499,6 +2547,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/r800-inert-vendor-rc-disk.json
             ${{ runner.temp }}/wear51-evidence/r800-inert-root-vendor-import-scan.json
             ${{ runner.temp }}/wear51-evidence/r800-cgroup-config-comparison.json
+            ${{ runner.temp }}/wear51-evidence/r800-cgroups-virt-build.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json
