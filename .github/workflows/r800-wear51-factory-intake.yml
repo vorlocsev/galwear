@@ -16,6 +16,8 @@ on:
       - tests/test_r800_wear51_driver_source_hints.py
       - build/r800_wear51_rc_adaptation.py
       - build/r800_wear51_rc_candidate.py
+      - build/r800_wear51_vendor_rc_fixture.py
+      - tests/test_r800_wear51_vendor_rc_fixture.py
       - tests/test_r800_wear51_rc_candidate.py
       - tests/fixtures/wear51/init.r800.rc
       - src/vendor/etc/init/init.r800.rc
@@ -119,6 +121,7 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_r800_wear51_driver_source_hints.py' -v
           python3 -m unittest discover -s tests -p 'test_r800_wear51_rc_adaptation.py' -v
           python3 -m unittest discover -s tests -p 'test_r800_wear51_rc_candidate.py' -v
+          python3 -m unittest discover -s tests -p 'test_r800_wear51_vendor_rc_fixture.py' -v
           python3 -m unittest discover -s tests -p 'test_r800_wear51_boot_ramdisk.py' -v
       - name: Validate exact build archive selection
         run: python3 -m unittest discover -s tests -p 'test_r800_extract_wear51_factory.py' -v
@@ -443,7 +446,8 @@ jobs:
               if base in ("system","vendor"):
                   from r800_wear51_boot_script import inspect_hardware_rc_sources
                   assert identity["filesystem"]["kind"]=="EXT4"
-                  hw=inspect_hardware_rc_sources(path,pin,name,source,FACTORY_SHA256)
+                  hw=inspect_hardware_rc_sources(path,pin,name,source,FACTORY_SHA256,
+                      vendor_labels=root/"private-vendor-fixture-labels" if base=="vendor" else None)
                   assert hw["status"]=="ORIGINAL_HARDWARE_RC_FILENAME_INVENTORY_ONLY"
                   (evidence/("original-hardware-rc-"+base+".json")).write_text(json.dumps(hw,indent=2,sort_keys=True)+"\n")
                   print("WEAR51_ORIGINAL_HARDWARE_RC",json.dumps(hw,sort_keys=True))
@@ -2322,6 +2326,29 @@ jobs:
                       "import_closure_verified","safe_to_flash"):
               assert result[key] is False,key
           PY
+      - name: Stage separate inert vendor RC fixture disk with original vendor labels
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_vendor_rc_fixture import stage_vendor_fixture
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          load=lambda name:evidence_json(evidence/name,16*1024*1024)
+          result=stage_vendor_fixture(root/"private-init-boringssl-regular/init-defaults.ext4",
+              load("derived-init-boringssl-regular-disk.json"),load("r800-inert-rc-root-import-scan.json"),
+              load("r800-hardware-rc-candidate-review.json"),load("original-hardware-rc-vendor.json"),
+              root/"private-vendor-fixture-labels",root/"private-init-vendor-rc-fixture",
+              os.environ["GITHUB_SHA"],Path.cwd())
+          assert result["status"]=="PRIVATE_DERIVED_INERT_VENDOR_RC_EXT4_READBACK_ONLY"
+          assert result["control_disk_unchanged"] and result["all_declared_members_readback_verified"]
+          assert not result["android_init_parser_verified"] and not result["safe_to_flash"]
+          (evidence/"r800-inert-vendor-rc-disk.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_R800_INERT_VENDOR_RC_DISK",json.dumps(result,sort_keys=True))
+          PY
       - name: Remove original and extracted binary images
         if: always()
         shell: bash
@@ -2396,6 +2423,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/r800-hardware-rc-adaptation-review.json
             ${{ runner.temp }}/wear51-evidence/r800-hardware-rc-candidate-review.json
             ${{ runner.temp }}/wear51-evidence/r800-inert-rc-root-import-scan.json
+            ${{ runner.temp }}/wear51-evidence/r800-inert-vendor-rc-disk.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json
