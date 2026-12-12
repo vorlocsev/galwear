@@ -427,3 +427,21 @@ class TestBootDefaults(unittest.TestCase):
             for bad in (PERF_ACTION+b"\n",PERF_ACTION+b"\n"+PERF_ACTION+b"\n"+EARLY_INIT_ACTION):
                 with self.assertRaises(ValueError):
                     inspect_stock_perf_boundary(bad,"fixture")
+
+
+    def test_early_execution_boundary_distinguishes_service_from_completion(self):
+        from unittest.mock import patch
+        from r800_wear51_boot_defaults import inspect_stock_early_init_boundary,EARLY_INIT_ACTION
+        ctrl={"early_init_action_entry_observed":True,"perf_event_open_enosys_observed":False,
+              "perf_action_fatal_boundary_observed":False}
+        with patch("r800_wear51_boot_defaults.inspect_stock_perf_boundary",return_value=ctrl):
+            for boundary,kind in ((b"init: starting service 'ueventd'...","SERVICE_ATTEMPT"),
+                (b"init: processing action (init) from (/system/etc/init/hw/init.rc:50)","NEXT_ACTION"),
+                (b"init: InitFatalReboot: signal 6","FATAL")):
+                result=inspect_stock_early_init_boundary(EARLY_INIT_ACTION+b"\n"+boundary+b"\n","fixture")
+                self.assertEqual(result["early_init_boundary_kind"],kind)
+                self.assertFalse(result["early_init_completed_verified"])
+                self.assertFalse(result["service_started_verified"])
+                self.assertFalse(result["safe_to_flash"])
+            with self.assertRaises(ValueError):
+                inspect_stock_early_init_boundary(EARLY_INIT_ACTION+b"\n","fixture")
