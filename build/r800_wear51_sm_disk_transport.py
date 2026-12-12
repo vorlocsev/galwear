@@ -45,8 +45,10 @@ def verify_image(image,pin):
         if stream_sha256(stream)!=pin:
             raise ValueError("Private labeled EXT4 identity mismatch")
 
-def verify_config(cfg,pin,*,trace=False,cgroups=False,sysctl=False):
-    from r800_qemu_virt_contract import CGROUP_REQUIRED,SYSCTL_REQUIRED
+def verify_config(cfg,pin,*,trace=False,cgroups=False,sysctl=False,perf=False):
+    from r800_qemu_virt_contract import CGROUP_REQUIRED,SYSCTL_REQUIRED,PERF_REQUIRED
+    if perf and not (sysctl and cgroups):
+        raise ValueError("PERF profile requires SYSCTL and Cgroups")
     if sysctl and not cgroups:
         raise ValueError("SYSCTL requires Cgroups")
     if trace and cgroups:
@@ -57,8 +59,12 @@ def verify_config(cfg,pin,*,trace=False,cgroups=False,sysctl=False):
         required.update(CGROUP_REQUIRED)
     if sysctl:
         required.update(SYSCTL_REQUIRED)
-    profile="compat-policy-block-cgroups-sysctl" if sysctl else "compat-policy-block-cgroups" if cgroups else "compat-policy-block"
+    if perf:
+        required.update(PERF_REQUIRED)
+        forbidden.update(("ARM_PMU","HW_PERF_EVENTS","CGROUP_PERF"))
+    profile="compat-policy-block-cgroups-sysctl-perf" if perf else "compat-policy-block-cgroups-sysctl" if sysctl else "compat-policy-block-cgroups" if cgroups else "compat-policy-block"
     if (cfg.get("status")!="VIRT_CONFIG_STATIC_ONLY" or cfg.get("profile")!=profile
+            or (perf and cfg.get("perf_profile") is not True)
             or (sysctl and cfg.get("sysctl_profile") is not True)
             or (cgroups and cfg.get("cgroups_profile") is not True)
             or cfg.get("compiled_kernel_sha256")!=pin or cfg.get("safe_to_flash") is not False

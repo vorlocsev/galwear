@@ -2,7 +2,7 @@
 # Disposable generic virt build from the patched pinned R800 source.
 # NOT a SM-R800 kernel or firmware image.
 set -eu
-[ "$#" -eq 4 ] || [ "$#" -eq 5 ] || [ "$#" -eq 6 ] || { echo "usage: $0 <source> <repo> <new-out> <initramfs.list> [minimal|property|block|compat|compat-policy|compat-policy-block|compat-policy-block-cgroups|compat-policy-block-cgroups-sysctl] [sm-trace]" >&2; exit 2; }
+[ "$#" -eq 4 ] || [ "$#" -eq 5 ] || [ "$#" -eq 6 ] || { echo "usage: $0 <source> <repo> <new-out> <initramfs.list> [minimal|property|block|compat|compat-policy|compat-policy-block|compat-policy-block-cgroups|compat-policy-block-cgroups-sysctl|compat-policy-block-cgroups-sysctl-perf] [sm-trace]" >&2; exit 2; }
 SOURCE=$1
 REPO=$2
 OUT=$3
@@ -14,7 +14,7 @@ case "$TRACE" in
     sm-trace) [ "$PROFILE" = compat-policy-block ] || exit 2 ;;
     *) exit 2 ;;
 esac
-case "$PROFILE" in minimal|property|block|compat|compat-policy|compat-policy-block|compat-policy-block-cgroups|compat-policy-block-cgroups-sysctl) ;; *) exit 2;; esac
+case "$PROFILE" in minimal|property|block|compat|compat-policy|compat-policy-block|compat-policy-block-cgroups|compat-policy-block-cgroups-sysctl|compat-policy-block-cgroups-sysctl-perf) ;; *) exit 2;; esac
 BASE=50db73fc799f20a7120a8b5f653b16cc123d856f
 [ ! -e "$OUT" ]
 [ "$(git -C "$SOURCE" rev-parse HEAD)" = "$BASE" ]
@@ -35,10 +35,10 @@ mkdir -p "$OUT"
 if [ "$TRACE" = sm-trace ]; then
     python3 "$REPO/build/r800_qemu_sm_trace.py" --source "$SOURCE" --report "$OUT/sm-trace-source.json"
 fi
-if [ "$PROFILE" = property ] || [ "$PROFILE" = block ] || [ "$PROFILE" = compat-policy ] || [ "$PROFILE" = compat-policy-block ] || [ "$PROFILE" = compat-policy-block-cgroups ] || [ "$PROFILE" = compat-policy-block-cgroups-sysctl ]; then
+if [ "$PROFILE" = property ] || [ "$PROFILE" = block ] || [ "$PROFILE" = compat-policy ] || [ "$PROFILE" = compat-policy-block ] || [ "$PROFILE" = compat-policy-block-cgroups ] || [ "$PROFILE" = compat-policy-block-cgroups-sysctl ] || [ "$PROFILE" = compat-policy-block-cgroups-sysctl-perf ]; then
     sed '/^# CONFIG_NET is not set$/d; /^CONFIG_PROC_FS=y$/d; /^CONFIG_SYSFS=y$/d' "$REPO/src/kernel/qemu-virt-minimal.config" > "$OUT/virt.config"
     cat "$REPO/src/kernel/qemu-virt-property.config" >> "$OUT/virt.config"
-    if [ "$PROFILE" = block ] || [ "$PROFILE" = compat-policy-block ] || [ "$PROFILE" = compat-policy-block-cgroups ] || [ "$PROFILE" = compat-policy-block-cgroups-sysctl ]; then
+    if [ "$PROFILE" = block ] || [ "$PROFILE" = compat-policy-block ] || [ "$PROFILE" = compat-policy-block-cgroups ] || [ "$PROFILE" = compat-policy-block-cgroups-sysctl ] || [ "$PROFILE" = compat-policy-block-cgroups-sysctl-perf ]; then
         cat "$REPO/src/kernel/qemu-virt-block.config" >> "$OUT/virt.config"
     fi
 else
@@ -47,15 +47,18 @@ fi
 if [ "$PROFILE" = compat ]; then
     # Original Perfetto aborted in CI 46243088828 with eventfd ENOSYS.
     printf 'CONFIG_COMPAT=y\nCONFIG_EVENTFD=y\nCONFIG_EPOLL=y\n' >> "$OUT/virt.config"
-elif [ "$PROFILE" = compat-policy ] || [ "$PROFILE" = compat-policy-block ] || [ "$PROFILE" = compat-policy-block-cgroups ] || [ "$PROFILE" = compat-policy-block-cgroups-sysctl ]; then
+elif [ "$PROFILE" = compat-policy ] || [ "$PROFILE" = compat-policy-block ] || [ "$PROFILE" = compat-policy-block-cgroups ] || [ "$PROFILE" = compat-policy-block-cgroups-sysctl ] || [ "$PROFILE" = compat-policy-block-cgroups-sysctl-perf ]; then
     # The property overlay already requires EVENTFD and EPOLL.
     printf 'CONFIG_COMPAT=y\n' >> "$OUT/virt.config"
 fi
-if [ "$PROFILE" = compat-policy-block-cgroups ] || [ "$PROFILE" = compat-policy-block-cgroups-sysctl ]; then
+if [ "$PROFILE" = compat-policy-block-cgroups ] || [ "$PROFILE" = compat-policy-block-cgroups-sysctl ] || [ "$PROFILE" = compat-policy-block-cgroups-sysctl-perf ]; then
     cat "$REPO/src/kernel/qemu-virt-cgroups.config" >> "$OUT/virt.config"
 fi
-if [ "$PROFILE" = compat-policy-block-cgroups-sysctl ]; then
+if [ "$PROFILE" = compat-policy-block-cgroups-sysctl ] || [ "$PROFILE" = compat-policy-block-cgroups-sysctl-perf ]; then
     cat "$REPO/src/kernel/qemu-virt-sysctl.config" >> "$OUT/virt.config"
+fi
+if [ "$PROFILE" = compat-policy-block-cgroups-sysctl-perf ]; then
+    cat "$REPO/src/kernel/qemu-virt-perf.config" >> "$OUT/virt.config"
 fi
 printf 'CONFIG_INITRAMFS_SOURCE="%s"\n' "$LIST" >> "$OUT/virt.config"
 make -C "$SOURCE" O="$OUT" KCONFIG_ALLCONFIG="$OUT/virt.config" allnoconfig

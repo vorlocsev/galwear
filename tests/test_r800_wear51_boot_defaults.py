@@ -408,3 +408,22 @@ class TestBootDefaults(unittest.TestCase):
                         raw+EARLY_INIT_ACTION+b"\n"):
                 with self.assertRaises(ValueError):
                     inspect_stock_early_init_entry(bad,"fixture")
+
+
+    def test_native_perf_boundary_does_not_claim_policy_success(self):
+        from unittest.mock import patch
+        from r800_wear51_boot_defaults import inspect_stock_perf_boundary,PERF_ACTION,EARLY_INIT_ACTION,PERF_ENOSYS
+        ctrl={"kptr_action_boundary":PERF_ACTION.decode("ascii"),"kptr_action_following_action_observed":True}
+        with patch("r800_wear51_boot_defaults.inspect_stock_kptr_action",return_value=ctrl):
+            raw=b"\n".join((PERF_ACTION,PERF_ENOSYS,EARLY_INIT_ACTION))+b"\n"
+            result=inspect_stock_perf_boundary(raw,"fixture")
+            self.assertTrue(result["perf_event_open_enosys_observed"])
+            self.assertTrue(result["early_init_action_entry_observed"])
+            self.assertFalse(result["perf_event_selinux_verified"])
+            fatal=inspect_stock_perf_boundary(PERF_ACTION+b"\ninit: InitFatalReboot: signal 6\n","fixture")
+            self.assertTrue(fatal["perf_action_fatal_boundary_observed"])
+            self.assertFalse(fatal["early_init_action_entry_observed"])
+            self.assertFalse(fatal["safe_to_flash"])
+            for bad in (PERF_ACTION+b"\n",PERF_ACTION+b"\n"+PERF_ACTION+b"\n"+EARLY_INIT_ACTION):
+                with self.assertRaises(ValueError):
+                    inspect_stock_perf_boundary(bad,"fixture")

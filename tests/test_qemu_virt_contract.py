@@ -152,6 +152,24 @@ class VirtTests(unittest.TestCase):
             with self.subTest(key=key),self.assertRaises(ValueError):
                 a.inspect(combined+"CONFIG_"+key+"=y\n",LIST,profile)
 
+    def test_native_perf_profile_preserves_sysctl_and_isolation(self):
+        combined=PROPERTY_CONFIG+"CONFIG_COMPAT=y\n"+"\n".join(
+            "CONFIG_"+key+"=y" for key in a.BLOCK_REQUIRED+a.CGROUP_REQUIRED+a.SYSCTL_REQUIRED+a.PERF_REQUIRED)+"\n"
+        profile="compat-policy-block-cgroups-sysctl-perf"
+        report=a.inspect(combined,LIST,profile)
+        self.assertTrue(report["perf_profile"])
+        self.assertTrue(report["sysctl_profile"])
+        self.assertFalse(report["perf_event_selinux_verified"])
+        self.assertFalse(report["safe_to_flash"])
+        for key in a.PERF_REQUIRED+a.SYSCTL_REQUIRED:
+            with self.subTest(key=key),self.assertRaises(ValueError):
+                a.inspect(combined.replace("CONFIG_"+key+"=y\n",""),LIST,profile)
+        for key in ("ARM_PMU","HW_PERF_EVENTS","CGROUP_PERF","MMC","VIRTIO_NET","SECURITY_SELINUX_DISABLE"):
+            with self.subTest(key=key),self.assertRaises(ValueError):
+                a.inspect(combined+"CONFIG_"+key+"=y\n",LIST,profile)
+        with self.assertRaisesRegex(ValueError,"CONFIG_PERF_EVENTS"):
+            a.inspect(combined,LIST,"compat-policy-block-cgroups-sysctl")
+
     def test_invalid_profile(self):
         with self.assertRaisesRegex(ValueError, "Unknown virt profile"):
             a.inspect(CONFIG, LIST, "hardware")
