@@ -66,6 +66,7 @@ on:
       - build/r800_qemu_virt_contract.py
       - src/kernel/qemu-virt-property.config
       - src/kernel/qemu-virt-cgroups.config
+      - src/kernel/qemu-virt-sysctl.config
       - tests/test_qemu_virt_contract.py
       - tests/test_r800_qemu_sm_trace.py
       - build/r800_wear51_sm_diagnostic_disk.py
@@ -2602,6 +2603,71 @@ jobs:
                       "cgroup_v2_freezer_verified","safe_to_flash"):
               assert result[key] is False,key
           PY
+      - name: Compile separate Cgroups SYSCTL kernel for native SetKptrRestrict interface
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/wear51-intake/system-guest"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          docker run --rm --pull=always \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            -v "$out:/scratch" \
+            alpine:3.21 sh -eu -c '
+              apk add --no-cache clang19=19.1.4-r0 lld=19.1.4-r0 llvm19=19.1.4-r1 git make bash bc bison flex perl python3 openssl-dev elfutils-dev build-base linux-headers coreutils findutils
+              git config --global --add safe.directory /scratch/source
+              git -C /scratch/source worktree add --detach /scratch/sysctl-source HEAD
+              git config --global --add safe.directory /scratch/sysctl-source
+              sh /repo/build/r800_qemu_virt_compile.sh /scratch/sysctl-source /repo /scratch/sysctl-kernel /scratch/baseline-init/initramfs.list compat-policy-block-cgroups-sysctl
+            '
+          python3 build/r800_qemu_system_init.py --init "$out/baseline-init/init" --compile-evidence "$out/baseline-init/initramfs-evidence.json" --generic-kernel "$out/sysctl-kernel/arch/arm64/boot/Image" --embedded-archive "$out/sysctl-kernel/usr/initramfs_data.cpio" --out-dir "$out/sysctl-baseline" --report "$out/sysctl-baseline.json"
+          PYTHONPATH=build python3 - <<'PY'
+          import hashlib,json,os,re
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_storage_isolation import parse
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake/system-guest"
+          evidence=root.parent.parent/"wear51-evidence"
+          load=lambda p:evidence_json(p,16*1024*1024)
+          control=load(root/"cgroups-kernel/virt-config-evidence.json")
+          variant=load(root/"sysctl-kernel/virt-config-evidence.json")
+          baseline=load(root/"sysctl-baseline.json")
+          action=load(evidence/"r800-root-etc-cgroups-action.json")
+          assert action["source_sha"]==os.environ["GITHUB_SHA"]
+          assert action["status"]=="VIRT_WEAR51_ROOT_ETC_ALIAS_SETUP_CGROUPS_BOUNDARY_ONLY"
+          assert action["root_etc_enoent_message_observed"] is False
+          assert action["subsequent_init_action"]=="init: processing action (SetKptrRestrict) from (<Builtin Action>:0)"
+          assert action["kernel_sha256"]==control["compiled_kernel_sha256"] and action["config_sha256"]==control["config_sha256"]
+          assert variant["profile"]=="compat-policy-block-cgroups-sysctl" and variant["sysctl_profile"]
+          configs={}
+          for name,cfg in (("cgroups-kernel",control),("sysctl-kernel",variant)):
+              raw=(root/name/".config").read_bytes()
+              assert hashlib.sha256(raw).hexdigest()==cfg["config_sha256"]
+              assert hashlib.sha256((root/name/"arch/arm64/boot/Image").read_bytes()).hexdigest()==cfg["compiled_kernel_sha256"]
+              configs[name]=parse(raw.decode())
+          before,after=configs["cgroups-kernel"],configs["sysctl-kernel"]
+          assert before.get("CONFIG_PROC_SYSCTL","n")=="n"
+          assert all(after.get("CONFIG_"+k)=="y" for k in ("PROC_SYSCTL","SYSCTL","PRINTK"))
+          assert baseline["status"]=="VIRT_EMBEDDED_PID1_BOOT_ONLY"
+          assert baseline["generic_kernel_sha256"]==variant["compiled_kernel_sha256"]
+          assert control["compiled_kernel_sha256"]!=variant["compiled_kernel_sha256"]
+          source=root/"sysctl-source"
+          sysctl=(source/"kernel/sysctl.c").read_bytes()
+          kconfig=(source/"fs/proc/Kconfig").read_bytes()
+          assert re.search(rb'\.procname\s*=\s*"kptr_restrict"',sysctl)
+          assert re.search(rb'(?m)^config PROC_SYSCTL\s*\n[^\n]*\n\s*depends on PROC_FS\s*\n\s*select SYSCTL',kconfig)
+          diff={k:{"control":before.get(k,"UNOBSERVED"),"variant":after.get(k,"UNOBSERVED")}
+                for k in sorted(set(before)|set(after)) if before.get(k)!=after.get(k)}
+          result={"status":"VIRT_CGROUPS_SYSCTL_KERNEL_COMPILE_AND_GENERIC_BASELINE_ONLY",
+                  "source_sha":os.environ["GITHUB_SHA"],"control":control,"variant":variant,
+                  "baseline":baseline,"effective_config_delta":diff,
+                  "kernel_sysctl_c_sha256":hashlib.sha256(sysctl).hexdigest(),
+                  "proc_kconfig_sha256":hashlib.sha256(kconfig).hexdigest(),
+                  "root_etc_enoent_message_observed":False,"kptr_restrict_runtime_verified":False,
+                  "cgroup_setup_runtime_verified":False,"android_init_started":False,
+                  "target_kernel_changed":False,"safe_to_flash":False}
+          (evidence/"r800-sysctl-virt-build.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_SYSCTL_VIRT_BUILD",json.dumps(result,sort_keys=True))
+          PY
       - name: Remove original and extracted binary images
         if: always()
         shell: bash
@@ -2683,6 +2749,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/r800-original-cgroup-json-disk.json
             ${{ runner.temp }}/wear51-evidence/r800-setup-cgroups-action.json
             ${{ runner.temp }}/wear51-evidence/r800-root-etc-cgroups-action.json
+            ${{ runner.temp }}/wear51-evidence/r800-sysctl-virt-build.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json
