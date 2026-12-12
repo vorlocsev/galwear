@@ -367,3 +367,22 @@ class TestBootDefaults(unittest.TestCase):
             report["cgroup_config_inventory"]["root_etc_inode"].update(target=target,bytes=len(target))
             with self.assertRaises(ValueError):
                 root_etc_alias_input(report,"a"*40,"b"*64)
+
+
+    def test_native_kptr_boundary(self):
+        from unittest.mock import patch
+        from r800_wear51_boot_defaults import inspect_stock_kptr_action,KPTR_ACTION
+        next_action=b"init: processing action (early-init) from (/system/etc/init/hw/init.rc:1)"
+        fatal=b"init: InitFatalReboot: signal 6"
+        missing=b"init: Cannot open for reading: /proc/sys/kernel/kptr_restrict"
+        with patch("r800_wear51_boot_defaults.inspect_stock_cgroup_action",
+                   return_value={"subsequent_init_action":KPTR_ACTION.decode("ascii")}):
+            result=inspect_stock_kptr_action(KPTR_ACTION+b"\n"+next_action+b"\n","fixture")
+            self.assertTrue(result["kptr_action_following_action_observed"])
+            self.assertFalse(result["kptr_restrict_runtime_verified"])
+            result=inspect_stock_kptr_action(b"\n".join((KPTR_ACTION,missing,fatal))+b"\n","fixture")
+            self.assertTrue(result["kptr_action_fatal_boundary_observed"])
+            self.assertTrue(result["kptr_restrict_open_failure_observed"])
+            self.assertFalse(result["safe_to_flash"])
+            with self.assertRaises(ValueError):
+                inspect_stock_kptr_action(KPTR_ACTION+b"\n","fixture")
