@@ -5,6 +5,7 @@ import stat
 from pathlib import Path
 
 from r800_framework_inventory import ext4_member
+from r800_extract_ext4 import command
 from r800_pixel_runtime_layout import list_directory
 from r800_wear51_boot_script import lexical_hints,MAX_RC,BOOT_RC,inspect_zygote_candidate_inode
 from r800_wear51_sm_labeled_image import sha,read_original_xattr
@@ -18,6 +19,19 @@ MAX_BINARY=32*1024*1024
 def service_candidates(raw):
     return [r for r in lexical_hints(raw)["literal_service_executable_candidates"]
             if r["name"] in SERVICES]
+
+
+def exact_inode(tool,image,path):
+    """Stat only a fixed path; never enumerate unrelated executable names."""
+    result=command(tool,image,"stat "+path)
+    if "File not found" in result.stderr and not result.stdout.strip():
+        return {"status":"ABSENT_AT_SELECTED_PATH"}
+    meta=re.search(r"Inode:\s+([1-9][0-9]*)\s+Type:\s+(\w+)",result.stdout)
+    size=re.search(r"\bSize:\s+([0-9]+)",result.stdout)
+    if not meta or not size:
+        raise ValueError("Unrecognized original inode: "+path)
+    return {"status":"EXACT_INODE_OBSERVED","inode":int(meta[1]),
+            "type":meta[2],"bytes":int(size[1])}
 
 
 def inspect_system_members(tool,image,scratch):
@@ -51,13 +65,17 @@ def inspect_system_members(tool,image,scratch):
                 services.append({"path":path,"bytes":size,"sha256":sha(raw),"context":context,
                                  "xattr_sha256":sha(label),"services":candidates})
     for directory in ("/system/bin","/bin"):
-        listing=list_directory(tool,image,directory)
-        dirs[directory]=listing["status"]
+        parent=exact_inode(tool,image,directory)
+        dirs[directory]=parent["status"] if parent["status"]!="EXACT_INODE_OBSERVED" else (
+            "DIRECTORY_OBSERVED" if parent["type"]=="directory" else "NOT_DIRECTORY")
         for name in BINARIES:
             path=directory+"/"+name
-            entry=listing["entries"].get(name)
-            if entry is None:
-                binaries[path]={"status":"ABSENT_AT_LISTED_PATH"}
+            if dirs[directory]!="DIRECTORY_OBSERVED":
+                binaries[path]={"status":"PARENT_NOT_DIRECT_DIRECTORY","parent_status":dirs[directory]}
+                continue
+            entry=exact_inode(tool,image,path)
+            if entry["status"]=="ABSENT_AT_SELECTED_PATH":
+                binaries[path]=entry
                 continue
             row={**entry}
             if entry["type"]=="symlink":
