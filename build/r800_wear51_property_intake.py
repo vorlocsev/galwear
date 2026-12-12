@@ -489,6 +489,13 @@ def stage_property_context(image,pin,record,root):
         if (file_raw is None or len(file_raw)!=frow["bytes"] or sha(file_raw)!=frow["sha256"] or b"\0" in file_raw):
             raise ValueError("Original file contexts readback mismatch")
         file_raw.decode("utf-8")
+        from r800_wear51_sm_labeled_image import read_original_xattr
+        import stat
+        try:
+            context,label=read_original_xattr(tool,private,fpath,stat.S_IFREG,work)
+            file_label={"status":"ORIGINAL_FILE_CONTEXT_INODE_LABEL_OBSERVED","context":context,"xattr_sha256":sha(label)}
+        except (ValueError,OSError,RuntimeError,subprocess.SubprocessError) as exc:
+            file_label={"status":"ORIGINAL_FILE_CONTEXT_LABEL_REVIEW","reason":str(exc)[:240]}
         if digest(private,4*1024**3)["sha256"]!=pin or digest(image,4*1024**3)["sha256"]!=pin:
             raise ValueError("Property partition changed")
         target=root/FILE_CONTEXT_NAMES[part]
@@ -499,6 +506,8 @@ def stage_property_context(image,pin,record,root):
         with target.open("xb") as out:
             out.write(raw)
         target.chmod(0o400)
+    return {"partition":part,"source_path":fpath,"image_sha256":pin,"sha256":frow["sha256"],
+            "bytes":frow["bytes"],**file_label,"safe_to_flash":False}
 
 PROPERTY_DEVICE_FILE_RULES=tuple(("init","device","file",perm) for perm in
     ("create","getattr","open","write","relabelfrom"))+(

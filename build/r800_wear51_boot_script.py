@@ -881,6 +881,10 @@ def inspect_hardware_rc_sources(image,pin,partition,source,factory,*,vendor_labe
         cgroup_report=inspect_cgroup_members(tool,private,scratch,base)
         if base=="system":
             cgroup_report["root_etc_inode"]=inspect_zygote_candidate_inode(tool,private,"/etc")
+            from r800_wear51_early_dependencies import inspect_system_members
+            early_members=inspect_system_members(tool,private,scratch)
+        else:
+            early_members=None
         if cgroup_payload is not None:
             from r800_wear51_cgroup_payload import stage_original_members
             cgroup_payload_report=stage_original_members(tool,private,scratch,cgroup_payload,base,
@@ -893,6 +897,7 @@ def inspect_hardware_rc_sources(image,pin,partition,source,factory,*,vendor_labe
     return {"status":"ORIGINAL_HARDWARE_RC_FILENAME_INVENTORY_ONLY","source_sha":source,
             "factory_sha256":factory,"partition":base,"image_sha256":pin,"directories":rows,
             "cgroup_config_inventory":cgroup_report,
+            **({"early_boot_dependency_inventory":early_members} if early_members is not None else {}),
             **({"cgroup_private_payload":cgroup_payload_report} if cgroup_payload_report is not None else {}),
             **({"vendor_fixture_labels":vendor_label_report} if vendor_label_report is not None else {}),
             "effective_ro_hardware_verified":False,"hardware_rc_selected":False,

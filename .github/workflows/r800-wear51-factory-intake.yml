@@ -12,6 +12,8 @@ on:
       - build/r800_partition_identity.py
       - build/r800_wear51_boot_defaults.py
       - build/r800_wear51_early_init.py
+      - build/r800_wear51_early_dependencies.py
+      - tests/test_r800_wear51_early_dependencies.py
       - tests/test_r800_wear51_early_init.py
       - build/r800_wear51_boot_script.py
       - build/r800_wear51_cgroup_intake.py
@@ -447,6 +449,7 @@ jobs:
           boot_defaults_root=root/"private-boot-defaults"
           boot_defaults_root.mkdir(mode=0o700)
           (root/"private-cgroup-json").mkdir(mode=0o700)
+          original_context_labels={}
           property_stage_errors=[]
           policy_parts={}
           cil_rows=[]
@@ -467,7 +470,9 @@ jobs:
                   print("WEAR51_ORIGINAL_HARDWARE_RC",json.dumps(hw,sort_keys=True))
               policy_parts[name]=inspect_policy(path,pin,name,root,identity["filesystem"]["kind"])
               try:
-                  stage_property_context(path,pin,policy_parts[name],property_root)
+                  original_context_labels[base]=stage_property_context(path,pin,policy_parts[name],property_root)
+                  (evidence/"original-file-context-inode-labels.json").write_text(json.dumps({
+                      "source_sha":source,"partitions":original_context_labels,"safe_to_flash":False},indent=2,sort_keys=True)+"\n")
               except (OSError,ValueError,RuntimeError,KeyError) as exc:
                   property_stage_errors.append({"partition":name,"reason":str(exc)})
               try:
@@ -2959,6 +2964,26 @@ jobs:
           (evidence/"r800-early-init-action-inventory.json").write_text(json.dumps(inventory,indent=2,sort_keys=True)+"\n")
           print("WEAR51_EARLY_INIT_ACTION_INVENTORY",json.dumps(inventory,sort_keys=True))
           PY
+      - name: Correlate early-init failures with original RC and executable inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tests -p 'test_r800_wear51_early_dependencies.py' -v
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_early_dependencies import correlate
+          evidence=Path(os.environ["RUNNER_TEMP"])/"wear51-evidence"
+          load=lambda name:evidence_json(evidence/name,16*1024*1024)
+          result=correlate(load("original-hardware-rc-system.json"),
+              load("r800-early-init-execution-boundary.json"),load("r800-early-init-action-inventory.json"),
+              load("original-file-context-inode-labels.json"),os.environ["GITHUB_SHA"])
+          assert result["status"]=="ORIGINAL_EARLY_BOOT_DEPENDENCY_FAILURE_CORRELATION_ONLY"
+          assert len(result["command_failures"])==2 and not result["safe_to_flash"]
+          (evidence/"r800-early-boot-dependency-review.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_EARLY_BOOT_DEPENDENCY_REVIEW",json.dumps(result,sort_keys=True))
+          PY
       - name: Remove original and extracted binary images
         if: always()
         shell: bash
@@ -3047,6 +3072,8 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/r800-native-perf-action.json
             ${{ runner.temp }}/wear51-evidence/r800-early-init-execution-boundary.json
             ${{ runner.temp }}/wear51-evidence/r800-early-init-action-inventory.json
+            ${{ runner.temp }}/wear51-evidence/original-file-context-inode-labels.json
+            ${{ runner.temp }}/wear51-evidence/r800-early-boot-dependency-review.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json
