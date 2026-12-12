@@ -5,6 +5,7 @@ import stat
 from pathlib import Path
 
 from r800_framework_inventory import ext4_member
+from r800_android_linker_audit import inspect as inspect_elf
 from r800_extract_ext4 import command
 from r800_pixel_runtime_layout import list_directory
 from r800_wear51_boot_script import lexical_hints,MAX_RC,BOOT_RC,inspect_zygote_candidate_inode
@@ -90,6 +91,13 @@ def inspect_system_members(tool,image,scratch):
                            elf_class=raw[4] if raw[:4]==b"\x7fELF" and len(raw)>=20 else None,
                            elf_machine=int.from_bytes(raw[18:20],"little") if len(raw)>=20 and raw[:6] in
                            (b"\x7fELF\x01\x01",b"\x7fELF\x02\x01") else None)
+                if path == "/system/bin/apexd":
+                    elf=inspect_elf(raw)
+                    if elf["abi"]!="arm" or not elf["has_dynamic"] or not elf["needed"]:
+                        raise ValueError("Unexpected original apexd ELF dependency contract")
+                    row["static_linkage"]={k:elf[k] for k in (
+                        "abi","elf_type","needed","has_dynamic","custom_search_path","soname")}
+                    row["static_linkage"]["dependency_closure_verified"]=False
             else:
                 row["status"]="INODE_REVIEW"
             binaries[path]=row
@@ -110,6 +118,17 @@ def correlate(system,action,lexical,labels,source):
     inv=system["early_boot_dependency_inventory"]
     if inv.get("status")!="ORIGINAL_EARLY_BOOT_DEPENDENCY_INVENTORY_ONLY" or inv.get("safe_to_flash") is not False:
         raise ValueError("Original dependency inventory required")
+    bootstrap=[r for r in inv["service_candidates"] if any(
+        item["name"]=="apexd-bootstrap" and item["executable"]=="/system/bin/apexd"
+        for item in r["services"])]
+    apexd=inv["executables"].get("/system/bin/apexd",{})
+    linkage=apexd.get("static_linkage",{})
+    if (len(bootstrap)!=1 or bootstrap[0]["path"]!="/system/etc/init/apexd.rc" or
+            bootstrap[0]["context"]!="u:object_r:system_file:s0" or
+            apexd.get("context")!="u:object_r:apexd_exec:s0" or
+            linkage.get("abi")!="arm" or not linkage.get("needed") or
+            linkage.get("dependency_closure_verified") is not False):
+        raise ValueError("Original apexd bootstrap static evidence incomplete")
     commands={r["line"]:r["command"] for block in lexical["blocks"] for r in block["commands"]}
     messages=action["early_init_console_messages"]
     expected={83:("exec_start","exec_start apexd-bootstrap","Service not found"),
