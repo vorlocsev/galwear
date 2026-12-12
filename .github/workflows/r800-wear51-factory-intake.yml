@@ -2721,6 +2721,69 @@ jobs:
                       "cgroup_setup_runtime_verified","safe_to_flash"):
               assert result[key] is False,key
           PY
+      - name: Observe original early-init entry and audit perf event kernel configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_boot_defaults import experiment_stock_defaults
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          load=lambda name:evidence_json(evidence/name,16*1024*1024)
+          work=root/"private-boot-script-work"
+          result=experiment_stock_defaults(root/"private-init-zygote32/init-defaults.ext4",
+              load("original-init-payload.json"),load("original-init-zygote32-disk.json"),
+              load("partitions.json"),load("selinux-intake.json"),root/"private-property-guest",
+              root/"system-guest",root,os.environ["GITHUB_SHA"],load("original-init-defaults-access.json"),
+              load("original-init-property-progress.json"),load("wear51-property-intake.json"),
+              apex_control=load("original-init-donor-fingerprint.json"),
+              file_context_control=load("original-init-apex-restorecon-entry.json"),
+              boot_script_control=load("original-init-post-property-service.json"),
+              root_parse=(root/"private-init-defaults/init-defaults.ext4",load("original-init-defaults-disk.json"),
+                  load("original-init-boot-script-missing.json"),load("original-init-root-env-access.json"),
+                  load("original-system-root-env.json"),work/"root-env",load("original-init-direct-imports-disk.json"),
+                  load("original-boot-script-intake.json"),work/"original",
+                  load("original-boot-script-imports.json"),work/"imports",
+                  load("original-zygote32-candidates.json"),work/"zygote32",
+                  load("original-import-property-literals.json"),load("original-boot-defaults-inputs.json"),
+                  root/"private-boot-defaults",load("original-boringssl-alias.json"),work/"boringssl-alias"),
+              import_scan_control=load("original-init-root-env-parse.json"),
+              boringssl_comparison=(root/"private-init-boringssl-regular/init-defaults.ext4",
+                  load("derived-init-boringssl-regular-disk.json"),load("original-init-import-scan.json")),
+              rc_candidate_comparison=(load("r800-hardware-rc-candidate-review.json"),
+                  load("derived-init-boringssl-regular-scan.json")),
+              vendor_candidate_comparison=(root/"private-init-vendor-rc-fixture/init-defaults.ext4",
+                  load("r800-inert-vendor-rc-disk.json"),load("r800-inert-rc-root-import-scan.json")),
+              cgroup_comparison=(root/"private-init-cgroup-json/init-defaults.ext4",
+                  load("r800-original-cgroup-json-disk.json"),load("r800-cgroups-virt-build.json"),
+                  load("r800-inert-root-vendor-import-scan.json")),
+              cgroup_etc_comparison=(load("original-hardware-rc-system.json"),
+                  load("r800-setup-cgroups-action.json")),
+              sysctl_comparison=(load("r800-sysctl-virt-build.json"),load("r800-root-etc-cgroups-action.json")),
+              early_init_control=load("r800-native-sysctl-kptr-action.json") )
+          import hashlib
+          from r800_storage_isolation import parse
+          config=(root/"system-guest/sysctl-kernel/.config").read_bytes()
+          assert hashlib.sha256(config).hexdigest()==result["config_sha256"]
+          virt=parse(config.decode())
+          target_raw=Path("src/kernel/r800.config").read_bytes()
+          target=parse(target_raw.decode())
+          symbols=("HAVE_PERF_EVENTS","PERF_EVENTS","HW_PERF_EVENTS","ARM_PMU","CGROUP_PERF")
+          result["perf_config_comparison"]={k:{"target":target.get("CONFIG_"+k,"UNOBSERVED"),
+              "virt":virt.get("CONFIG_"+k,"UNOBSERVED")} for k in symbols}
+          result["target_config_sha256"]=hashlib.sha256(target_raw).hexdigest()
+          (evidence/"r800-early-init-entry.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_EARLY_INIT_ENTRY",json.dumps(result,sort_keys=True))
+          assert result["status"]=="VIRT_WEAR51_ORIGINAL_EARLY_INIT_ACTION_ENTRY_ONLY",result.get("reason")
+          for key in ("test_perf_event_selinux_action_observed","early_init_action_entry_observed",
+                      "early_init_comparison_inputs_identical","disk_hash_unchanged"):
+              assert result[key] is True,key
+          for key in ("perf_event_selinux_verified","early_init_completed_verified","zygote_started","safe_to_flash"):
+              assert result[key] is False,key
+          PY
       - name: Remove original and extracted binary images
         if: always()
         shell: bash
@@ -2804,6 +2867,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/r800-root-etc-cgroups-action.json
             ${{ runner.temp }}/wear51-evidence/r800-sysctl-virt-build.json
             ${{ runner.temp }}/wear51-evidence/r800-native-sysctl-kptr-action.json
+            ${{ runner.temp }}/wear51-evidence/r800-early-init-entry.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json

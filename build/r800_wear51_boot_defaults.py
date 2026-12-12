@@ -1057,6 +1057,37 @@ def inspect_stock_kptr_action(log,fingerprint,*,odm_absent=False):
             "kptr_restrict_runtime_verified":False,"kptr_restrict_effective_value_verified":False,"safe_to_flash":False}
 
 
+PERF_ACTION=b"init: processing action (TestPerfEventSelinux) from (<Builtin Action>:0)"
+EARLY_INIT_ACTION=b"init: processing action (early-init) from (/system/etc/init/hw/init.rc:15)"
+PERF_ENOSYS=b"init: Unexpected perf_event_open error: Function not implemented"
+
+
+def inspect_stock_early_init_entry(log,fingerprint,*,odm_absent=False):
+    from r800_wear51_init_payload import stock_init_fatal
+    result=inspect_stock_kptr_action(log,fingerprint,odm_absent=odm_absent)
+    lines=[re.sub(rb"^\[\s*[0-9]+\.[0-9]+\]\s*",b"",x)
+           for x in log.replace(b"\r\n",b"\n").splitlines()]
+    if (lines.count(PERF_ACTION)!=1 or lines.count(EARLY_INIT_ACTION)!=1 or
+            result["kptr_action_boundary"]!=PERF_ACTION.decode("ascii") or
+            result["kptr_action_following_action_observed"] is not True or
+            result["kptr_action_fatal_boundary_observed"] is not False):
+        raise ValueError("Original early-init action entry not observed")
+    start,stop=lines.index(PERF_ACTION),lines.index(EARLY_INIT_ACTION)
+    if (stop<=start or any(stock_init_fatal(x) or x.lower().startswith(b"init: starting service ")
+            for x in lines[:stop+1]) or
+            any(x.startswith(b"init: processing action ") for x in lines[start+1:stop])):
+        raise ValueError("Unexpected action sequence before early-init")
+    messages=lines[start+1:stop]
+    if len(messages)>512:
+        raise ValueError("Perf action console budget exceeded")
+    return {**result,"test_perf_event_selinux_action_observed":True,
+            "perf_event_open_enosys_observed":PERF_ENOSYS in messages,
+            "perf_action_console_messages":[x.decode("utf-8","replace")[:1024] for x in messages],
+            "early_init_action_entry_observed":True,"early_init_action":EARLY_INIT_ACTION.decode("ascii"),
+            "early_init_completed_verified":False,"perf_event_selinux_verified":False,
+            "zygote_started":False,"safe_to_flash":False}
+
+
 def root_etc_alias_input(report,source,factory):
     if (report.get("status")!="ORIGINAL_HARDWARE_RC_FILENAME_INVENTORY_ONLY" or
             report.get("partition")!="system" or report.get("source_sha")!=source or
@@ -1070,7 +1101,7 @@ def root_etc_alias_input(report,source,factory):
     return target.encode("ascii")
 
 
-def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=False,file_context_mode=False,boot_script_mode=False,root_parse_mode=False,import_scan_mode=False,boringssl_regular=False,rc_candidate=False,vendor_candidate=False,cgroup_action=False,kptr_action=False):
+def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=False,file_context_mode=False,boot_script_mode=False,root_parse_mode=False,import_scan_mode=False,boringssl_regular=False,rc_candidate=False,vendor_candidate=False,cgroup_action=False,kptr_action=False,early_init=False):
     import time
     import subprocess
     from r800_qemu_system_init import MAX_LOG
@@ -1084,6 +1115,8 @@ def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=Fal
         raise ValueError("Cgroups action requires direct import control")
     if kptr_action and not cgroup_action:
         raise ValueError("SetKptrRestrict requires Cgroups control")
+    if early_init and not kptr_action:
+        raise ValueError("Early-init requires SetKptrRestrict checkpoint")
     deadline=time.monotonic()+25
     observed=False
     stopped=False
@@ -1095,7 +1128,8 @@ def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=Fal
                     raise ValueError("Stock defaults console exceeds bound")
                 raw=log.read_bytes().replace(b"\r\n",b"\n")
                 complete=[re.sub(rb"^\[\s*[0-9]+\.[0-9]+\]\s*",b"",x) for x in raw.split(b"\n")[:-1]]
-                observed=(kptr_action_boundary(complete) is not None if kptr_action else
+                observed=(EARLY_INIT_ACTION in complete if early_init else
+                          kptr_action_boundary(complete) is not None if kptr_action else
                           cgroup_action_boundary(complete) is not None if cgroup_action else
                           STOCK_IMPORT_DIRECTORY in complete if import_scan_mode else
                           ROOT_ENV_PARSE in complete if root_parse_mode else
@@ -1116,7 +1150,9 @@ def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=Fal
             else inspect_stock_apex_checkpoint if apex_mode else inspect_stock_defaults)
     if boringssl_regular and not import_scan_mode:
         raise ValueError("Regular RC comparison requires import scan")
-    if kptr_action:
+    if early_init:
+        result=inspect_stock_early_init_entry(log.read_bytes(),fingerprint,odm_absent=odm_absent)
+    elif kptr_action:
         result=inspect_stock_kptr_action(log.read_bytes(),fingerprint,odm_absent=odm_absent)
     elif cgroup_action:
         result=inspect_stock_cgroup_action(log.read_bytes(),fingerprint,odm_absent=odm_absent)
@@ -1131,7 +1167,7 @@ def observe_stock_defaults(args,log,fingerprint,*,odm_absent=False,apex_mode=Fal
             "guest_shutdown_graceful_verified":False}
 
 
-def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,policy_root,inputs,scratch,source,access,prior,intake,*,apex_control=None,file_context_control=None,boot_script_control=None,root_parse=None,import_scan_control=None,boringssl_comparison=None,rc_candidate_comparison=None,vendor_candidate_comparison=None,cgroup_comparison=None,cgroup_etc_comparison=None,sysctl_comparison=None):
+def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,policy_root,inputs,scratch,source,access,prior,intake,*,apex_control=None,file_context_control=None,boot_script_control=None,root_parse=None,import_scan_control=None,boringssl_comparison=None,rc_candidate_comparison=None,vendor_candidate_comparison=None,cgroup_comparison=None,cgroup_etc_comparison=None,sysctl_comparison=None,early_init_control=None):
     import subprocess
     import tempfile
     from r800_wear51_init_payload import (SIZE,INIT_LIST_CONFIG,STOCK_TOKEN,STOCK_PROPERTY_TOKEN,
@@ -1149,6 +1185,8 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
             "apex_tmpfs_mounted_by_init":False,"safe_to_flash":False,"device_contacted":False}
     try:
         checkout_sha(source)
+        if early_init_control is not None and sysctl_comparison is None:
+            raise ValueError("Early-init requires native SYSCTL control")
         if sysctl_comparison is not None and cgroup_etc_comparison is None:
             raise ValueError("SYSCTL comparison requires root etc control")
         if cgroup_etc_comparison is not None and cgroup_comparison is None:
@@ -1424,6 +1462,19 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
             result.update(sysctl_control_kernel_sha256=sysctl_control_kpin,
                           sysctl_control_archive_sha256=sha(archive),sysctl_control_disk_sha256=pin,
                           sysctl_comparison_archive_identical=True,sysctl_comparison_disk_identical=True)
+        if early_init_control is not None:
+            ctrl=early_init_control
+            if (ctrl.get("status")!="VIRT_WEAR51_NATIVE_SYSCTL_KPTR_ACTION_BOUNDARY_ONLY" or
+                    ctrl.get("source_sha")!=source or ctrl.get("archive_sha256")!=sha(archive) or
+                    ctrl.get("image_sha256")!=pin or ctrl.get("kernel_sha256")!=kpin or
+                    ctrl.get("config_sha256")!=cfg["config_sha256"] or ctrl.get("policy_sha256")!=sha(policy) or
+                    ctrl.get("kptr_action_boundary")!=PERF_ACTION.decode("ascii") or
+                    ctrl.get("kptr_action_following_action_observed") is not True or
+                    ctrl.get("kptr_action_fatal_boundary_observed") is not False or
+                    ctrl.get("kptr_restrict_open_failure_observed") is not False or
+                    ctrl.get("disk_hash_unchanged") is not True or ctrl.get("safe_to_flash") is not False):
+                raise ValueError("Same-head native SYSCTL control required")
+            result["early_init_comparison_inputs_identical"]=True
         with tempfile.TemporaryDirectory(prefix="stock-defaults-",dir=scratch) as temp:
             work=Path(temp)
             cpio,log=work/"stock-defaults.cpio",work/"console.log"
@@ -1452,7 +1503,8 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
                                                 rc_candidate=rc_candidate_comparison is not None,
                                                 vendor_candidate=vendor_candidate_comparison is not None,
                                                 cgroup_action=cgroup_comparison is not None,
-                                                kptr_action=sysctl_comparison is not None)
+                                                kptr_action=sysctl_comparison is not None,
+                                                early_init=early_init_control is not None)
             finally:
                 if log.is_file():
                     result["console_tail"]=log.read_bytes()[-16384:].decode("utf-8","replace")
@@ -1499,7 +1551,8 @@ def experiment_stock_defaults(image,bootstrap,derived,partitions,inventory,polic
                 if sha(kernel_bytes(sysctl_control_kernel))!=sysctl_control_kpin:
                     raise ValueError("SYSCTL control kernel changed")
                 result["sysctl_control_kernel_unchanged"]=True
-            result.update(observed,status=("VIRT_WEAR51_NATIVE_SYSCTL_KPTR_ACTION_BOUNDARY_ONLY"
+            result.update(observed,status=("VIRT_WEAR51_ORIGINAL_EARLY_INIT_ACTION_ENTRY_ONLY"
+                          if early_init_control is not None else "VIRT_WEAR51_NATIVE_SYSCTL_KPTR_ACTION_BOUNDARY_ONLY"
                           if sysctl_comparison is not None else "VIRT_WEAR51_ROOT_ETC_ALIAS_SETUP_CGROUPS_BOUNDARY_ONLY"
                           if cgroup_etc_comparison is not None else "VIRT_WEAR51_ORIGINAL_SETUP_CGROUPS_ACTION_BOUNDARY_ONLY"
                           if cgroup_comparison is not None else "VIRT_WEAR51_INERT_R800_ROOT_VENDOR_DIRECT_IMPORT_SCAN_ONLY"

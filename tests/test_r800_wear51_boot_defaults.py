@@ -386,3 +386,25 @@ class TestBootDefaults(unittest.TestCase):
             self.assertFalse(result["safe_to_flash"])
             with self.assertRaises(ValueError):
                 inspect_stock_kptr_action(KPTR_ACTION+b"\n","fixture")
+
+
+    def test_early_init_entry_does_not_approve_perf_or_framework(self):
+        from unittest.mock import patch
+        from r800_wear51_boot_defaults import (inspect_stock_early_init_entry,PERF_ACTION,
+            EARLY_INIT_ACTION,PERF_ENOSYS)
+        control={"kptr_action_boundary":PERF_ACTION.decode("ascii"),
+                 "kptr_action_following_action_observed":True,"kptr_action_fatal_boundary_observed":False}
+        raw=b"\n".join((PERF_ACTION,PERF_ENOSYS,EARLY_INIT_ACTION))+b"\n"
+        with patch("r800_wear51_boot_defaults.inspect_stock_kptr_action",return_value=control):
+            result=inspect_stock_early_init_entry(raw,"fixture")
+            self.assertTrue(result["early_init_action_entry_observed"])
+            self.assertTrue(result["perf_event_open_enosys_observed"])
+            self.assertFalse(result["perf_event_selinux_verified"])
+            self.assertFalse(result["early_init_completed_verified"])
+            self.assertFalse(result["zygote_started"])
+            self.assertFalse(result["safe_to_flash"])
+            for bad in (raw.replace(EARLY_INIT_ACTION,b""),raw.replace(PERF_ENOSYS,b"init: InitFatalReboot: signal 6"),
+                        raw.replace(PERF_ENOSYS,b"init: starting service 'unexpected'"),
+                        raw+EARLY_INIT_ACTION+b"\n"):
+                with self.assertRaises(ValueError):
+                    inspect_stock_early_init_entry(bad,"fixture")
