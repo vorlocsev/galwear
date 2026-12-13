@@ -35,6 +35,43 @@ def exact_inode(tool,image,path):
             "type":meta[2],"bytes":int(size[1])}
 
 
+def inspect_apexd_direct_candidates(tool,image,needed):
+    """Fixed-path inode observations, not namespace resolution or ELF closure."""
+    if (not isinstance(needed,list) or not 1<=len(needed)<=64 or
+            any(not isinstance(n,str) or not re.fullmatch(r"[A-Za-z0-9_+.-]+\\.so",n)
+                or len(n)>255 for n in needed) or len(set(needed))!=len(needed)):
+        raise ValueError("Invalid apexd DT_NEEDED inventory")
+    roots=("/system/lib","/lib","/system/lib/bootstrap","/lib/bootstrap")
+    parents={}
+    for root in roots:
+        if root.endswith("/bootstrap") and parents[root.rsplit("/",1)[0]]!="DIRECTORY_OBSERVED":
+            parents[root]="PARENT_NOT_DIRECT_DIRECTORY"
+            continue
+        inode=exact_inode(tool,image,root)
+        parents[root]=("DIRECTORY_OBSERVED" if inode.get("type")=="directory"
+                       else "NOT_DIRECTORY" if inode["status"]=="EXACT_INODE_OBSERVED"
+                       else inode["status"])
+    rows={}
+    for name in sorted(needed):
+        rows[name]={}
+        for root in roots:
+            path=root+"/"+name
+            rows[name][path]=(exact_inode(tool,image,path) if parents[root]=="DIRECTORY_OBSERVED"
+                             else {"status":"PARENT_NOT_DIRECT_DIRECTORY","parent_status":parents[root]})
+    linker_root="/system/bin/bootstrap"
+    bin_parent=exact_inode(tool,image,"/system/bin")
+    linker_parent=(exact_inode(tool,image,linker_root) if bin_parent.get("type")=="directory"
+                   else {"status":"PARENT_NOT_DIRECT_DIRECTORY"})
+    linker_candidate=(exact_inode(tool,image,linker_root+"/linkerconfig")
+                      if linker_parent.get("type")=="directory"
+                      else {"status":"PARENT_NOT_DIRECT_DIRECTORY","parent_status":linker_parent["status"]})
+    return {"status":"ORIGINAL_APEXD_DIRECT_INODE_CANDIDATES_ONLY",
+            "directory_observations":parents,"libraries":rows,
+            "linkerconfig_bootstrap_candidate":linker_candidate,
+            "runtime_apex_providers_inspected":False,"namespace_resolution_verified":False,
+            "dependency_closure_verified":False,"safe_to_flash":False}
+
+
 def inspect_system_members(tool,image,scratch):
     dirs,services,binaries={},[],{}
     seen=set()
@@ -98,6 +135,7 @@ def inspect_system_members(tool,image,scratch):
                     row["static_linkage"]={k:elf[k] for k in (
                         "abi","elf_type","needed","has_dynamic","custom_search_path","soname")}
                     row["static_linkage"]["dependency_closure_verified"]=False
+                    row["direct_candidates"]=inspect_apexd_direct_candidates(tool,image,elf["needed"])
             else:
                 row["status"]="INODE_REVIEW"
             binaries[path]=row
@@ -129,6 +167,13 @@ def correlate(system,action,lexical,labels,source):
             linkage.get("abi")!="arm" or not linkage.get("needed") or
             linkage.get("dependency_closure_verified") is not False):
         raise ValueError("Original apexd bootstrap static evidence incomplete")
+    candidates=apexd.get("direct_candidates",{})
+    if (candidates.get("status")!="ORIGINAL_APEXD_DIRECT_INODE_CANDIDATES_ONLY" or
+            set(candidates.get("libraries",{}))!=set(linkage["needed"]) or
+            any(candidates.get(k) is not False for k in (
+                "runtime_apex_providers_inspected","namespace_resolution_verified",
+                "dependency_closure_verified","safe_to_flash"))):
+        raise ValueError("Original apexd direct candidate evidence incomplete")
     commands={r["line"]:r["command"] for block in lexical["blocks"] for r in block["commands"]}
     messages=action["early_init_console_messages"]
     expected={83:("exec_start","exec_start apexd-bootstrap","Service not found"),
