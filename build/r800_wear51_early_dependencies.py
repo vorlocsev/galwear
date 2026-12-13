@@ -17,6 +17,59 @@ RC_DIRS=("/system/etc/init","/system/etc/init/hw","/etc/init","/etc/init/hw")
 MAX_BINARY=32*1024*1024
 
 
+def bootstrap_service_definition(raw):
+    """Capture a single original lexical service stanza, not service registration."""
+    if not 0<len(raw)<=MAX_RC or b"\0" in raw:
+        raise ValueError("Invalid original apexd RC")
+    rows=[]
+    active=False
+    for line in raw.decode("utf-8").splitlines():
+        content=line.strip()
+        if not content or content.startswith("#"):
+            continue
+        if not line[0].isspace():
+            if active:
+                break
+            fields=content.split()
+            if fields[:2]==["service","apexd-bootstrap"]:
+                if len(fields)<3 or fields[2]!="/system/bin/apexd":
+                    raise ValueError("Unexpected original bootstrap service executable")
+                active=True
+                rows.append(content)
+        elif active:
+            rows.append(content)
+    if not rows or len(rows)>64 or any(len(line)>1024 for line in rows):
+        raise ValueError("Missing or oversized original bootstrap service stanza")
+    return {"status":"ORIGINAL_APEXD_BOOTSTRAP_LEXICAL_STANZA_ONLY",
+            "declaration":rows[0],"options":rows[1:],"service_registered":False}
+
+
+def inspect_original_interpreter(tool,image,scratch,raw):
+    from r800_wear51_sm_system import elf_interpreter
+    path=elf_interpreter(raw)
+    if path not in ("/system/bin/bootstrap/linker","/system/bin/linker",
+                    "/apex/com.android.runtime/bin/linker","/bin/linker"):
+        return {"path":path,"status":"UNREVIEWED_INTERPRETER_PATH","runtime_mapping_verified":False}
+    parent="/"
+    for component in path.strip("/").split("/")[:-1]:
+        parent=parent.rstrip("/")+"/"+component
+        if exact_inode(tool,image,parent).get("type")!="directory":
+            return {"path":path,"status":"PARENT_NOT_DIRECT_DIRECTORY","runtime_mapping_verified":False}
+    row=exact_inode(tool,image,path)
+    if row.get("type")=="regular":
+        data=ext4_member(tool,image,path,MAX_BINARY,scratch)
+        if data is None or len(data)!=row["bytes"]:
+            raise ValueError("Original interpreter member changed")
+        context,label=read_original_xattr(tool,image,path,stat.S_IFREG,scratch)
+        elf=inspect_elf(data)
+        row.update(sha256=sha(data),context=context,xattr_sha256=sha(label),
+                   abi=elf["abi"],soname=elf["soname"],elf_type=elf["elf_type"])
+    elif row.get("type")=="symlink":
+        row.update(inspect_zygote_candidate_inode(tool,image,path))
+    return {"path":path,"status":"ORIGINAL_SYSTEM_INTERPRETER_INODE_OBSERVATION_ONLY",
+            "inode":row,"runtime_mapping_verified":False}
+
+
 def service_candidates(raw):
     return [r for r in lexical_hints(raw)["literal_service_executable_candidates"]
             if r["name"] in SERVICES]
@@ -348,6 +401,7 @@ def stage_bootstrap_disk(image,system,runtime,output,source):
     disk=output/"bootstrap-inventory.ext4"
     report={}
     directories={}
+    interpreter_paths={}
     with tempfile.TemporaryDirectory(prefix="bootstrap-work-",dir=output) as tmp:
         work=Path(tmp)
         private=work/"system.img"
@@ -375,6 +429,9 @@ def stage_bootstrap_disk(image,system,runtime,output,source):
             raw=ext4_member(t,img,relative,MAX_BINARY,scratch)
             context,label=read_original_xattr(t,img,relative,stat.S_IFREG,scratch)
             verify_bootstrap_member(row,raw,context,label)
+            if path in ("/system/bin/apexd","/apex/com.android.runtime/bin/linkerconfig"):
+                from r800_wear51_sm_system import elf_interpreter
+                interpreter_paths[path]=elf_interpreter(raw)
             target=tree/path.lstrip("/")
             target.parent.mkdir(parents=True,exist_ok=True)
             with target.open("xb") as stream:
@@ -438,6 +495,7 @@ def stage_bootstrap_disk(image,system,runtime,output,source):
             "members":report,"member_count":len(report),"all_member_bytes_readback_verified":True,
             "all_member_xattrs_readback_verified":True,"runtime_member_labels_verified":True,
             "directories":directories,"directory_count":len(directories),
+            "original_pt_interp":interpreter_paths,
             "directory_labels_verified":True,"payload_staged":True,"guest_mounted":False,
             "namespace_resolution_verified":False,"services_started":False,
             "apex_activated":False,"safe_to_flash":False}
@@ -472,6 +530,8 @@ def inspect_system_members(tool,image,scratch):
                 context,label=read_original_xattr(tool,image,path,stat.S_IFREG,scratch)
                 services.append({"path":path,"bytes":size,"sha256":sha(raw),"context":context,
                                  "xattr_sha256":sha(label),"services":candidates})
+                if path=="/system/etc/init/apexd.rc":
+                    services[-1]["bootstrap_definition"]=bootstrap_service_definition(raw)
     for directory in ("/system/bin","/bin"):
         parent=exact_inode(tool,image,directory)
         dirs[directory]=parent["status"] if parent["status"]!="EXACT_INODE_OBSERVED" else (
@@ -505,6 +565,7 @@ def inspect_system_members(tool,image,scratch):
                     row["static_linkage"]={k:elf[k] for k in (
                         "abi","elf_type","needed","has_dynamic","custom_search_path","soname")}
                     row["static_linkage"]["dependency_closure_verified"]=False
+                    row["interpreter"]=inspect_original_interpreter(tool,image,scratch,raw)
                     row["direct_candidates"]=inspect_apexd_direct_candidates(tool,image,elf["needed"])
                     row["direct_provider_elfs"]=inspect_direct_provider_elfs(
                         tool,image,scratch,row["direct_candidates"])
