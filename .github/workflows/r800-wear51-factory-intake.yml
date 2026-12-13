@@ -710,6 +710,13 @@ jobs:
                           if edge["status"]!="SINGLE_STATIC_CANDIDATE":
                               print("WEAR51_ART_DEPENDENCY_REVIEW",json.dumps(edge,sort_keys=True))
                   assert result["status"]=="WEAR51_MINIMAL_ARM32_RUNTIME_STATIC_ONLY", "Minimal Android 15 runtime requires review"
+                  from r800_wear51_early_dependencies import stage_bootstrap_disk
+                  bootstrap_disk=stage_bootstrap_disk(path,hw,result,root/"private-apex-bootstrap-disk",source)
+                  assert bootstrap_disk["status"]=="PRIVATE_APEX_BOOTSTRAP_NONEXEC_EXT4_READBACK_ONLY"
+                  assert bootstrap_disk["member_count"]==35 and bootstrap_disk["all_member_xattrs_readback_verified"]
+                  assert not bootstrap_disk["guest_mounted"] and not bootstrap_disk["safe_to_flash"]
+                  (evidence/"r800-apex-bootstrap-disk.json").write_text(json.dumps(bootstrap_disk,indent=2,sort_keys=True)+"\n")
+                  print("WEAR51_APEX_BOOTSTRAP_DISK",json.dumps(bootstrap_disk,sort_keys=True))
           if "super.img" in images:
               assert "system.img" not in images, "Ambiguous System source"
               raw=root/"super.raw"
@@ -3089,6 +3096,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/r800-early-boot-dependency-review.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-provider-review.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-diagnostic-manifest.json
+            ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-disk.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json
