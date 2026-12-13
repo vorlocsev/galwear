@@ -1511,6 +1511,28 @@ jobs:
           for key in ("original_executable_launched","apex_activated","safe_to_flash"):
               assert result[key] is False,key
           PY
+      - name: Review original APEX bootstrap interpreter and execution transition rules
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_early_dependencies import review_bootstrap_execution
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          load=lambda name:evidence_json(evidence/name,16*1024*1024)
+          result=review_bootstrap_execution(load("original-hardware-rc-system.json"),
+              load("r800-apex-bootstrap-disk.json"),load("r800-apex-bootstrap-policy.json"),
+              load("selinux-intake.json"),root/"private-property-guest",os.environ["GITHUB_SHA"])
+          assert result["status"]=="ORIGINAL_APEX_BOOTSTRAP_EXECUTION_PREFLIGHT_ONLY"
+          assert len(result["original_pt_interp"])==2 and len(result["transitions"])==2
+          assert not result["runtime_transition_verified"] and not result["services_started"]
+          assert not result["safe_to_flash"]
+          (evidence/"r800-apex-bootstrap-execution-preflight.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_APEX_BOOTSTRAP_EXECUTION_PREFLIGHT",json.dumps(result,sort_keys=True))
+          PY
       - name: Verify canonical original init disk access under original SELinux enforcing policy
         shell: bash
         run: |
@@ -3155,6 +3177,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-disk.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-transport.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-policy.json
+            ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-execution-preflight.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json
