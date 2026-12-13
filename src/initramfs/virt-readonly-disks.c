@@ -24,11 +24,13 @@
 #error "Transition requires label probe"
 #endif
 
-#if defined(GALWEAR_WEAR51_PAYLOAD_TRANSPORT) || defined(GALWEAR_WEAR51_INIT_TRANSPORT)
-#if defined(GALWEAR_LABEL_PROBE) || defined(GALWEAR_TRANSITION_PROBE) || defined(GALWEAR_SERVICE_PROBE) || (defined(GALWEAR_WEAR51_PAYLOAD_TRANSPORT) && defined(GALWEAR_WEAR51_INIT_TRANSPORT))
+#if defined(GALWEAR_WEAR51_PAYLOAD_TRANSPORT) || defined(GALWEAR_WEAR51_INIT_TRANSPORT) || defined(GALWEAR_WEAR51_APEX_TRANSPORT)
+#if defined(GALWEAR_LABEL_PROBE) || defined(GALWEAR_TRANSITION_PROBE) || defined(GALWEAR_SERVICE_PROBE) || (defined(GALWEAR_WEAR51_PAYLOAD_TRANSPORT) && defined(GALWEAR_WEAR51_INIT_TRANSPORT)) || (defined(GALWEAR_WEAR51_APEX_TRANSPORT) && (defined(GALWEAR_WEAR51_PAYLOAD_TRANSPORT) || defined(GALWEAR_WEAR51_INIT_TRANSPORT)))
 #error "Wear51 transport must never execute Android or load policy"
 #endif
-#ifdef GALWEAR_WEAR51_INIT_TRANSPORT
+#if defined(GALWEAR_WEAR51_APEX_TRANSPORT)
+static const char *const names[] = {"apex_payload"};
+#elif defined(GALWEAR_WEAR51_INIT_TRANSPORT)
 static const char *const names[] = {"init_payload"};
 #else
 static const char *const names[] = {"sm_payload"};
@@ -280,6 +282,62 @@ static int check_init_members(void)
 }
 #endif
 
+
+#ifdef GALWEAR_WEAR51_APEX_TRANSPORT
+static int check_apex_members(void)
+{
+    FILE *list=fopen("/galwear-apex-members.list","r");
+    if (!list) return 1;
+    char line[256], path[160], previous[160]="", target[256];
+    unsigned count=0, rc_seen=0, apexd_seen=0, config_seen=0, linker_seen=0;
+    unsigned long long total=0;
+    while (fgets(line,sizeof(line),list)) {
+        unsigned long long size;
+        char extra;
+        if (!strchr(line,'\n') || sscanf(line,"%159s %llu %c",path,&size,&extra)!=2 ||
+            !size || size>32ULL*1024*1024 || ++count>35 || strcmp(previous,path)>=0 ||
+            strstr(path,"..") || strspn(path,"/ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.+-")!=strlen(path))
+            return 2;
+        int rc=!strcmp(path,"/system/etc/init/apexd.rc");
+        int apexd=!strcmp(path,"/system/bin/apexd");
+        int config=!strcmp(path,"/apex/com.android.runtime/bin/linkerconfig");
+        int linker=!strcmp(path,"/apex/com.android.runtime/bin/linker");
+        if (!rc && !apexd && !config && !linker) {
+            const char *name=NULL;
+            const char *roots[]={"/system/lib/bootstrap/","/system/lib/","/apex/com.android.runtime/lib/bionic/"};
+            for (unsigned i=0;i<sizeof(roots)/sizeof(roots[0]);++i) {
+                size_t len=strlen(roots[i]);
+                if (!strncmp(path,roots[i],len)) { name=path+len; break; }
+            }
+            if (!name || strlen(name)<=3 || strchr(name,'/') || strcmp(name+strlen(name)-3,".so")) return 3;
+        }
+        if (snprintf(target,sizeof(target),"/mnt/apex_payload%s",path)>=(int)sizeof(target)) return 4;
+        int fd=open(target,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+        struct stat st;
+        unsigned char buf[4096];
+        if (fd<0 || fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_uid || st.st_gid ||
+            (st.st_mode&07777)!=0444 || (unsigned long long)st.st_size!=size) return 5;
+        ssize_t n=read(fd,buf,sizeof(buf));
+        if (n<=0 || (!rc && (n<52 || memcmp(buf,"\x7f""ELF\x01\x01\x01",7) || buf[18]!=40 || buf[19]!=0))) return 6;
+        unsigned long long actual=(unsigned long long)n;
+        while ((n=read(fd,buf,sizeof(buf)))>0) {
+            actual+=(unsigned long long)n;
+            if (actual>size) return 7;
+        }
+        if (n<0 || close(fd) || actual!=size) return 7;
+        total+=actual;
+        if (total>128ULL*1024*1024) return 8;
+        rc_seen+=(unsigned)rc; apexd_seen+=(unsigned)apexd;
+        config_seen+=(unsigned)config; linker_seen+=(unsigned)linker;
+        strcpy(previous,path);
+        printf("r800-apex-disk: member=%s bytes=%llu mode=0444 arm32=%d read=1\n",path,size,!rc);
+    }
+    if (ferror(list) || fclose(list) || count!=35 || rc_seen!=1 || apexd_seen!=1 || config_seen!=1 || linker_seen!=1) return 9;
+    printf("r800-apex-disk: PASS count=%u bytes=%llu noexec=1 policy=not-loaded apexd=not-started\n",count,total);
+    return 0;
+}
+#endif
+
 int main(void)
 {
     if (getpid() != 1 || setvbuf(stdout, NULL, _IONBF, 0)) return 1;
@@ -318,7 +376,7 @@ int main(void)
         ++count;
     }
     if (ferror(list) || fclose(list) || !count) return fail("disk-manifest-end", 5);
-#if defined(GALWEAR_WEAR51_PAYLOAD_TRANSPORT) || defined(GALWEAR_WEAR51_INIT_TRANSPORT)
+#if defined(GALWEAR_WEAR51_PAYLOAD_TRANSPORT) || defined(GALWEAR_WEAR51_INIT_TRANSPORT) || defined(GALWEAR_WEAR51_APEX_TRANSPORT)
     if (count!=1) return fail("wear51-disk-count",10);
 #endif
     /* No unlisted device is mounted; images stay mounted read-only. */
@@ -364,6 +422,10 @@ int main(void)
 #ifdef GALWEAR_WEAR51_INIT_TRANSPORT
     int init_members=check_init_members();
     if (init_members) return fail("wear51-init-members",init_members);
+#endif
+#ifdef GALWEAR_WEAR51_APEX_TRANSPORT
+    int apex_members=check_apex_members();
+    if (apex_members) return fail("wear51-apex-members",apex_members);
 #endif
     const struct timespec delay = {5, 0};
     unsigned sequence = 0;
