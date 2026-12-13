@@ -2973,7 +2973,7 @@ jobs:
           import json,os
           from pathlib import Path
           from r800_wear51_property_area_linkage import evidence_json
-          from r800_wear51_early_dependencies import correlate
+          from r800_wear51_early_dependencies import correlate,correlate_runtime_bootstrap
           evidence=Path(os.environ["RUNNER_TEMP"])/"wear51-evidence"
           load=lambda name:evidence_json(evidence/name,16*1024*1024)
           result=correlate(load("original-hardware-rc-system.json"),
@@ -2983,6 +2983,12 @@ jobs:
           assert len(result["command_failures"])==2 and not result["safe_to_flash"]
           (evidence/"r800-early-boot-dependency-review.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
           print("WEAR51_EARLY_BOOT_DEPENDENCY_REVIEW",json.dumps(result,sort_keys=True))
+          bootstrap=correlate_runtime_bootstrap(load("original-hardware-rc-system.json"),
+              load("apex-runtime.json"),os.environ["GITHUB_SHA"])
+          assert bootstrap["status"]=="ORIGINAL_APEX_BOOTSTRAP_PROVIDER_REVIEW_ONLY"
+          assert not bootstrap["dependency_closure_verified"] and not bootstrap["safe_to_flash"]
+          (evidence/"r800-apex-bootstrap-provider-review.json").write_text(json.dumps(bootstrap,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_APEX_BOOTSTRAP_PROVIDER_REVIEW",json.dumps(bootstrap,sort_keys=True))
           PY
       - name: Remove original and extracted binary images
         if: always()
@@ -3074,6 +3080,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/r800-early-init-action-inventory.json
             ${{ runner.temp }}/wear51-evidence/original-file-context-inode-labels.json
             ${{ runner.temp }}/wear51-evidence/r800-early-boot-dependency-review.json
+            ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-provider-review.json
             ${{ runner.temp }}/wear51-evidence/property-area-compile.json
             ${{ runner.temp }}/wear51-evidence/property-area-linkage.json
             ${{ runner.temp }}/wear51-evidence/property-runtime-binding.json
