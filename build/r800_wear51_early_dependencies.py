@@ -38,7 +38,7 @@ def exact_inode(tool,image,path):
 def inspect_apexd_direct_candidates(tool,image,needed):
     """Fixed-path inode observations, not namespace resolution or ELF closure."""
     if (not isinstance(needed,list) or not 1<=len(needed)<=64 or
-            any(not isinstance(n,str) or not re.fullmatch(r"[A-Za-z0-9_+.-]+\\.so",n)
+            any(not isinstance(n,str) or not re.fullmatch(r"[A-Za-z0-9_+.-]+\.so",n)
                 or len(n)>255 for n in needed) or len(set(needed))!=len(needed)):
         raise ValueError("Invalid apexd DT_NEEDED inventory")
     roots=("/system/lib","/lib","/system/lib/bootstrap","/lib/bootstrap")
