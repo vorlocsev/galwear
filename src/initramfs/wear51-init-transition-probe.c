@@ -1338,7 +1338,18 @@ static int property_guest_linkage(int logfd)
 #if defined(GALWEAR_WEAR51_DISK_POLICY) || defined(GALWEAR_WEAR51_PROPERTY_DISK) || defined(GALWEAR_WEAR51_SM_PREREQUISITES) || defined(GALWEAR_WEAR51_UEVENTD_BINDER)
 #error "Original init disk policy is a separate noexec experiment"
 #endif
+#ifdef GALWEAR_WEAR51_APEX_DISK_POLICY
+#if defined(GALWEAR_WEAR51_INIT_STOCK) || defined(GALWEAR_WEAR51_INIT_LINKER_LIST) || defined(GALWEAR_WEAR51_INIT_INTERP) || defined(GALWEAR_WEAR51_INIT_DEFAULTS)
+#error "APEX policy access is non-executable and independent"
+#endif
+#define INIT_DISK "/mnt/apex_payload"
+#define INIT_DISK_SERIAL "galwear-apex_payload"
+#define INIT_DISK_CHECK "/system/bin/apexd"
+#else
 #define INIT_DISK "/mnt/init_payload"
+#define INIT_DISK_SERIAL "galwear-init_payload"
+#define INIT_DISK_CHECK "/system/bin/init"
+#endif
 #if (defined(GALWEAR_WEAR51_INIT_LINKER_LIST) + defined(GALWEAR_WEAR51_INIT_INTERP) + defined(GALWEAR_WEAR51_INIT_STOCK)) > 1 || (defined(GALWEAR_WEAR51_INIT_DEFAULTS) && (defined(GALWEAR_WEAR51_INIT_LINKER_LIST) || defined(GALWEAR_WEAR51_INIT_INTERP)))
 #error "Direct linker, diagnostic PT_INTERP and stock init must be separate"
 #endif
@@ -1387,7 +1398,7 @@ static int init_disk_prepare(void)
     unsigned long expected=ST_RDONLY|ST_NOSUID|ST_NODEV|ST_NOEXEC;
     if (mount("devtmpfs","/dev","devtmpfs",MS_NOSUID|MS_NOEXEC,NULL) ||
         mkdir("/mnt",0755) || mkdir(INIT_DISK,0755)) return 1;
-    if (!read_equals("/sys/block/vda/serial","galwear-init_payload") ||
+    if (!read_equals("/sys/block/vda/serial",INIT_DISK_SERIAL) ||
         !lstat("/dev/vdb",&st) || errno!=ENOENT) return 2;
     int fd=open("/dev/vda",O_RDONLY|O_NOFOLLOW|O_CLOEXEC),ro=0;
     if (fd<0 || fstat(fd,&st) || !S_ISBLK(st.st_mode) ||
@@ -1403,8 +1414,15 @@ static int init_disk_prepare(void)
     if (statfs("/system",&fs) || (unsigned long)fs.f_type!=0xef53UL ||
         statvfs("/system",&vfs) || (vfs.f_flag&expected)!=INIT_SYSTEM_FLAGS ||
         statvfs(INIT_DISK,&vfs) || (vfs.f_flag&expected)!=expected ||
-        lstat(INIT_DISK "/system/bin/init",&a) || lstat("/system/bin/init",&b) ||
+        lstat(INIT_DISK INIT_DISK_CHECK,&a) || lstat(INIT_DISK_CHECK,&b) ||
         !S_ISREG(b.st_mode) || a.st_dev!=b.st_dev || a.st_ino!=b.st_ino) return 5;
+#ifdef GALWEAR_WEAR51_APEX_DISK_POLICY
+    if (mkdir("/apex",0755) || mount(INIT_DISK "/apex","/apex",NULL,MS_BIND,NULL) ||
+        statvfs("/apex",&vfs) || (vfs.f_flag&expected)!=expected ||
+        lstat(INIT_DISK "/apex",&a) || lstat("/apex",&b) || !S_ISDIR(b.st_mode) ||
+        a.st_dev!=b.st_dev || a.st_ino!=b.st_ino) return 16;
+    puts("r800-apex-policy: canonical-apex=PASS same-inode=1 ro=1 noexec=1");
+#endif
 #ifdef GALWEAR_WEAR51_INIT_DEFAULTS
     const char *targets[]={"/vendor","/apex"};
     const char *sources[]={INIT_DISK "/vendor",INIT_DISK "/apex"};
@@ -1529,6 +1547,10 @@ static int init_disk_access(int logfd,char *manifest_data)
         unsigned mode;
         if (sscanf(line,"%159s %95s %llu %o %c",path,expected,&size,&mode,&extra)!=4 ||
             (strcmp(path,"/system") && strncmp(path,"/system/",8)
+#ifdef GALWEAR_WEAR51_APEX_DISK_POLICY
+             && strcmp(path,"/apex") && strcmp(path,"/apex/com.android.runtime")
+             && strncmp(path,"/apex/com.android.runtime/",26)
+#endif
 #ifdef GALWEAR_WEAR51_INIT_DEFAULTS
              && strcmp(path,"/vendor") && strcmp(path,"/vendor/build.prop") && strcmp(path,"/apex")
 #endif
