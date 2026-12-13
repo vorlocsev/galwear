@@ -432,7 +432,8 @@ def stage_bootstrap_disk(image,system,runtime,output,source):
         disk_pin=stream_sha256(stream)
     checkout_sha(source)
     return {"status":"PRIVATE_APEX_BOOTSTRAP_NONEXEC_EXT4_READBACK_ONLY",
-            "source_sha":source,"system_sha256":pin,"runtime_apex_sha256":apex_pin,
+            "source_sha":source,"factory_sha256":system["factory_sha256"],
+            "system_sha256":pin,"runtime_apex_sha256":apex_pin,
             "image_sha256":disk_pin,"image_bytes":disk.stat().st_size,"ext4_features":features,
             "members":report,"member_count":len(report),"all_member_bytes_readback_verified":True,
             "all_member_xattrs_readback_verified":True,"runtime_member_labels_verified":True,
@@ -678,6 +679,135 @@ def experiment_bootstrap_transport(image,report,inputs,scratch,source):
                 raise ValueError("Bootstrap transport inputs changed")
             checkout_sha(source)
             result.update(live,**markers,status="VIRT_WEAR51_APEX_BOOTSTRAP_EXT4_TRANSPORT_ONLY",guest_mounted=True)
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
+        result["reason"]=str(exc)
+    return result
+
+
+def bootstrap_policy_manifest(report):
+    bootstrap_transport_manifest(report)
+    dirs=report["directories"]
+    origins=bootstrap_directory_origins(report["members"])
+    if (report.get("directory_labels_verified") is not True or
+            report.get("directory_count")!=len(dirs) or set(dirs)!=set(origins)):
+        raise ValueError("Complete original bootstrap directory evidence required")
+    for path,row in dirs.items():
+        if (row["origin"],row["source_path"])!=origins[path] or row["mode"]!=0o755:
+            raise ValueError("Unexpected bootstrap directory identity")
+    lines=[]
+    for path,row in sorted({**dirs,**report["members"]}.items()):
+        if (not re.fullmatch(r"u:object_r:[A-Za-z0-9_]+:s0",row["context"]) or
+                len(row["context"])>95 or not re.fullmatch(r"[a-f0-9]{64}",row["xattr_sha256"])):
+            raise ValueError("Invalid original bootstrap label evidence")
+        if path!="/":
+            lines.append(f"{path} {row['context']} {row.get('bytes',0)} {row['mode']:04o}\n")
+    raw="".join(lines).encode("ascii")
+    if not 0<len(raw)<16384:
+        raise ValueError("Bootstrap policy manifest outside bound")
+    return raw
+
+
+def inspect_bootstrap_policy(log,report):
+    from r800_wear51_policy_boot import inspect_init_transition,TRANSITION_MARKERS
+    from r800_qemu_user_init import EXPECTED,HEARTBEAT_PREFIX
+    result=inspect_init_transition(log)
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    manifest=bootstrap_policy_manifest(report).decode("ascii").splitlines()
+    apex=b"r800-apex-policy: canonical-apex=PASS same-inode=1 ro=1 noexec=1"
+    mount=b"r800-init-policy: mount=PASS block-ro=1 ext4-ro=1 nosuid=1 nodev=1 noexec=1 same-inode=1"
+    markers=[mount]
+    for row in manifest:
+        path,context,size,mode=row.split()
+        markers.append(f"r800-init-policy: path={path} label=PASS bytes={size}".encode())
+    total=sum(r["bytes"] for r in report["members"].values())
+    markers.append(f"r800-init-policy: PASS labels={len(manifest)} files=35 bytes={total} domain=init enforcing=1".encode())
+    if ([l for l in lines if l.startswith(b"r800-apex-policy:")]!=[apex] or
+            [l for l in lines if l.startswith(b"r800-init-policy:")]!=markers or
+            not lines.index(EXPECTED.rstrip(b"\n"))<lines.index(apex)<lines.index(mount)<lines.index(TRANSITION_MARKERS[0]) or
+            not lines.index(TRANSITION_MARKERS[-1])<lines.index(markers[1]) or
+            any(l.startswith(HEARTBEAT_PREFIX) for l in lines[:lines.index(markers[-1])]) or
+            b"CPU features: detected: 32-bit EL0 Support" not in log):
+        raise ValueError("Incomplete original APEX enforcing access evidence")
+    return {**result,"policy_loaded":True,"enforcing_verified":True,
+            "guest_selinux_labels_verified":True,"guest_canonical_label_count":len(manifest),
+            "guest_member_count":35,"guest_member_bytes_read":total,
+            "canonical_system_same_inode_verified":True,"canonical_apex_same_inode_verified":True,
+            "mount_noexec_verified":True,"original_executable_launched":False,
+            "apex_activated":False,"safe_to_flash":False}
+
+
+def experiment_bootstrap_policy(image,report,transport,inventory,policy_root,inputs,scratch,source):
+    import tempfile,subprocess
+    from r800_graphics_donor_binding import checkout_sha
+    from r800_wear51_policy_boot import verified_blob
+    from r800_qemu_selinux_transition import make_archive
+    from r800_qemu_readonly_disks import command
+    from r800_qemu_guest_abi import verify_baseline,read_bounded_json
+    from r800_qemu_system_init import observe_boot,kernel_bytes
+    from r800_qemu_rootfs_preflight import verify_archive
+    from r800_wear51_sm_disk_transport import verify_config
+    from r800_wear51_sm_disk_policy import original_command
+    from r800_wear51_sm_labeled_image import stream_sha256
+    result={"status":"REVIEW_REQUIRED","source_sha":source,"policy_loaded":False,
+            "enforcing_verified":False,"guest_selinux_labels_verified":False,
+            "android_init_started":False,"apex_activated":False,"safe_to_flash":False}
+    try:
+        checkout_sha(source)
+        manifest=bootstrap_policy_manifest(report)
+        if (any(r.get("source_sha")!=source or r.get("safe_to_flash") is not False
+                for r in (report,transport,inventory)) or
+                inventory["factory_sha256"]!=report["factory_sha256"] or
+                transport["image_sha256"]!=report["image_sha256"] or
+                transport["status"]!="VIRT_WEAR51_APEX_BOOTSTRAP_EXT4_TRANSPORT_ONLY" or
+                transport["disk_hash_unchanged"] is not True or transport["mount_noexec_verified"] is not True or
+                transport["guest_member_count"]!=35 or transport["android_init_started"] is not False):
+            raise ValueError("Same-head original bootstrap transport and policy required")
+        image,policy_root,inputs,scratch=map(Path,(image,policy_root,inputs,scratch))
+        pin=report["image_sha256"]
+        def verify_disk():
+            if (not re.fullmatch(r"[a-f0-9]{64}",pin) or image.is_symlink() or
+                    not image.is_file() or image.resolve()!=image.absolute() or
+                    image.stat().st_size!=128*1024**2):
+                raise ValueError("Invalid private bootstrap disk")
+            with image.open("rb") as stream:
+                if stream_sha256(stream)!=pin:
+                    raise ValueError("Bootstrap disk identity mismatch")
+        verify_disk()
+        policy_path=policy_root/"original-policy"
+        if (policy_root.is_symlink() or not policy_root.is_dir() or policy_root.stat().st_mode&0o077 or
+                policy_path.is_symlink() or not policy_path.is_file() or policy_path.stat().st_mode&0o222):
+            raise ValueError("Missing retained original private policy")
+        policy=verified_blob(inventory,policy_root)
+        kernel=inputs/"compat-policy-block-kernel/arch/arm64/boot/Image"
+        kpin=verify_baseline(inputs/"compat-policy-block-baseline.json",kernel)
+        cfg=read_bounded_json(inputs/"compat-policy-block-kernel/virt-config-evidence.json")
+        verify_config(cfg,kpin)
+        if transport["kernel_sha256"]!=kpin or transport["config_sha256"]!=cfg["config_sha256"]:
+            raise ValueError("Bootstrap transport kernel differs")
+        pid1=inputs/"policy-pid1-apex-disk"
+        archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",policy,
+                                      {"galwear-init-policy.list":manifest})
+        with tempfile.TemporaryDirectory(prefix="wear51-apex-policy-",dir=scratch) as temp:
+            work=Path(temp)
+            cpio,log=work/"policy.cpio",work/"console.log"
+            cpio.write_bytes(archive)
+            verify_archive(cpio,archive)
+            result.update(image_sha256=pin,kernel_sha256=kpin,config_sha256=cfg["config_sha256"],
+                          init_sha256=init_sha,archive_sha256=sha(archive),policy_sha256=sha(policy),
+                          guest_launch_attempted=True)
+            try:
+                live=observe_boot(original_command(command(kernel,cpio,[{"name":"apex_payload","path":image}])),log)
+                markers=inspect_bootstrap_policy(log.read_bytes(),report)
+            finally:
+                if log.is_file():
+                    result["console_tail"]=log.read_bytes()[-16384:].decode("utf-8","replace")
+                verify_disk()
+                result["disk_hash_unchanged"]=True
+            verify_archive(cpio,archive)
+            if sha(kernel_bytes(kernel))!=kpin or verified_blob(inventory,policy_root)!=policy:
+                raise ValueError("Original bootstrap policy inputs changed")
+            checkout_sha(source)
+            result.update(live,**markers,status="VIRT_WEAR51_APEX_BOOTSTRAP_ENFORCING_ACCESS_ONLY")
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
     return result
