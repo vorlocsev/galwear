@@ -717,6 +717,10 @@ jobs:
                   bootstrap_disk=stage_bootstrap_disk(path,hw,result,root/"private-apex-bootstrap-disk",source)
                   assert bootstrap_disk["status"]=="PRIVATE_APEX_BOOTSTRAP_NONEXEC_EXT4_READBACK_ONLY"
                   assert bootstrap_disk["member_count"]==35 and bootstrap_disk["all_member_xattrs_readback_verified"]
+                  assert bootstrap_disk["directory_labels_verified"] is True
+                  assert bootstrap_disk["directory_count"]==len(bootstrap_disk["directories"])
+                  assert bootstrap_disk["directories"]["/apex"]["context"]=="u:object_r:apex_mnt_dir:s0"
+                  assert bootstrap_disk["directories"]["/apex/com.android.runtime"]["context"]=="u:object_r:system_file:s0"
                   assert not bootstrap_disk["guest_mounted"] and not bootstrap_disk["safe_to_flash"]
                   (evidence/"r800-apex-bootstrap-disk.json").write_text(json.dumps(bootstrap_disk,indent=2,sort_keys=True)+"\n")
                   print("WEAR51_APEX_BOOTSTRAP_DISK",json.dumps(bootstrap_disk,sort_keys=True))
