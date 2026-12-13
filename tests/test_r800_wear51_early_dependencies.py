@@ -300,3 +300,31 @@ class EarlyDependenciesTests(unittest.TestCase):
             del dirs["/apex"]
             with self.assertRaises(ValueError):
                 e.bootstrap_policy_manifest(report)
+
+
+    def test_bootstrap_service_stanza_observes_original_options(self):
+        raw=(b"service apexd /system/bin/apexd\n    class core\n"
+             b"# comment\nservice apexd-bootstrap /system/bin/apexd --bootstrap\n"
+             b"    disabled\n    oneshot\n    user root\n"
+             b"service other /system/bin/other\n    disabled\n")
+        row=e.bootstrap_service_definition(raw)
+        self.assertEqual(row["declaration"],"service apexd-bootstrap /system/bin/apexd --bootstrap")
+        self.assertEqual(row["options"],["disabled","oneshot","user root"])
+        self.assertFalse(row["service_registered"])
+        for bad in (b"",b"service apexd /system/bin/apexd\n",
+                    b"service apexd-bootstrap /system/bin/other\n",b"\0"):
+            with self.assertRaises(ValueError):
+                e.bootstrap_service_definition(bad)
+
+    def test_original_interpreter_observation_does_not_follow_parent_alias(self):
+        from unittest.mock import patch
+        from r800_wear51_sm_system import elf_interpreter
+        import r800_wear51_sm_system as sm
+        with patch.object(sm,"elf_interpreter",return_value="/system/bin/bootstrap/linker"), \
+                patch.object(e,"exact_inode",return_value={"type":"symlink"}) as inode, \
+                patch.object(e,"ext4_member") as extract:
+            row=e.inspect_original_interpreter("debugfs","image",None,b"fixture")
+        self.assertEqual(row["status"],"PARENT_NOT_DIRECT_DIRECTORY")
+        self.assertFalse(row["runtime_mapping_verified"])
+        inode.assert_called_once_with("debugfs","image","/system")
+        extract.assert_not_called()
