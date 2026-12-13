@@ -243,3 +243,20 @@ class EarlyDependenciesTests(unittest.TestCase):
         e.verify_bootstrap_member(unpinned,raw,row["context"],label)
         with self.assertRaises(ValueError):
             e.verify_bootstrap_member(unpinned,raw,"invalid",b"invalid")
+
+
+    def test_bootstrap_transport_rejects_executable_mode_and_missing_members(self):
+        members={"/system/lib/lib%d.so"%i:{"bytes":52,"mode":0o444,"sha256":"a"*64}
+                 for i in range(35)}
+        report={"status":"PRIVATE_APEX_BOOTSTRAP_NONEXEC_EXT4_READBACK_ONLY",
+                "safe_to_flash":False,"guest_mounted":False,
+                "all_member_bytes_readback_verified":True,"all_member_xattrs_readback_verified":True,
+                "image_bytes":128*1024**2,"member_count":35,"members":members}
+        self.assertEqual(len(e.bootstrap_transport_manifest(report).splitlines()),35)
+        members["/system/lib/lib0.so"]["mode"]=0o555
+        with self.assertRaises(ValueError):
+            e.bootstrap_transport_manifest(report)
+        members["/system/lib/lib0.so"]["mode"]=0o444
+        del members["/system/lib/lib0.so"]
+        with self.assertRaises(ValueError):
+            e.bootstrap_transport_manifest(report)
