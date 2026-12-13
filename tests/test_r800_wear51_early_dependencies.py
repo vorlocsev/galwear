@@ -224,3 +224,22 @@ class EarlyDependenciesTests(unittest.TestCase):
             members["/bin/linker"]["sha256"]="a"*64
             with self.assertRaises(ValueError):
                 e.build_bootstrap_manifest(system,runtime,"a"*40)
+
+
+    def test_bootstrap_member_identity_rejects_changed_bytes_and_labels(self):
+        raw=b"original bootstrap member"
+        label=b"u:object_r:system_lib_file:s0\0"
+        row={"bytes":len(raw),"sha256":e.sha(raw),"context":label[:-1].decode(),
+             "xattr_sha256":e.sha(label)}
+        e.verify_bootstrap_member(row,raw,row["context"],label)
+        for bad in (b"wrong",None):
+            with self.assertRaises(ValueError):
+                e.verify_bootstrap_member(row,bad,row["context"],label)
+        with self.assertRaises(ValueError):
+            e.verify_bootstrap_member(row,raw,"u:object_r:other_file:s0",b"u:object_r:other_file:s0\0")
+        with self.assertRaises(ValueError):
+            e.verify_bootstrap_member(row,raw,row["context"],label[:-1])
+        unpinned={**row,"context":None,"xattr_sha256":None}
+        e.verify_bootstrap_member(unpinned,raw,row["context"],label)
+        with self.assertRaises(ValueError):
+            e.verify_bootstrap_member(unpinned,raw,"invalid",b"invalid")
