@@ -526,3 +526,112 @@ def correlate(system,action,lexical,labels,source):
             "observed_vendor_context_read_denials":action["vendor_init_rootfs_file_context_read_denials"],
             "original_rc_staged":False,"services_started":False,"apex_activated":False,
             "policy_changed":False,"safe_to_flash":False}
+
+
+def bootstrap_transport_manifest(report):
+    if (report.get("status")!="PRIVATE_APEX_BOOTSTRAP_NONEXEC_EXT4_READBACK_ONLY" or
+            report.get("safe_to_flash") is not False or report.get("guest_mounted") is not False or
+            report.get("all_member_bytes_readback_verified") is not True or
+            report.get("all_member_xattrs_readback_verified") is not True or
+            report.get("image_bytes")!=128*1024**2 or report.get("member_count")!=35):
+        raise ValueError("Verified original bootstrap inventory disk required")
+    rows=report["members"]
+    if len(rows)!=35:
+        raise ValueError("Unexpected bootstrap member count")
+    for path,row in rows.items():
+        if (not re.fullmatch(r"/[A-Za-z0-9_./+-]+",path) or ".." in path or len(path)>159 or
+                type(row["bytes"]) is not int or not 0<row["bytes"]<=MAX_BINARY or
+                row["mode"]!=0o444 or not re.fullmatch(r"[a-f0-9]{64}",row["sha256"])):
+            raise ValueError("Invalid bootstrap transport member")
+    return "".join(f"{p} {r['bytes']}\n" for p,r in sorted(rows.items())).encode("ascii")
+
+
+def inspect_bootstrap_transport(log,report,disks):
+    from r800_qemu_readonly_disks import inspect_console
+    from r800_qemu_user_init import HEARTBEAT_PREFIX
+    result=inspect_console(log,disks)
+    bootstrap_transport_manifest(report)
+    rows=report["members"]
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    markers=[f"r800-apex-disk: member={p} bytes={r['bytes']} mode=0444 arm32={int(p!='/system/etc/init/apexd.rc')} read=1".encode()
+             for p,r in sorted(rows.items())]
+    total=sum(r["bytes"] for r in rows.values())
+    markers.append(f"r800-apex-disk: PASS count=35 bytes={total} noexec=1 policy=not-loaded apexd=not-started".encode())
+    disk_end=b"r800-virt-disk: PASS count=1 policy=not-loaded android=not-started"
+    if ([l for l in lines if l.startswith(b"r800-apex-disk:")]!=markers or
+            not lines.index(disk_end)<lines.index(markers[0]) or
+            any(l.startswith(HEARTBEAT_PREFIX) for l in lines[:lines.index(markers[-1])])):
+        raise ValueError("Incomplete or out-of-order bootstrap transport evidence")
+    return {**result,"guest_member_count":35,"guest_arm32_member_count":34,
+            "guest_member_bytes_read":total,"guest_member_metadata_verified":True,
+            "mount_noexec_verified":True,"original_executable_launched":False,
+            "apex_activated":False,"safe_to_flash":False}
+
+
+def experiment_bootstrap_transport(image,report,inputs,scratch,source):
+    import tempfile,subprocess
+    from r800_graphics_donor_binding import checkout_sha
+    from r800_qemu_readonly_disks import command,disk_archive
+    from r800_qemu_guest_abi import verify_baseline,read_bounded_json
+    from r800_qemu_system_init import observe_boot,kernel_bytes
+    from r800_qemu_rootfs_preflight import verify_archive
+    from r800_initramfs_spec import validate_init
+    from r800_wear51_sm_disk_transport import verify_config
+    from r800_wear51_sm_labeled_image import stream_sha256
+    result={"status":"REVIEW_REQUIRED","source_sha":source,"guest_mounted":False,
+            "guest_selinux_labels_verified":False,"android_init_started":False,
+            "apex_activated":False,"safe_to_flash":False}
+    try:
+        checkout_sha(source)
+        manifest=bootstrap_transport_manifest(report)
+        if report["source_sha"]!=source:
+            raise ValueError("Bootstrap transport requires same-head disk")
+        image,inputs,scratch=map(Path,(image,inputs,scratch))
+        pin=report["image_sha256"]
+        def verify_disk():
+            if (not re.fullmatch(r"[a-f0-9]{64}",pin) or image.is_symlink() or
+                    not image.is_file() or image.resolve()!=image.absolute() or
+                    image.stat().st_size!=128*1024**2):
+                raise ValueError("Invalid private bootstrap disk")
+            with image.open("rb") as stream:
+                if stream_sha256(stream)!=pin:
+                    raise ValueError("Bootstrap disk identity mismatch")
+        verify_disk()
+        kernel=inputs/"compat-policy-block-kernel/arch/arm64/boot/Image"
+        kpin=verify_baseline(inputs/"compat-policy-block-baseline.json",kernel)
+        cfg=read_bounded_json(inputs/"compat-policy-block-kernel/virt-config-evidence.json")
+        verify_config(cfg,kpin)
+        pid1=inputs/"apex-disk-pid1"
+        init=validate_init(pid1/"init")
+        spec=read_bounded_json(pid1/"initramfs-evidence.json")
+        if spec.get("status")!="NON_RELEASE_INITRAMFS_SPEC_ONLY" or spec.get("init")!=init:
+            raise ValueError("Bootstrap PID1 provenance mismatch")
+        binary=(pid1/"init").read_bytes()
+        if sha(binary)!=init["sha256"] or len(binary)>2*1024**2:
+            raise ValueError("Bootstrap PID1 identity mismatch")
+        disks=[{"name":"apex_payload","path":image,"bytes":128*1024**2,
+                "sha256":pin,"manifest_slot":"vda"}]
+        archive=disk_archive(binary,disks,[("galwear-apex-members.list",(0o100400,manifest,0,0))])
+        with tempfile.TemporaryDirectory(prefix="wear51-apex-transport-",dir=scratch) as temp:
+            work=Path(temp)
+            cpio,log=work/"transport.cpio",work/"console.log"
+            cpio.write_bytes(archive)
+            verify_archive(cpio,archive)
+            result.update(image_sha256=pin,kernel_sha256=kpin,config_sha256=cfg["config_sha256"],
+                          init_sha256=init["sha256"],archive_sha256=sha(archive),guest_launch_attempted=True)
+            try:
+                live=observe_boot(command(kernel,cpio,disks),log)
+                markers=inspect_bootstrap_transport(log.read_bytes(),report,disks)
+            finally:
+                if log.is_file():
+                    result["console_tail"]=log.read_bytes()[-16384:].decode("utf-8","replace")
+                verify_disk()
+                result["disk_hash_unchanged"]=True
+            verify_archive(cpio,archive)
+            if sha(kernel_bytes(kernel))!=kpin or validate_init(pid1/"init")!=init:
+                raise ValueError("Bootstrap transport inputs changed")
+            checkout_sha(source)
+            result.update(live,**markers,status="VIRT_WEAR51_APEX_BOOTSTRAP_EXT4_TRANSPORT_ONLY",guest_mounted=True)
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
+        result["reason"]=str(exc)
+    return result
