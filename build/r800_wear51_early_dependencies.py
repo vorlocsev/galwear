@@ -301,6 +301,30 @@ def verify_bootstrap_member(row,raw,context,label):
         raise ValueError("Original bootstrap member identity mismatch")
 
 
+def bootstrap_directory_origins(members):
+    """Derive exact source directory paths, keeping the APEX mountpoint separate."""
+    from pathlib import PurePosixPath
+    prefix="/apex/com.android.runtime"
+    dirs={}
+    for path in members:
+        if (not re.fullmatch(r"/[A-Za-z0-9_./+-]+",path) or ".." in path or
+                str(PurePosixPath(path))!=path or path=="/"):
+            raise ValueError("Invalid bootstrap member path")
+        for parent in PurePosixPath(path).parents:
+            name=str(parent)
+            if name in members:
+                raise ValueError("Bootstrap file and directory collision")
+            if name==prefix or name.startswith(prefix+"/"):
+                dirs[name]=("com.android.runtime",name[len(prefix):] or "/")
+            elif name=="/" or name=="/apex" or name=="/system" or name.startswith("/system/"):
+                dirs[name]=("system",name)
+            else:
+                raise ValueError("Unexpected bootstrap directory")
+    if len(dirs)>32 or not {"/","/apex",prefix,"/system"}<=set(dirs):
+        raise ValueError("Incomplete bootstrap directory coverage")
+    return dict(sorted(dirs.items()))
+
+
 def stage_bootstrap_disk(image,system,runtime,output,source):
     """Separate non-executable EXT4 inventory disk; never mount or boot it."""
     import os,shutil,subprocess,tempfile
@@ -323,6 +347,7 @@ def stage_bootstrap_disk(image,system,runtime,output,source):
     output.mkdir(mode=0o700,exist_ok=False)
     disk=output/"bootstrap-inventory.ext4"
     report={}
+    directories={}
     with tempfile.TemporaryDirectory(prefix="bootstrap-work-",dir=output) as tmp:
         work=Path(tmp)
         private=work/"system.img"
@@ -360,6 +385,19 @@ def stage_bootstrap_disk(image,system,runtime,output,source):
             commands.extend((f"ea_set -f {attr} {path} security.selinux",
                              f"set_inode_field {path} uid 0",f"set_inode_field {path} gid 0"))
             report[path]={**row,"context":context,"xattr_sha256":sha(label),"mode":0o444}
+        for i,(path,(origin,relative)) in enumerate(bootstrap_directory_origins(report).items()):
+            t,img,scratch=(tool,private,work) if origin=="system" else (atool,apayload,awork)
+            context,label=read_original_xattr(t,img,relative,stat.S_IFDIR,scratch)
+            target=tree/path.lstrip("/")
+            if not target.is_dir() or target.is_symlink():
+                raise ValueError("Missing bootstrap tree directory")
+            target.chmod(0o755)
+            attr=work/f"dir-label-{i}"
+            attr.write_bytes(label)
+            commands.extend((f"ea_set -f {attr} {path} security.selinux",
+                             f"set_inode_field {path} uid 0",f"set_inode_field {path} gid 0"))
+            directories[path]={"origin":origin,"source_path":relative,"context":context,
+                               "xattr_sha256":sha(label),"mode":0o755}
         def call(name,*args):
             return subprocess.run([tools[name],*map(str,args)],check=True,capture_output=True,timeout=60)
         with disk.open("xb") as stream:
@@ -379,6 +417,13 @@ def stage_bootstrap_disk(image,system,runtime,output,source):
             info=call("debugfs","-R","stat "+path,disk).stdout.decode("ascii")
             if not re.search(r"Mode:\s+0*444(?:\s|$)",info) or not re.search(r"User:\s+0\s+Group:\s+0(?:\s|$)",info):
                 raise ValueError("Bootstrap inventory file mode or owner mismatch")
+        for path,row in sorted(directories.items()):
+            context,label=read_original_xattr(tool,disk,path,stat.S_IFDIR,work)
+            info=call("debugfs","-R","stat "+path,disk).stdout.decode("ascii")
+            if (context!=row["context"] or sha(label)!=row["xattr_sha256"] or
+                    not re.search(r"Mode:\s+0*755(?:\s|$)",info) or
+                    not re.search(r"User:\s+0\s+Group:\s+0(?:\s|$)",info)):
+                raise ValueError("Bootstrap directory label or metadata mismatch")
         reader.verify_unchanged()
         if digest(private,4*1024**3)["sha256"]!=pin or digest(image,4*1024**3)["sha256"]!=pin:
             raise ValueError("Original System changed")
@@ -391,7 +436,8 @@ def stage_bootstrap_disk(image,system,runtime,output,source):
             "image_sha256":disk_pin,"image_bytes":disk.stat().st_size,"ext4_features":features,
             "members":report,"member_count":len(report),"all_member_bytes_readback_verified":True,
             "all_member_xattrs_readback_verified":True,"runtime_member_labels_verified":True,
-            "directory_labels_verified":False,"payload_staged":True,"guest_mounted":False,
+            "directories":directories,"directory_count":len(directories),
+            "directory_labels_verified":True,"payload_staged":True,"guest_mounted":False,
             "namespace_resolution_verified":False,"services_started":False,
             "apex_activated":False,"safe_to_flash":False}
 
