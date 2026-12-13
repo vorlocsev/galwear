@@ -49,3 +49,38 @@ class EarlyDependenciesTests(unittest.TestCase):
             self.assertEqual(len(result["executables"]),6)
             self.assertFalse(result["apex_activated"])
             self.assertFalse(result["safe_to_flash"])
+
+
+    def test_direct_candidates_are_bounded_and_do_not_follow_non_directories(self):
+        from unittest.mock import patch
+        directory={"status":"EXACT_INODE_OBSERVED","type":"directory","inode":42,"bytes":4096}
+        symlink={"status":"EXACT_INODE_OBSERVED","type":"symlink","inode":43,"bytes":10}
+        absent={"status":"ABSENT_AT_SELECTED_PATH"}
+        def inode(tool,image,path):
+            if path in ("/system/lib","/system/bin","/system/bin/bootstrap"):
+                return directory
+            if path=="/lib":
+                return symlink
+            return absent
+        with patch.object(e,"exact_inode",side_effect=inode) as exact:
+            result=e.inspect_apexd_direct_candidates("debugfs","image",["libc.so","libbinder.so"])
+            self.assertEqual(set(result["libraries"]),{"libc.so","libbinder.so"})
+            self.assertEqual(result["libraries"]["libc.so"]["/system/lib/libc.so"],absent)
+            self.assertEqual(result["libraries"]["libc.so"]["/lib/libc.so"]["status"],
+                             "PARENT_NOT_DIRECT_DIRECTORY")
+            self.assertEqual(result["linkerconfig_bootstrap_candidate"],absent)
+            self.assertFalse(result["dependency_closure_verified"])
+            self.assertFalse(result["safe_to_flash"])
+            paths=[call.args[2] for call in exact.call_args_list]
+            self.assertNotIn("/lib/libc.so",paths)
+            self.assertNotIn("/lib/bootstrap",paths)
+            self.assertIn("/system/bin/bootstrap/linkerconfig",paths)
+
+    def test_direct_candidate_input_rejects_malformed_names(self):
+        from unittest.mock import patch
+        for invalid in ([],["../libc.so"],["libc.so","libc.so"],["libcXso"],
+                        ["libc.so;stat /etc"],["lib%d.so"%i for i in range(65)]):
+            with patch.object(e,"exact_inode") as exact:
+                with self.assertRaises(ValueError):
+                    e.inspect_apexd_direct_candidates("debugfs","image",invalid)
+                exact.assert_not_called()
