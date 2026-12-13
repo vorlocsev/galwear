@@ -260,3 +260,19 @@ class EarlyDependenciesTests(unittest.TestCase):
         del members["/system/lib/lib0.so"]
         with self.assertRaises(ValueError):
             e.bootstrap_transport_manifest(report)
+
+
+    def test_bootstrap_directory_origins_preserve_mount_boundary(self):
+        members={"/system/bin/apexd":{},
+                 "/apex/com.android.runtime/bin/linkerconfig":{},
+                 "/apex/com.android.runtime/lib/bionic/libc.so":{}}
+        dirs=e.bootstrap_directory_origins(members)
+        self.assertEqual(dirs["/"],("system","/"))
+        self.assertEqual(dirs["/apex"],("system","/apex"))
+        self.assertEqual(dirs["/apex/com.android.runtime"],("com.android.runtime","/"))
+        self.assertEqual(dirs["/apex/com.android.runtime/lib/bionic"],("com.android.runtime","/lib/bionic"))
+        self.assertEqual(dirs["/system/bin"],("system","/system/bin"))
+        for bad in ("/system/../bin/apexd","/system//bin/apexd","/vendor/bin/apexd",
+                    "/apex/com.android.art/bin/dex2oat","/system/bin"):
+            with self.assertRaises(ValueError):
+                e.bootstrap_directory_origins({**members,bad:{}})
