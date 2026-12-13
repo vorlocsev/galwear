@@ -128,3 +128,52 @@ class EarlyDependenciesTests(unittest.TestCase):
         options["/vendor/lib/libc.so"]=absent
         with self.assertRaises(ValueError):
             e.inspect_direct_provider_elfs("debugfs","image",None,candidates)
+
+
+    def test_transitive_waves_handle_cycles_and_keep_unresolved_names(self):
+        from unittest.mock import patch
+        direct={"status":"ORIGINAL_APEXD_DIRECT_PROVIDER_ELFS_STATIC_ONLY",
+                "dependency_closure_verified":False,"safe_to_flash":False,
+                "libraries":{"liba.so":{}}, "arm32_soname_candidate_names":["liba.so"],
+                "additional_needed_names":["libb.so"],"bytes_inspected":10}
+        def providers(tool,image,scratch,candidates):
+            names=candidates["names"]
+            return {"libraries":{n:{} for n in names},
+                    "arm32_soname_candidate_names":names if names==["libb.so"] else [],
+                    "additional_needed_names":["liba.so","ld-android.so"] if names==["libb.so"] else [],
+                    "bytes_inspected":5}
+        with patch.object(e,"inspect_apexd_direct_candidates",
+                          side_effect=lambda t,i,n:{"names":n}), \
+                patch.object(e,"inspect_direct_provider_elfs",side_effect=providers):
+            graph=e.inspect_transitive_candidates("debugfs","image",None,direct)
+        self.assertEqual(graph["inspected_names"],["ld-android.so","liba.so","libb.so"])
+        self.assertEqual(graph["names_without_system_candidate"],["ld-android.so"])
+        self.assertEqual(graph["uninspected_frontier"],[])
+        self.assertEqual(len(graph["waves"]),2)
+        self.assertFalse(graph["dependency_closure_verified"])
+
+    def test_runtime_bootstrap_correlation_does_not_claim_namespace_resolution(self):
+        source="a"*40
+        pin="b"*64
+        graph={"status":"ORIGINAL_APEXD_TRANSITIVE_CANDIDATES_STATIC_ONLY",
+               "safe_to_flash":False,"dependency_closure_verified":False,
+               "system_candidate_names":["libc.so"],"names_without_system_candidate":["ld-android.so"],
+               "uninspected_frontier":[]}
+        system={"source_sha":source,"image_sha256":pin,"partition":"system","safe_to_flash":False,
+                "early_boot_dependency_inventory":{"executables":{"/system/bin/apexd":{
+                    "transitive_candidates":graph}}}}
+        elf={"status":"OBSERVED","kind":"ELF_STATIC_ONLY","abi":"arm","elf_type":"ET_DYN",
+             "sha256":"c"*64}
+        runtime={"source_sha":source,"system_sha256":pin,
+                 "status":"WEAR51_MINIMAL_ARM32_RUNTIME_STATIC_ONLY","safe_to_flash":False,
+                 "apex_activation_verified":False,"modules":{"com.android.runtime":{
+                     "status":"SELECTED_APEX_MEMBERS_STATIC_ONLY","package_sha256":"d"*64,
+                     "members":{"/bin/linker":{**elf,"soname":"ld-android.so"},
+                                "/bin/linkerconfig":{**elf,"soname":None,"needed":["libc.so","libm.so"]}}}}}
+        result=e.correlate_runtime_bootstrap(system,runtime,source)
+        self.assertEqual(result["names_without_system_or_linker_candidate"],[])
+        self.assertEqual(result["linkerconfig_names_without_system_or_linker_candidate"],["libm.so"])
+        self.assertFalse(result["namespace_resolution_verified"])
+        self.assertFalse(result["apex_activated"])
+        with self.assertRaises(ValueError):
+            e.correlate_runtime_bootstrap(system,{**runtime,"source_sha":"e"*40},source)
