@@ -872,3 +872,88 @@ def experiment_bootstrap_policy(image,report,transport,inventory,policy_root,inp
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
     return result
+
+
+def review_bootstrap_execution(system,disk,access,inventory,policy_root,source,tool=None):
+    """Observe original interpreter and service transition rules; never execute donor binaries."""
+    import shutil,subprocess,tempfile
+    from r800_graphics_donor_binding import checkout_sha
+    from r800_donor_preflight import digest
+    from r800_wear51_policy_boot import verified_blob,unconditional_allow,unconditional_transition
+    checkout_sha(source)
+    if (any(r.get("source_sha")!=source or r.get("safe_to_flash") is not False
+            for r in (system,disk,access,inventory)) or
+            system["factory_sha256"]!=disk["factory_sha256"] or
+            inventory["factory_sha256"]!=disk["factory_sha256"] or
+            system["image_sha256"]!=disk["system_sha256"] or
+            access.get("status")!="VIRT_WEAR51_APEX_BOOTSTRAP_ENFORCING_ACCESS_ONLY" or
+            access["image_sha256"]!=disk["image_sha256"] or
+            any(access.get(k) is not True for k in ("enforcing_verified","init_domain_entered",
+                "disk_hash_unchanged","mount_noexec_verified","guest_selinux_labels_verified")) or
+            access.get("original_executable_launched") is not False):
+        raise ValueError("Same-head original enforcing access evidence required")
+    inv=system["early_boot_dependency_inventory"]
+    executable=inv["executables"]["/system/bin/apexd"]
+    rc=[r for r in inv["service_candidates"] if r["path"]=="/system/etc/init/apexd.rc"]
+    if len(rc)!=1:
+        raise ValueError("Expected single original apexd.rc")
+    service=rc[0]["bootstrap_definition"]
+    members=disk["members"]
+    paths=disk["original_pt_interp"]
+    if (set(paths)!={"/system/bin/apexd","/apex/com.android.runtime/bin/linkerconfig"} or
+            executable["interpreter"]["path"]!=paths["/system/bin/apexd"] or
+            executable["sha256"]!=members["/system/bin/apexd"]["sha256"] or
+            rc[0]["sha256"]!=members[rc[0]["path"]]["sha256"]):
+        raise ValueError("Original service and interpreter identity mismatch")
+    raw=verified_blob(inventory,policy_root)
+    if sha(raw)!=access["policy_sha256"]:
+        raise ValueError("Original enforcing policy identity mismatch")
+    tool=Path(tool or shutil.which("sesearch") or "").resolve(strict=True)
+    if not tool.is_file():
+        raise ValueError("sesearch required")
+    tool_pin=digest(tool,64*1024**2)["sha256"]
+    checks=[]
+    transitions=[]
+    types=(("apexd","apexd_exec"),("linkerconfig","linkerconfig_exec"))
+    rules=set()
+    for domain,entry in types:
+        rules.add(("init",domain,"process","transition"))
+        rules.add((domain,entry,"file","entrypoint"))
+        for perm in ("getattr","open","read","execute","map"):
+            rules.add(("init",entry,"file",perm))
+            for provider in ("system_linker_exec","system_bootstrap_lib_file","system_lib_file"):
+                rules.add((domain,provider,"file",perm))
+        rules.add(("init",entry,"file","execute_no_trans"))
+        for target in ("system_file","system_lib_file","system_bootstrap_lib_file","apex_mnt_dir"):
+            rules.add((domain,target,"dir","search"))
+    with tempfile.TemporaryDirectory(prefix="apex-policy-query-",dir=policy_root) as tmp:
+        policy=Path(tmp)/"policy"
+        policy.write_bytes(raw)
+        def query(args):
+            proc=subprocess.run([str(tool),*args,str(policy)],capture_output=True,
+                                text=True,timeout=30,check=True)
+            if len(proc.stdout)>1024*1024:
+                raise ValueError("APEX policy query output exceeds bound")
+            return proc.stdout.splitlines()
+        for domain,target,klass,perm in sorted(rules):
+            matches=unconditional_allow(query(["--allow","-s",domain,"-t",target,
+                    "-c",klass,"-p",perm]),klass,perm)
+            checks.append({"source":domain,"target":target,"class":klass,"permission":perm,
+                           "unconditional_rule_observed":bool(matches),"matching_rules":matches[:20]})
+        for domain,entry in types:
+            matches=unconditional_transition(query(["-T","-s","init","-t",entry,"-c","process"]),
+                                             "init",entry,domain)
+            transitions.append({"source":"init","executable":entry,"target":domain,
+                                "direct_transition_observed":bool(matches),"matching_rules":matches[:20]})
+        if policy.read_bytes()!=raw or verified_blob(inventory,policy_root)!=raw or digest(tool,64*1024**2)["sha256"]!=tool_pin:
+            raise ValueError("Original APEX policy query inputs changed")
+    checkout_sha(source)
+    return {"status":"ORIGINAL_APEX_BOOTSTRAP_EXECUTION_PREFLIGHT_ONLY","source_sha":source,
+            "factory_sha256":disk["factory_sha256"],"image_sha256":disk["image_sha256"],
+            "policy_sha256":sha(raw),"sesearch_sha256":tool_pin,
+            "original_bootstrap_service":service,"original_pt_interp":paths,
+            "apexd_system_interpreter_observation":executable["interpreter"],
+            "interpreter_paths_absent_from_diagnostic_members":sorted(set(paths.values())-set(members)),
+            "checks":checks,"transitions":transitions,"original_rc_registered":False,
+            "interpreter_runtime_mapping_verified":False,"runtime_transition_verified":False,
+            "services_started":False,"apex_activated":False,"safe_to_flash":False}
