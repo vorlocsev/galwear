@@ -25,7 +25,7 @@ from r800_donor_preflight import digest
 SYSTEM_PIN="aa1c723879307985c3c86f79fdc4e9a352f4b0e4d2c45be4c83d9972dbcaaaa3"
 MODULES={
     "com.android.runtime":("/system/apex/com.android.runtime.apex",
-        ("/bin/linker","/bin/linker64","/lib/bionic/libc.so","/lib/bionic/libm.so",
+        ("/bin/linker","/bin/linker64","/bin/linkerconfig","/lib/bionic/libc.so","/lib/bionic/libm.so",
          "/lib/bionic/libdl.so","/lib/bionic/libdl_android.so","/lib/bionic/ld-android.so")),
     "com.android.os.statsd":("/system/apex/com.google.android.os.statsd.apex",
         ("/lib/libstatspull.so","/lib/libstatssocket.so")),
