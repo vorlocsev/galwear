@@ -206,6 +206,90 @@ def correlate_runtime_bootstrap(system,runtime,source):
             "services_started":False,"apex_activated":False,"safe_to_flash":False}
 
 
+BOOTSTRAP_BIONIC=("libc.so","libm.so","libdl.so","libdl_android.so")
+
+
+def build_bootstrap_manifest(system,runtime,source):
+    """Select explicit diagnostic inputs only; no executable payload or mounts."""
+    review=correlate_runtime_bootstrap(system,runtime,source)
+    if any(review[k] for k in ("names_without_system_or_linker_candidate",
+                              "linkerconfig_names_without_system_or_linker_candidate",
+                              "uninspected_frontier")):
+        raise ValueError("Unresolved static bootstrap input names")
+    inv=system["early_boot_dependency_inventory"]
+    exe=inv["executables"]["/system/bin/apexd"]
+    graph=exe["transitive_candidates"]
+    direct=exe["direct_provider_elfs"]
+    if graph["names_without_system_candidate"]:
+        raise ValueError("Missing System provider candidates")
+    module=runtime["modules"]["com.android.runtime"]
+    members=module["members"]
+    rows={}
+    def add(path,origin,source_path,row):
+        if (path in rows or not re.fullmatch(r"[a-f0-9]{64}",row.get("sha256","")) or
+                not isinstance(row.get("bytes"),int) or not 0<row["bytes"]<=MAX_BINARY):
+            raise ValueError("Invalid or duplicate diagnostic input")
+        rows[path]={"origin":origin,"source_path":source_path,"sha256":row["sha256"],
+                    "bytes":row["bytes"],"context":row.get("context"),
+                    "xattr_sha256":row.get("xattr_sha256")}
+    for report in [direct]+[w["providers"] for w in graph["waves"]]:
+        for name,options in sorted(report["libraries"].items()):
+            path=("/system/lib/bootstrap/" if name in BOOTSTRAP_BIONIC else "/system/lib/")+name
+            row=options.get(path,{})
+            if (not re.fullmatch(r"[A-Za-z0-9_+.-]+[.]so",name) or
+                    row.get("arm32_soname_matches") is not True or
+                    row.get("soname")!=name or row.get("abi")!="arm" or
+                    row.get("elf_type")!="ET_DYN" or row.get("custom_search_path") is not False):
+                raise ValueError("Expected explicit System library provider: "+name)
+            expected=("system_bootstrap_lib_file" if name in BOOTSTRAP_BIONIC else "system_lib_file")
+            if row.get("context")!="u:object_r:"+expected+":s0":
+                raise ValueError("Unexpected original provider context")
+            add(path,"system",path,row)
+    names={p.rsplit("/",1)[1] for p in rows}
+    if names!=set(graph["inspected_names"]) or names!=set(graph["system_candidate_names"]):
+        raise ValueError("Static manifest graph coverage mismatch")
+    for report in [direct]+[w["providers"] for w in graph["waves"]]:
+        for name,options in report["libraries"].items():
+            path=("/system/lib/bootstrap/" if name in BOOTSTRAP_BIONIC else "/system/lib/")+name
+            if set(options[path]["needed"])-names:
+                raise ValueError("Manifest omits observed dependency edge")
+    if set(exe["static_linkage"]["needed"])-names:
+        raise ValueError("Manifest omits direct executable dependency")
+    for name in BOOTSTRAP_BIONIC:
+        member="/lib/bionic/"+name
+        row=members[member]
+        system_row=rows["/system/lib/bootstrap/"+name]
+        if (row.get("status")!="OBSERVED" or row.get("abi")!="arm" or
+                row.get("soname")!=name or row.get("sha256")!=system_row["sha256"] or
+                row.get("bytes")!=system_row["bytes"]):
+            raise ValueError("Runtime and System bootstrap Bionic differ")
+        add("/apex/com.android.runtime"+member,"com.android.runtime",member,row)
+    for member in ("/bin/linker","/bin/linkerconfig"):
+        add("/apex/com.android.runtime"+member,"com.android.runtime",member,members[member])
+    if rows["/system/lib/ld-android.so"]["sha256"]==rows["/apex/com.android.runtime/bin/linker"]["sha256"]:
+        raise ValueError("Expected distinct ld-android.so and Runtime linker")
+    if exe.get("context")!="u:object_r:apexd_exec:s0":
+        raise ValueError("Expected original apexd executable context")
+    add("/system/bin/apexd","system","/system/bin/apexd",exe)
+    rc=[r for r in inv["service_candidates"] if r["path"]=="/system/etc/init/apexd.rc"]
+    if len(rc)!=1 or rc[0].get("context")!="u:object_r:system_file:s0" or not any(
+            x["name"]=="apexd-bootstrap" and x["executable"]=="/system/bin/apexd"
+            for x in rc[0]["services"]):
+        raise ValueError("Expected original bootstrap service definition")
+    add(rc[0]["path"],"system",rc[0]["path"],rc[0])
+    if len(rows)>80 or sum(r["bytes"] for r in rows.values())>128*1024*1024:
+        raise ValueError("Bootstrap diagnostic manifest exceeds bounds")
+    return {"status":"ORIGINAL_APEX_BOOTSTRAP_DIAGNOSTIC_MANIFEST_ONLY",
+            "source_sha":source,"system_sha256":review["system_sha256"],
+            "runtime_apex_sha256":review["runtime_apex_sha256"],
+            "members":dict(sorted(rows.items())),"system_library_count":len(names),
+            "bionic_byte_identity_count":len(BOOTSTRAP_BIONIC),
+            "distinct_ld_android_and_linker":True,
+            "runtime_member_labels_verified":False,"payload_staged":False,
+            "namespace_resolution_verified":False,"dependency_closure_verified":False,
+            "services_started":False,"apex_activated":False,"safe_to_flash":False}
+
+
 def inspect_system_members(tool,image,scratch):
     dirs,services,binaries={},[],{}
     seen=set()
