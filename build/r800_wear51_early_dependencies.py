@@ -72,6 +72,62 @@ def inspect_apexd_direct_candidates(tool,image,needed):
             "dependency_closure_verified":False,"safe_to_flash":False}
 
 
+def inspect_direct_provider_elfs(tool,image,scratch,candidates):
+    """Inspect regular direct candidates; do not select a linker namespace."""
+    if (candidates.get("status")!="ORIGINAL_APEXD_DIRECT_INODE_CANDIDATES_ONLY" or
+            candidates.get("safe_to_flash") is not False):
+        raise ValueError("Original direct inode evidence required")
+    libraries=candidates["libraries"]
+    if not 1<=len(libraries)<=64:
+        raise ValueError("Direct provider count outside bound")
+    roots=("/system/lib","/lib","/system/lib/bootstrap","/lib/bootstrap")
+    rows={}
+    edges=set()
+    budget=0
+    for name,options in sorted(libraries.items()):
+        if (not re.fullmatch(r"[A-Za-z0-9_+.-]+[.]so",name) or len(name)>255 or
+                set(options)!={root+"/"+name for root in roots}):
+            raise ValueError("Invalid direct provider paths")
+        rows[name]={}
+        for path,entry in sorted(options.items()):
+            if entry.get("status")!="EXACT_INODE_OBSERVED" or entry.get("type")!="regular":
+                continue
+            size=entry["bytes"]
+            if not 0<size<=MAX_BINARY:
+                raise ValueError("Direct provider outside member bound")
+            budget+=size
+            if budget>64*1024*1024:
+                raise ValueError("Direct provider byte budget exceeded")
+            if exact_inode(tool,image,path)!=entry:
+                raise ValueError("Original direct provider inode changed")
+            raw=ext4_member(tool,image,path,MAX_BINARY,scratch)
+            if raw is None or len(raw)!=size:
+                raise ValueError("Original direct provider member changed")
+            context,label=read_original_xattr(tool,image,path,stat.S_IFREG,scratch)
+            row={"bytes":size,"sha256":sha(raw),"context":context,"xattr_sha256":sha(label)}
+            try:
+                elf=inspect_elf(raw)
+            except ValueError as exc:
+                row.update(status="ELF_REVIEW_REQUIRED",reason=str(exc))
+            else:
+                row.update(status="ORIGINAL_DIRECT_PROVIDER_ELF_STATIC_ONLY",abi=elf["abi"],
+                           elf_type=elf["elf_type"],soname=elf["soname"],needed=elf["needed"],
+                           custom_search_path=elf["custom_search_path"],
+                           arm32_soname_matches=(elf["abi"]=="arm" and
+                               elf["elf_type"]=="ET_DYN" and elf["soname"]==name))
+                if row["arm32_soname_matches"]:
+                    edges.update(elf["needed"])
+            rows[name][path]=row
+    covered=sorted(name for name,options in rows.items()
+                   if any(row.get("arm32_soname_matches") is True for row in options.values()))
+    return {"status":"ORIGINAL_APEXD_DIRECT_PROVIDER_ELFS_STATIC_ONLY",
+            "libraries":rows,"arm32_soname_candidate_names":covered,
+            "direct_names_without_matching_elf":sorted(set(libraries)-set(covered)),
+            "additional_needed_names":sorted(edges-set(libraries)),
+            "bytes_inspected":budget,"namespace_resolution_verified":False,
+            "dependency_closure_verified":False,"safe_to_flash":False}
+
+
 def inspect_system_members(tool,image,scratch):
     dirs,services,binaries={},[],{}
     seen=set()
@@ -136,6 +192,8 @@ def inspect_system_members(tool,image,scratch):
                         "abi","elf_type","needed","has_dynamic","custom_search_path","soname")}
                     row["static_linkage"]["dependency_closure_verified"]=False
                     row["direct_candidates"]=inspect_apexd_direct_candidates(tool,image,elf["needed"])
+                    row["direct_provider_elfs"]=inspect_direct_provider_elfs(
+                        tool,image,scratch,row["direct_candidates"])
             else:
                 row["status"]="INODE_REVIEW"
             binaries[path]=row
@@ -174,6 +232,12 @@ def correlate(system,action,lexical,labels,source):
                 "runtime_apex_providers_inspected","namespace_resolution_verified",
                 "dependency_closure_verified","safe_to_flash"))):
         raise ValueError("Original apexd direct candidate evidence incomplete")
+    providers=apexd.get("direct_provider_elfs",{})
+    if (providers.get("status")!="ORIGINAL_APEXD_DIRECT_PROVIDER_ELFS_STATIC_ONLY" or
+            set(providers.get("libraries",{}))!=set(linkage["needed"]) or
+            any(providers.get(k) is not False for k in (
+                "namespace_resolution_verified","dependency_closure_verified","safe_to_flash"))):
+        raise ValueError("Original apexd direct provider ELF evidence incomplete")
     commands={r["line"]:r["command"] for block in lexical["blocks"] for r in block["commands"]}
     messages=action["early_init_console_messages"]
     expected={83:("exec_start","exec_start apexd-bootstrap","Service not found"),
