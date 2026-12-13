@@ -84,3 +84,47 @@ class EarlyDependenciesTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     e.inspect_apexd_direct_candidates("debugfs","image",invalid)
                 exact.assert_not_called()
+
+
+    def test_direct_provider_elf_inventory_is_not_dependency_closure(self):
+        from unittest.mock import patch
+        roots=("/system/lib","/lib","/system/lib/bootstrap","/lib/bootstrap")
+        raw=b"original ELF fixture"
+        entry={"status":"EXACT_INODE_OBSERVED","type":"regular","inode":42,"bytes":len(raw)}
+        absent={"status":"ABSENT_AT_SELECTED_PATH"}
+        libraries={name:{root+"/"+name:absent for root in roots}
+                   for name in ("libbinder.so","libc.so")}
+        libraries["libbinder.so"]["/system/lib/libbinder.so"]=entry
+        libraries["libc.so"]["/system/lib/libc.so"]={**entry,"type":"symlink"}
+        candidates={"status":"ORIGINAL_APEXD_DIRECT_INODE_CANDIDATES_ONLY",
+                    "safe_to_flash":False,"libraries":libraries}
+        elf={"abi":"arm","elf_type":"ET_DYN","soname":"libbinder.so",
+             "needed":["libc.so","libbase.so"],"custom_search_path":False}
+        with patch.object(e,"exact_inode",return_value=entry), \
+                patch.object(e,"ext4_member",return_value=raw) as extract, \
+                patch.object(e,"read_original_xattr",return_value=("u:object_r:system_lib_file:s0",b"context")), \
+                patch.object(e,"inspect_elf",return_value=elf):
+            result=e.inspect_direct_provider_elfs("debugfs","image",None,candidates)
+            self.assertEqual(result["arm32_soname_candidate_names"],["libbinder.so"])
+            self.assertEqual(result["direct_names_without_matching_elf"],["libc.so"])
+            self.assertEqual(result["additional_needed_names"],["libbase.so"])
+            self.assertFalse(result["dependency_closure_verified"])
+            self.assertFalse(result["safe_to_flash"])
+            extract.assert_called_once_with("debugfs","image","/system/lib/libbinder.so",e.MAX_BINARY,None)
+
+    def test_direct_provider_rejects_changed_inode_and_unsafe_path(self):
+        from unittest.mock import patch
+        roots=("/system/lib","/lib","/system/lib/bootstrap","/lib/bootstrap")
+        absent={"status":"ABSENT_AT_SELECTED_PATH"}
+        options={root+"/libc.so":absent for root in roots}
+        options["/system/lib/libc.so"]={"status":"EXACT_INODE_OBSERVED","type":"regular","inode":42,"bytes":10}
+        candidates={"status":"ORIGINAL_APEXD_DIRECT_INODE_CANDIDATES_ONLY",
+                    "safe_to_flash":False,"libraries":{"libc.so":options}}
+        with patch.object(e,"exact_inode",return_value=absent), \
+                patch.object(e,"ext4_member") as extract:
+            with self.assertRaises(ValueError):
+                e.inspect_direct_provider_elfs("debugfs","image",None,candidates)
+            extract.assert_not_called()
+        options["/vendor/lib/libc.so"]=absent
+        with self.assertRaises(ValueError):
+            e.inspect_direct_provider_elfs("debugfs","image",None,candidates)
