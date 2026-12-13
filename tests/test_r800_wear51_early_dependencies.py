@@ -177,3 +177,50 @@ class EarlyDependenciesTests(unittest.TestCase):
         self.assertFalse(result["apex_activated"])
         with self.assertRaises(ValueError):
             e.correlate_runtime_bootstrap(system,{**runtime,"source_sha":"e"*40},source)
+
+
+    def test_bootstrap_manifest_distinguishes_linker_and_bionic_aliases(self):
+        from unittest.mock import patch
+        names=set(e.BOOTSTRAP_BIONIC)|{"ld-android.so"}
+        providers={}
+        members={}
+        for name in sorted(names):
+            bootstrap=name in e.BOOTSTRAP_BIONIC
+            path=("/system/lib/bootstrap/" if bootstrap else "/system/lib/")+name
+            row={"arm32_soname_matches":True,"soname":name,"abi":"arm",
+                 "elf_type":"ET_DYN","custom_search_path":False,"needed":[],
+                 "bytes":20,"sha256":"a"*64,"context":
+                 "u:object_r:"+("system_bootstrap_lib_file" if bootstrap else "system_lib_file")+":s0"}
+            providers[name]={path:row}
+            if bootstrap:
+                members["/lib/bionic/"+name]={**row,"status":"OBSERVED"}
+        members["/bin/linker"]={"bytes":30,"sha256":"b"*64}
+        members["/bin/linkerconfig"]={"bytes":40,"sha256":"c"*64}
+        graph={"names_without_system_candidate":[],"waves":[],"inspected_names":sorted(names),
+               "system_candidate_names":sorted(names)}
+        exe={"transitive_candidates":graph,"direct_provider_elfs":{"libraries":providers},
+             "static_linkage":{"needed":sorted(names)},"context":"u:object_r:apexd_exec:s0",
+             "bytes":50,"sha256":"d"*64}
+        rc={"path":"/system/etc/init/apexd.rc","context":"u:object_r:system_file:s0",
+            "bytes":60,"sha256":"e"*64,
+            "services":[{"name":"apexd-bootstrap","executable":"/system/bin/apexd"}]}
+        system={"early_boot_dependency_inventory":{"executables":{"/system/bin/apexd":exe},
+                "service_candidates":[rc]}}
+        runtime={"modules":{"com.android.runtime":{"members":members}}}
+        review={"names_without_system_or_linker_candidate":[],
+                "linkerconfig_names_without_system_or_linker_candidate":[],
+                "uninspected_frontier":[],"system_sha256":"f"*64,"runtime_apex_sha256":"1"*64}
+        with patch.object(e,"correlate_runtime_bootstrap",return_value=review):
+            result=e.build_bootstrap_manifest(system,runtime,"a"*40)
+            self.assertEqual(result["system_library_count"],5)
+            self.assertEqual(result["bionic_byte_identity_count"],4)
+            self.assertEqual(len(result["members"]),13)
+            self.assertFalse(result["payload_staged"])
+            self.assertFalse(result["safe_to_flash"])
+            members["/lib/bionic/libc.so"]["sha256"]="9"*64
+            with self.assertRaises(ValueError):
+                e.build_bootstrap_manifest(system,runtime,"a"*40)
+            members["/lib/bionic/libc.so"]["sha256"]="a"*64
+            members["/bin/linker"]["sha256"]="a"*64
+            with self.assertRaises(ValueError):
+                e.build_bootstrap_manifest(system,runtime,"a"*40)
