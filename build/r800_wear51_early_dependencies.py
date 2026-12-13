@@ -290,6 +290,111 @@ def build_bootstrap_manifest(system,runtime,source):
             "services_started":False,"apex_activated":False,"safe_to_flash":False}
 
 
+
+def verify_bootstrap_member(row,raw,context,label):
+    """Check original bytes and, when pinned, original inode xattr."""
+    if (raw is None or len(raw)!=row["bytes"] or sha(raw)!=row["sha256"] or
+            not re.fullmatch(r"u:object_r:[A-Za-z0-9_]+:s0",context) or
+            label.rstrip(b"\0")!=context.encode("ascii") or
+            (row["context"] is not None and row["context"]!=context) or
+            (row["xattr_sha256"] is not None and row["xattr_sha256"]!=sha(label))):
+        raise ValueError("Original bootstrap member identity mismatch")
+
+
+def stage_bootstrap_disk(image,system,runtime,output,source):
+    """Separate non-executable EXT4 inventory disk; never mount or boot it."""
+    import os,shutil,subprocess,tempfile
+    from r800_extract_ext4 import snapshot_image
+    from r800_donor_preflight import digest
+    from r800_graphics_donor_binding import checkout_sha
+    from r800_art_apex_mapping import ApexReader
+    from r800_android_runtime_extract import MAX_APEX
+    from r800_wear51_sm_labeled_image import mkfs_options,inspect_ext4_features,stream_sha256
+    checkout_sha(source)
+    manifest=build_bootstrap_manifest(system,runtime,source)
+    pin=manifest["system_sha256"]
+    apex_pin=manifest["runtime_apex_sha256"]
+    output=Path(output)
+    if os.geteuid()==0 or re.search(r'[\s"\\]',str(output)):
+        raise ValueError("Private non-root workspace required")
+    tools={n:shutil.which(n) for n in ("mke2fs","debugfs","e2fsck","dumpe2fs")}
+    if not all(tools.values()):
+        raise ValueError("EXT4 tools required")
+    output.mkdir(mode=0o700,exist_ok=False)
+    disk=output/"bootstrap-inventory.ext4"
+    report={}
+    with tempfile.TemporaryDirectory(prefix="bootstrap-work-",dir=output) as tmp:
+        work=Path(tmp)
+        private=work/"system.img"
+        snapshot_image(image,private,pin)
+        tool=tools["debugfs"]
+        apex_path="/system/apex/com.android.runtime.apex"
+        def read_package(requested,limit):
+            if requested!=apex_path or limit>MAX_APEX:
+                raise ValueError("Unexpected Runtime APEX input")
+            return ext4_member(tool,private,requested,limit,work)
+        reader=ApexReader([("com.android.runtime",apex_path,apex_pin)],read_package,work)
+        atool,apayload,awork,*_=reader.open("com.android.runtime")
+        tree=work/"tree"
+        tree.mkdir(mode=0o700)
+        commands=[]
+        for i,(path,row) in enumerate(sorted(manifest["members"].items())):
+            origin=row["origin"]
+            relative=row["source_path"]
+            if origin=="system" and relative==path:
+                t,img,scratch=tool,private,work
+            elif origin=="com.android.runtime" and path=="/apex/com.android.runtime"+relative:
+                t,img,scratch=atool,apayload,awork
+            else:
+                raise ValueError("Unexpected bootstrap member origin")
+            raw=ext4_member(t,img,relative,MAX_BINARY,scratch)
+            context,label=read_original_xattr(t,img,relative,stat.S_IFREG,scratch)
+            verify_bootstrap_member(row,raw,context,label)
+            target=tree/path.lstrip("/")
+            target.parent.mkdir(parents=True,exist_ok=True)
+            with target.open("xb") as stream:
+                stream.write(raw)
+            target.chmod(0o444)
+            attr=work/f"label-{i}"
+            attr.write_bytes(label)
+            commands.extend((f"ea_set -f {attr} {path} security.selinux",
+                             f"set_inode_field {path} uid 0",f"set_inode_field {path} gid 0"))
+            report[path]={**row,"context":context,"xattr_sha256":sha(label),"mode":0o444}
+        def call(name,*args):
+            return subprocess.run([tools[name],*map(str,args)],check=True,capture_output=True,timeout=60)
+        with disk.open("xb") as stream:
+            stream.truncate(128*1024**2)
+        version=call("mke2fs","-V")
+        _,options=mkfs_options((version.stdout+version.stderr).decode("ascii"))
+        call("mke2fs","-q","-F","-t","ext4","-b","4096","-O",options,"-d",tree,disk)
+        plan=work/"commands"
+        plan.write_text("\n".join(commands)+"\n")
+        call("debugfs","-w","-f",plan,disk)
+        call("e2fsck","-f","-n",disk)
+        features=inspect_ext4_features(call("dumpe2fs","-h",disk).stdout.decode("ascii"))
+        for path,row in sorted(report.items()):
+            raw=ext4_member(tool,disk,path,MAX_BINARY,work)
+            context,label=read_original_xattr(tool,disk,path,stat.S_IFREG,work)
+            verify_bootstrap_member(row,raw,context,label)
+            info=call("debugfs","-R","stat "+path,disk).stdout.decode("ascii")
+            if not re.search(r"Mode:\s+0*444(?:\s|$)",info) or not re.search(r"User:\s+0\s+Group:\s+0(?:\s|$)",info):
+                raise ValueError("Bootstrap inventory file mode or owner mismatch")
+        reader.verify_unchanged()
+        if digest(private,4*1024**3)["sha256"]!=pin or digest(image,4*1024**3)["sha256"]!=pin:
+            raise ValueError("Original System changed")
+    disk.chmod(0o400)
+    with disk.open("rb") as stream:
+        disk_pin=stream_sha256(stream)
+    checkout_sha(source)
+    return {"status":"PRIVATE_APEX_BOOTSTRAP_NONEXEC_EXT4_READBACK_ONLY",
+            "source_sha":source,"system_sha256":pin,"runtime_apex_sha256":apex_pin,
+            "image_sha256":disk_pin,"image_bytes":disk.stat().st_size,"ext4_features":features,
+            "members":report,"member_count":len(report),"all_member_bytes_readback_verified":True,
+            "all_member_xattrs_readback_verified":True,"runtime_member_labels_verified":True,
+            "directory_labels_verified":False,"payload_staged":True,"guest_mounted":False,
+            "namespace_resolution_verified":False,"services_started":False,
+            "apex_activated":False,"safe_to_flash":False}
+
 def inspect_system_members(tool,image,scratch):
     dirs,services,binaries={},[],{}
     seen=set()
