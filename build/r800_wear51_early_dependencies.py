@@ -128,6 +128,84 @@ def inspect_direct_provider_elfs(tool,image,scratch,candidates):
             "dependency_closure_verified":False,"safe_to_flash":False}
 
 
+def inspect_transitive_candidates(tool,image,scratch,direct):
+    """Bounded static graph expansion. No provider selection or linker execution."""
+    if (direct.get("status")!="ORIGINAL_APEXD_DIRECT_PROVIDER_ELFS_STATIC_ONLY" or
+            direct.get("dependency_closure_verified") is not False or
+            direct.get("safe_to_flash") is not False):
+        raise ValueError("Original direct ELF evidence required")
+    seen=set(direct["libraries"])
+    covered=set(direct["arm32_soname_candidate_names"])
+    frontier=set(direct["additional_needed_names"])-seen
+    waves=[]
+    budget=direct["bytes_inspected"]
+    for _ in range(4):
+        if not frontier:
+            break
+        if len(seen|frontier)>64:
+            raise ValueError("APEXD graph exceeds name budget")
+        names=sorted(frontier)
+        candidates=inspect_apexd_direct_candidates(tool,image,names)
+        providers=inspect_direct_provider_elfs(tool,image,scratch,candidates)
+        if set(providers["libraries"])!=frontier:
+            raise ValueError("Transitive provider coverage mismatch")
+        budget+=providers["bytes_inspected"]
+        if budget>128*1024*1024:
+            raise ValueError("APEXD graph exceeds total byte budget")
+        waves.append({"requested_names":names,"inode_candidates":candidates,"providers":providers})
+        seen.update(frontier)
+        covered.update(providers["arm32_soname_candidate_names"])
+        frontier=set(providers["additional_needed_names"])-seen
+    return {"status":"ORIGINAL_APEXD_TRANSITIVE_CANDIDATES_STATIC_ONLY",
+            "waves":waves,"inspected_names":sorted(seen),
+            "system_candidate_names":sorted(covered),
+            "names_without_system_candidate":sorted(seen-covered),
+            "uninspected_frontier":sorted(frontier),"bytes_inspected":budget,
+            "namespace_resolution_verified":False,"dependency_closure_verified":False,
+            "safe_to_flash":False}
+
+
+def correlate_runtime_bootstrap(system,runtime,source):
+    """Bind the static System graph to the original, unactivated Runtime APEX."""
+    if (system.get("source_sha")!=source or runtime.get("source_sha")!=source or
+            system.get("partition")!="system" or
+            system.get("image_sha256")!=runtime.get("system_sha256") or
+            runtime.get("status")!="WEAR51_MINIMAL_ARM32_RUNTIME_STATIC_ONLY" or
+            runtime.get("apex_activation_verified") is not False or
+            any(r.get("safe_to_flash") is not False for r in (system,runtime))):
+        raise ValueError("Same-head original System and Runtime APEX evidence required")
+    graph=system["early_boot_dependency_inventory"]["executables"]["/system/bin/apexd"]["transitive_candidates"]
+    if (graph.get("status")!="ORIGINAL_APEXD_TRANSITIVE_CANDIDATES_STATIC_ONLY" or
+            graph.get("safe_to_flash") is not False or
+            graph.get("dependency_closure_verified") is not False):
+        raise ValueError("Original transitive graph required")
+    module=runtime["modules"]["com.android.runtime"]
+    if module.get("status")!="SELECTED_APEX_MEMBERS_STATIC_ONLY":
+        raise ValueError("Original Runtime APEX members required")
+    members=module["members"]
+    linker=members["/bin/linker"]
+    config=members["/bin/linkerconfig"]
+    for row in (linker,config):
+        if (row.get("status")!="OBSERVED" or row.get("kind")!="ELF_STATIC_ONLY" or
+                row.get("abi")!="arm" or row.get("elf_type")!="ET_DYN" or
+                not re.fullmatch(r"[a-f0-9]{64}",row.get("sha256",""))):
+            raise ValueError("Original ARM32 Runtime executable evidence required")
+    if linker.get("soname")!="ld-android.so" or config.get("soname") is not None:
+        raise ValueError("Unexpected Runtime executable SONAME")
+    system_names=set(graph["system_candidate_names"])
+    missing=set(graph["names_without_system_candidate"])
+    return {"status":"ORIGINAL_APEX_BOOTSTRAP_PROVIDER_REVIEW_ONLY","source_sha":source,
+            "system_sha256":system["image_sha256"],"runtime_apex_sha256":module["package_sha256"],
+            "linker_provider":{"path":"/apex/com.android.runtime/bin/linker",**linker},
+            "linkerconfig":{"path":"/apex/com.android.runtime/bin/linkerconfig",**config},
+            "names_without_system_or_linker_candidate":sorted(missing-{"ld-android.so"}),
+            "linkerconfig_names_without_system_or_linker_candidate":sorted(
+                set(config["needed"])-system_names-{"ld-android.so"}),
+            "uninspected_frontier":graph["uninspected_frontier"],
+            "namespace_resolution_verified":False,"dependency_closure_verified":False,
+            "services_started":False,"apex_activated":False,"safe_to_flash":False}
+
+
 def inspect_system_members(tool,image,scratch):
     dirs,services,binaries={},[],{}
     seen=set()
@@ -194,6 +272,8 @@ def inspect_system_members(tool,image,scratch):
                     row["direct_candidates"]=inspect_apexd_direct_candidates(tool,image,elf["needed"])
                     row["direct_provider_elfs"]=inspect_direct_provider_elfs(
                         tool,image,scratch,row["direct_candidates"])
+                    row["transitive_candidates"]=inspect_transitive_candidates(
+                        tool,image,scratch,row["direct_provider_elfs"])
             else:
                 row["status"]="INODE_REVIEW"
             binaries[path]=row
