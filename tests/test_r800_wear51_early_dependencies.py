@@ -276,3 +276,27 @@ class EarlyDependenciesTests(unittest.TestCase):
                     "/apex/com.android.art/bin/dex2oat","/system/bin"):
             with self.assertRaises(ValueError):
                 e.bootstrap_directory_origins({**members,bad:{}})
+
+
+    def test_bootstrap_policy_manifest_rejects_missing_directory_and_wrong_origin(self):
+        from unittest.mock import patch
+        members={"/system/bin/apexd":{"bytes":52,"mode":0o444,"context":"u:object_r:apexd_exec:s0",
+                 "xattr_sha256":"a"*64},
+                 "/apex/com.android.runtime/bin/linker":{"bytes":52,"mode":0o444,
+                 "context":"u:object_r:system_linker_exec:s0","xattr_sha256":"b"*64}}
+        dirs={p:{"origin":o,"source_path":r,"mode":0o755,
+                 "context":"u:object_r:system_file:s0","xattr_sha256":"c"*64}
+              for p,(o,r) in e.bootstrap_directory_origins(members).items()}
+        report={"members":members,"directories":dirs,"directory_count":len(dirs),
+                "directory_labels_verified":True}
+        with patch.object(e,"bootstrap_transport_manifest",return_value=b""):
+            raw=e.bootstrap_policy_manifest(report)
+            self.assertIn(b"/apex/com.android.runtime/bin/linker u:object_r:system_linker_exec:s0 52 0444\n",raw)
+            self.assertFalse(any(line.startswith(b"/ ") for line in raw.splitlines()))
+            dirs["/apex/com.android.runtime"]["origin"]="system"
+            with self.assertRaises(ValueError):
+                e.bootstrap_policy_manifest(report)
+            dirs["/apex/com.android.runtime"]["origin"]="com.android.runtime"
+            del dirs["/apex"]
+            with self.assertRaises(ValueError):
+                e.bootstrap_policy_manifest(report)
