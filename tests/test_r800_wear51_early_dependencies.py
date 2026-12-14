@@ -401,11 +401,14 @@ class EarlyDependenciesTests(unittest.TestCase):
         manifest=f"{e.APEXD_EXEC} u:object_r:apexd_exec:s0 52 0555\n".encode()
         label=f"r800-init-policy: path={e.APEXD_EXEC} label=PASS bytes=52".encode()
         labels_end=b"r800-init-policy: PASS labels=1 files=28 bytes=52 domain=init enforcing=1"
-        prefix=[EXPECTED.rstrip(b"\n"),mount,*TRANSITION_MARKERS,label,labels_end,fork]
+        nodes=b"r800-apexd-devices: nodes=PASS null=1 urandom=1"
+        null=b"r800-apexd-devices: null-label=PASS mode=0666"
+        pid=b"r800-apexd-devices: child-pid=29"
+        prefix=[EXPECTED.rstrip(b"\n"),mount,nodes,*TRANSITION_MARKERS,label,labels_end,null,fork,pid]
         with patch.object(e,"apexd_execution_policy_manifest",return_value=manifest), \
              patch("r800_wear51_policy_boot.inspect_init_transition",return_value={"init_domain_entered":True}):
-            def observe(event):
-                return e.inspect_apexd_execution(b"\n".join(prefix+[event,end])+b"\n",report)
+            def observe(event,audit=()):
+                return e.inspect_apexd_execution(b"\n".join(prefix+list(audit)+[event,end])+b"\n",report)
             row=observe(b"r800-apexd-exec: result ready=1 setup_errno=0 exec_errno=0 domain=1 exit=1 signal=0 timeout=0")
             self.assertTrue(row["runtime_transition_verified"])
             self.assertFalse(row["apexd_main_executed_verified"])
@@ -415,3 +418,12 @@ class EarlyDependenciesTests(unittest.TestCase):
             self.assertEqual(row["exec_errno"],13)
             with self.assertRaises(ValueError):
                 observe(b"r800-apexd-exec: result ready=1 setup_errno=0 exec_errno=13 domain=1 exit=126 signal=0 timeout=0")
+
+            audit=b'audit: type=1400 audit(0.432:6): avc: denied { use } for pid=29 comm="apexd" scontext=u:r:apexd:s0 tcontext=u:r:kernel:s0 tclass=fd permissive=0'
+            event=b"r800-apexd-exec: result ready=1 setup_errno=0 exec_errno=0 domain=0 exit=-1 signal=6 timeout=0"
+            row=observe(event,[audit])
+            self.assertTrue(row["runtime_transition_verified"])
+            self.assertEqual(row["domain_evidence_method"],"kernel-avc-same-child")
+            self.assertFalse(row["apexd_main_executed_verified"])
+            self.assertFalse(observe(event,[audit.replace(b"pid=29",b"pid=30")])["runtime_transition_verified"])
+            self.assertFalse(observe(event,[audit.replace(b"permissive=0",b"permissive=1")])["runtime_transition_verified"])
