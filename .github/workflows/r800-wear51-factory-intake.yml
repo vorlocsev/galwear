@@ -256,6 +256,9 @@ jobs:
           mkdir "$out/policy-pid1-apex-disk"
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_INIT_DISK_POLICY -DGALWEAR_WEAR51_APEX_DISK_POLICY src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-apex-disk/init"
           python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-apex-disk/init" --list "$out/policy-pid1-apex-disk/initramfs.list" --report "$out/policy-pid1-apex-disk/initramfs-evidence.json"
+          mkdir "$out/policy-pid1-apexd-exec"
+          aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_INIT_DISK_POLICY -DGALWEAR_WEAR51_APEXD_EXEC src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-apexd-exec/init"
+          python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-apexd-exec/init" --list "$out/policy-pid1-apexd-exec/initramfs.list" --report "$out/policy-pid1-apexd-exec/initramfs-evidence.json"
           mkdir "$out/policy-pid1-init-linker"
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_INIT_DISK_POLICY -DGALWEAR_WEAR51_INIT_LINKER_LIST src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-init-linker/init"
           python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-init-linker/init" --list "$out/policy-pid1-init-linker/initramfs.list" --report "$out/policy-pid1-init-linker/initramfs-evidence.json"
@@ -1553,6 +1556,30 @@ jobs:
           assert not result["safe_to_flash"]
           (evidence/"r800-apex-bootstrap-execution-preflight.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
           print("WEAR51_APEX_BOOTSTRAP_EXECUTION_PREFLIGHT",json.dumps(result,sort_keys=True))
+          PY
+      - name: Observe bounded original apexd bootstrap execution under SELinux enforcing
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_early_dependencies import experiment_apexd_execution
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          load=lambda name:evidence_json(evidence/name,16*1024*1024)
+          result=experiment_apexd_execution(root/"private-apexd-execution-disk/apexd-execution.ext4",
+              load("r800-apexd-execution-disk.json"),load("r800-apex-bootstrap-disk.json"),
+              load("r800-apex-bootstrap-policy.json"),load("r800-apex-bootstrap-execution-preflight.json"),
+              load("selinux-intake.json"),root/"private-property-guest",root/"system-guest",root,os.environ["GITHUB_SHA"])
+          (evidence/"r800-apexd-execution-observation.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_APEXD_EXECUTION_OBSERVATION",json.dumps(result,sort_keys=True))
+          assert result["status"]=="VIRT_WEAR51_APEXD_EXECUTION_OBSERVATION_ONLY",result.get("reason")
+          assert result["enforcing_verified"] and result["disk_hash_unchanged"]
+          assert result["guest_member_count"]==28 and result["guest_canonical_label_count"]==33
+          for key in ("apexd_main_executed_verified","services_started","apex_activated","safe_to_flash"):
+              assert result[key] is False,key
           PY
       - name: Verify canonical original init disk access under original SELinux enforcing policy
         shell: bash
@@ -3198,6 +3225,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-disk.json
             ${{ runner.temp }}/wear51-evidence/r800-apexd-bootstrap-linker-list.json
             ${{ runner.temp }}/wear51-evidence/r800-apexd-execution-disk.json
+            ${{ runner.temp }}/wear51-evidence/r800-apexd-execution-observation.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-transport.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-policy.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-execution-preflight.json
