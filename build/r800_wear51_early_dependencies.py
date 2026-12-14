@@ -1266,6 +1266,43 @@ def apexd_execution_policy_manifest(report):
     return raw
 
 
+def observe_apexd_bootstrap_progress(window,ready,setup,err):
+    """Distinguish original main entry and scan progress from activation."""
+    start=b"apexd: Started. subcommand = --bootstrap"
+    roots=("/odm/apex","/vendor/apex","/product/apex","/system_ext/apex","/system/apex")
+    scans=[]
+    absent=[]
+    counts=[]
+    started=window.count(start)==1
+    if window.count(start)>1 or (started and (not ready or setup or err)):
+        raise ValueError("Contradictory original apexd main evidence")
+    after=window[window.index(start)+1:] if started else []
+    for line in after:
+        scan=re.fullmatch(rb"apexd-bootstrap: Scanning (/\S+) for pre-installed ApexFiles",line)
+        skip=re.fullmatch(rb"apexd-bootstrap: (/\S+) does not exist[.] Skipping",line)
+        count=re.fullmatch(rb"apexd-bootstrap: Need to pre-allocate ([0-9]+) loop devices for ([0-9]+) APEX packages",line)
+        if scan:
+            path=scan[1].decode("ascii")
+            if path not in roots or path in scans or counts:
+                raise ValueError("Unexpected original apexd scan order")
+            scans.append(path)
+        elif skip:
+            path=skip[1].decode("ascii")
+            if not scans or path!=scans[-1] or path in absent or counts:
+                raise ValueError("Unexpected original apexd missing directory marker")
+            absent.append(path)
+        elif count:
+            counts.append(tuple(map(int,count.groups())))
+    if scans!=list(roots[:len(scans)]) or len(counts)>1 or (counts and scans!=list(roots)):
+        raise ValueError("Incomplete or contradictory original apexd scan sequence")
+    return {"apexd_main_executed_verified":started,"original_scan_roots":scans,
+            "original_scan_missing_roots":absent,
+            "loop_preallocation_requested":counts[0][0] if counts else None,
+            "preinstalled_apex_count_observed":counts[0][1] if counts else None,
+            "apex_scan_complete_observed":bool(counts),
+            "apex_activation_verified":False}
+
+
 def inspect_apexd_execution(log,report):
     from r800_wear51_policy_boot import inspect_init_transition,TRANSITION_MARKERS
     from r800_qemu_user_init import EXPECTED,HEARTBEAT_PREFIX
@@ -1314,7 +1351,8 @@ def inspect_apexd_execution(log,report):
         raise ValueError("Contradictory apexd domain audit and exec status")
     observed_denials=[l.decode("utf-8","replace") for l in window
         if b"avc: " in l and (b"apexd" in l or b"linkerconfig" in l)][:64]
-    return {**result,"policy_loaded":True,"enforcing_verified":True,
+    progress=observe_apexd_bootstrap_progress(window,bool(ready),setup,err)
+    return {**result,**progress,"policy_loaded":True,"enforcing_verified":True,
             "guest_canonical_label_count":len(manifest),"guest_member_count":28,
             "child_credentials_ready":bool(ready),"child_setup_errno":setup,"exec_errno":err,
             "apexd_domain_observed":bool(domain or domain_audit),
@@ -1325,7 +1363,7 @@ def inspect_apexd_execution(log,report):
             "stdio_replacement_ready":bool(ready),
             "exit_code":exit_code,"signal":signal,"timeout_killed":bool(timeout),
             "avc_observations":observed_denials,"original_exec_attempt_observed":bool(ready),
-            "apexd_main_executed_verified":False,"service_registered":False,
+            "service_registered":False,
             "services_started":False,"apex_activated":False,"safe_to_flash":False}
 
 
