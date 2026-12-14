@@ -1338,7 +1338,14 @@ static int property_guest_linkage(int logfd)
 #if defined(GALWEAR_WEAR51_DISK_POLICY) || defined(GALWEAR_WEAR51_PROPERTY_DISK) || defined(GALWEAR_WEAR51_SM_PREREQUISITES) || defined(GALWEAR_WEAR51_UEVENTD_BINDER)
 #error "Original init disk policy is a separate noexec experiment"
 #endif
-#ifdef GALWEAR_WEAR51_APEX_DISK_POLICY
+#if defined(GALWEAR_WEAR51_APEXD_EXEC)
+#if defined(GALWEAR_WEAR51_APEX_DISK_POLICY) || defined(GALWEAR_WEAR51_INIT_STOCK) || defined(GALWEAR_WEAR51_INIT_LINKER_LIST) || defined(GALWEAR_WEAR51_INIT_INTERP) || defined(GALWEAR_WEAR51_INIT_DEFAULTS)
+#error "APEXD execution must be isolated"
+#endif
+#define INIT_DISK "/mnt/apexd_exec"
+#define INIT_DISK_SERIAL "galwear-apexd_exec"
+#define INIT_DISK_CHECK "/system/bin/apexd"
+#elif defined(GALWEAR_WEAR51_APEX_DISK_POLICY)
 #if defined(GALWEAR_WEAR51_INIT_STOCK) || defined(GALWEAR_WEAR51_INIT_LINKER_LIST) || defined(GALWEAR_WEAR51_INIT_INTERP) || defined(GALWEAR_WEAR51_INIT_DEFAULTS)
 #error "APEX policy access is non-executable and independent"
 #endif
@@ -1358,7 +1365,7 @@ static int property_guest_linkage(int logfd)
 #endif
 #define INIT_CHILD_PREFIX "r800-init-linker: "
 #define INIT_CHILD_MODE "list-only"
-#if defined(GALWEAR_WEAR51_INIT_STOCK)
+#if defined(GALWEAR_WEAR51_INIT_STOCK) || defined(GALWEAR_WEAR51_APEXD_EXEC)
 /* Like the normal property PID1 transition, the original init_exec
  * inode needs a canonical mount that permits the policy transition.
  * The underlying private disk stays read-only, noexec, nosuid. */
@@ -1406,7 +1413,7 @@ static int init_disk_prepare(void)
     if (mount("/dev/vda",INIT_DISK,"ext4",flags,"noload") || umount("/dev") ||
         rename("/system/bin/init",TARGET) ||
         mount(INIT_DISK "/system","/system",NULL,MS_BIND,NULL)) return 4;
-#if defined(GALWEAR_WEAR51_INIT_STOCK)
+#if defined(GALWEAR_WEAR51_INIT_STOCK) || defined(GALWEAR_WEAR51_APEXD_EXEC)
     if (mount(NULL,"/system",NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NODEV,NULL)) return 7;
 #elif defined(GALWEAR_WEAR51_INIT_LINKER_LIST) || defined(GALWEAR_WEAR51_INIT_INTERP)
     if (mount(NULL,"/system",NULL,MS_BIND|MS_REMOUNT|MS_RDONLY|MS_NOSUID|MS_NODEV,NULL)) return 7;
@@ -1416,6 +1423,12 @@ static int init_disk_prepare(void)
         statvfs(INIT_DISK,&vfs) || (vfs.f_flag&expected)!=expected ||
         lstat(INIT_DISK INIT_DISK_CHECK,&a) || lstat(INIT_DISK_CHECK,&b) ||
         !S_ISREG(b.st_mode) || a.st_dev!=b.st_dev || a.st_ino!=b.st_ino) return 5;
+#ifdef GALWEAR_WEAR51_APEXD_EXEC
+    if (lstat(INIT_DISK "/system/bin/bootstrap/linker",&a) ||
+        lstat("/system/bin/bootstrap/linker",&b) || !S_ISREG(b.st_mode) ||
+        a.st_dev!=b.st_dev || a.st_ino!=b.st_ino || (b.st_mode&07777)!=0555)
+        return 17;
+#endif
 #ifdef GALWEAR_WEAR51_APEX_DISK_POLICY
     if (mkdir("/apex",0755) || mount(INIT_DISK "/apex","/apex",NULL,MS_BIND,NULL) ||
         statvfs("/apex",&vfs) || (vfs.f_flag&expected)!=expected ||
@@ -1460,7 +1473,9 @@ static int init_disk_prepare(void)
     }
     if (close(fd) || memchr(init_manifest,0,size) || init_manifest[size-1]!='\n') return 6;
     init_manifest[size]=0;
-#if defined(GALWEAR_WEAR51_INIT_STOCK)
+#if defined(GALWEAR_WEAR51_APEXD_EXEC)
+    puts("r800-apexd-exec: mount=PASS block-ro=1 backing-noexec=1 backing-nosuid=1 system-ro=1 system-nodev=1 same-inode=1");
+#elif defined(GALWEAR_WEAR51_INIT_STOCK)
     puts("r800-stock-init: mount=PASS block-ro=1 ext4-ro=1 nodev=1 same-inode=1 backing-noexec=1 backing-nosuid=1 system-nosuid=0");
 #elif defined(GALWEAR_WEAR51_INIT_LINKER_LIST) || defined(GALWEAR_WEAR51_INIT_INTERP)
     puts("r800-init-policy: mount=PASS block-ro=1 ext4-ro=1 nosuid=1 nodev=1 noexec=0 same-inode=1 backing-noexec=1");
@@ -1677,6 +1692,78 @@ static int init_linker_list(int logfd)
 #endif
 #endif
 
+#ifdef GALWEAR_WEAR51_APEXD_EXEC
+static int apexd_execution(int logfd)
+{
+    /* Diagnostic only: a disposable virt guest, no actual flash devices,
+     * no APEX payloads or reboot-on-failure service registration. */
+    int p[2],status=0;
+    char message[192],path[96];
+    struct timespec delay={0,10000000};
+    if (pipe2(p,O_CLOEXEC|O_NONBLOCK)) return 1;
+    pid_t pid=fork();
+    if (pid<0) { close(p[0]); close(p[1]); return 2; }
+    if (!pid) {
+        close(p[0]);
+        close(logfd);
+        struct rlimit core={0,0};
+        int record[2]={1,0};
+        if (setrlimit(RLIMIT_CORE,&core) || setgroups(0,NULL) || setgid(1000)) {
+            record[1]=errno;
+            (void)write(p[1],record,sizeof(record));
+            _exit(125);
+        }
+        record[0]=2;
+        if (write(p[1],record,sizeof(record))!=(ssize_t)sizeof(record)) _exit(125);
+        char *const args[]={"/system/bin/apexd","--bootstrap",NULL};
+        char *const env[]={"ANDROID_ROOT=/system","PATH=/system/bin:/system/xbin",NULL};
+        execve(args[0],args,env);
+        record[0]=3; record[1]=errno;
+        (void)write(p[1],record,sizeof(record));
+        _exit(126);
+    }
+    close(p[1]);
+    if (emit(logfd,"r800-apexd-exec: fork=PASS target=/system/bin/apexd argument=--bootstrap")) {
+        kill(pid,SIGKILL); close(p[0]); return 3;
+    }
+    snprintf(path,sizeof(path),"/proc/%ld/attr/current",(long)pid);
+    int domain=0,timed_out=0;
+    pid_t got=0;
+    for (unsigned i=0;i<500;++i) {
+        if (!domain && read_equals(path,"u:r:apexd:s0")) domain=1;
+        got=waitpid(pid,&status,WNOHANG);
+        if (got==pid) break;
+        if (got<0 && errno!=EINTR) break;
+        nanosleep(&delay,NULL);
+    }
+    if (got!=pid) {
+        timed_out=1;
+        (void)kill(pid,SIGKILL);
+        for (unsigned i=0;i<100;++i) {
+            got=waitpid(pid,&status,WNOHANG);
+            if (got==pid) break;
+            nanosleep(&delay,NULL);
+        }
+    }
+    int records[4]={0};
+    ssize_t n=read(p[0],records,sizeof(records));
+    close(p[0]);
+    if (got!=pid || (n!=0 && n!=(ssize_t)(2*sizeof(int)) && n!=(ssize_t)sizeof(records))) {
+        emit(logfd,"r800-apexd-exec: FAIL child-or-pipe");
+        return 4;
+    }
+    int ready=(n>= (ssize_t)(2*sizeof(int)) && records[0]==2 && records[1]==0);
+    int setup_error=(n==(ssize_t)(2*sizeof(int)) && records[0]==1)?records[1]:0;
+    int exec_error=(n==(ssize_t)sizeof(records) && ready && records[2]==3)?records[3]:0;
+    snprintf(message,sizeof(message),"r800-apexd-exec: result ready=%d setup_errno=%d exec_errno=%d domain=%d exit=%d signal=%d timeout=%d",
+             ready,setup_error,exec_error,domain,WIFEXITED(status)?WEXITSTATUS(status):-1,
+             WIFSIGNALED(status)?WTERMSIG(status):0,timed_out);
+    if (emit(logfd,message) || !read_equals("/proc/self/attr/current","u:r:init:s0") ||
+        !read_equals("/sys/fs/selinux/enforce","1")) return 5;
+    return emit(logfd,"r800-apexd-exec: observation-complete enforcing=1");
+}
+#endif
+
 static int second_stage(const char *minor_arg,char *labels)
 {
 #ifndef GALWEAR_WEAR51_DISK_POLICY
@@ -1711,6 +1798,9 @@ static int second_stage(const char *minor_arg,char *labels)
 #endif
 #ifdef GALWEAR_WEAR51_INIT_LINKER_LIST
     if (init_linker_list(fd)) return 55;
+#endif
+#ifdef GALWEAR_WEAR51_APEXD_EXEC
+    if (apexd_execution(fd)) return 58;
 #endif
 #endif
 #ifdef GALWEAR_WEAR51_SM_PREREQUISITES
