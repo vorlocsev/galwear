@@ -346,3 +346,45 @@ class EarlyDependenciesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             run_case(None,None,None,None,"apexd-bootstrap-linker-list",
                      ["/system/bin/apexd","--bootstrap"],staged)
+
+
+    def test_apexd_execution_member_set_requires_exact_linker_list_and_omission(self):
+        from unittest.mock import patch
+        source="a"*40
+        def row(path,pin="b"*64):
+            return {"origin":"system","source_path":path,"bytes":52,"sha256":pin,
+                    "context":"u:object_r:system_lib_file:s0","xattr_sha256":"c"*64,"mode":0o444}
+        libs={f"/system/lib/lib{i}.so":row(f"/system/lib/lib{i}.so") for i in range(26)}
+        exe=row(e.APEXD_EXEC)
+        exe["context"]="u:object_r:apexd_exec:s0"
+        linker={**row(e.APEXD_INTERP,"d"*64),"type":"regular","abi":"arm",
+                "soname":"ld-android.so","context":"u:object_r:system_linker_exec:s0"}
+        stub=row(e.APEXD_STUB,"e"*64)
+        members={**libs,e.APEXD_EXEC:exe,e.APEXD_STUB:stub}
+        staged={p:r["sha256"] for p,r in {**libs,e.APEXD_EXEC:exe,e.APEXD_INTERP:linker}.items()}
+        link={"status":"ORIGINAL_APEXD_BOOTSTRAP_LINKER_LIST_ONLY",
+              "arguments":[e.APEXD_INTERP,"--list",e.APEXD_EXEC],
+              "case":{"status":"MARKER_PASS","exit_code":0,"resolved_paths":sorted(libs)},
+              "missing_explicit_sonames":[],"missing_libc_control_verified":True,
+              "apexd_main_executed":False,"safe_to_flash":False,"staged_sha256":staged,
+              "original_linker_sha256":linker["sha256"],
+              "omitted_system_ld_android_sha256":stub["sha256"]}
+        control={"source_sha":source,"safe_to_flash":False,"factory_sha256":"f"*64,
+                 "system_sha256":"1"*64,"status":"PRIVATE_APEX_BOOTSTRAP_NONEXEC_EXT4_READBACK_ONLY",
+                 "directory_labels_verified":True,"members":members,"bootstrap_linker_list":link}
+        system={"source_sha":source,"safe_to_flash":False,"factory_sha256":"f"*64,"image_sha256":"1"*64,
+                "early_boot_dependency_inventory":{"executables":{e.APEXD_EXEC:{
+                    "sha256":exe["sha256"],"interpreter":{"path":e.APEXD_INTERP,"inode":linker}}}}}
+        with patch.object(e,"bootstrap_transport_manifest",return_value=b""):
+            rows=e.apexd_execution_members(system,control,source)
+            self.assertEqual(len(rows),28)
+            self.assertNotIn(e.APEXD_STUB,rows)
+            self.assertEqual({p for p,r in rows.items() if r["mode"]==0o555},{e.APEXD_EXEC,e.APEXD_INTERP})
+            self.assertEqual(members[e.APEXD_EXEC]["mode"],0o444)
+            link["missing_libc_control_verified"]=False
+            with self.assertRaises(ValueError):
+                e.apexd_execution_members(system,control,source)
+            link["missing_libc_control_verified"]=True
+            staged[e.APEXD_INTERP]="0"*64
+            with self.assertRaises(ValueError):
+                e.apexd_execution_members(system,control,source)
