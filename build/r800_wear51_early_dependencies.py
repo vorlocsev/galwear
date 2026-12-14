@@ -378,7 +378,7 @@ def bootstrap_directory_origins(members):
     return dict(sorted(dirs.items()))
 
 
-def stage_bootstrap_disk(image,system,runtime,output,source):
+def stage_bootstrap_disk(image,system,runtime,output,source,*,qemu_compare=None):
     """Separate non-executable EXT4 inventory disk; never mount or boot it."""
     import os,shutil,subprocess,tempfile
     from r800_extract_ext4 import snapshot_image
@@ -402,6 +402,7 @@ def stage_bootstrap_disk(image,system,runtime,output,source):
     report={}
     directories={}
     interpreter_paths={}
+    linker_list={"status":"NOT_TESTED","safe_to_flash":False}
     with tempfile.TemporaryDirectory(prefix="bootstrap-work-",dir=output) as tmp:
         work=Path(tmp)
         private=work/"system.img"
@@ -481,6 +482,8 @@ def stage_bootstrap_disk(image,system,runtime,output,source):
                     not re.search(r"Mode:\s+0*755(?:\s|$)",info) or
                     not re.search(r"User:\s+0\s+Group:\s+0(?:\s|$)",info)):
                 raise ValueError("Bootstrap directory label or metadata mismatch")
+        if qemu_compare is not None:
+            linker_list=probe_apexd_bootstrap_linker(tool,private,work,system,report,qemu_compare)
         reader.verify_unchanged()
         if digest(private,4*1024**3)["sha256"]!=pin or digest(image,4*1024**3)["sha256"]!=pin:
             raise ValueError("Original System changed")
@@ -495,7 +498,7 @@ def stage_bootstrap_disk(image,system,runtime,output,source):
             "members":report,"member_count":len(report),"all_member_bytes_readback_verified":True,
             "all_member_xattrs_readback_verified":True,"runtime_member_labels_verified":True,
             "directories":directories,"directory_count":len(directories),
-            "original_pt_interp":interpreter_paths,
+            "original_pt_interp":interpreter_paths,"bootstrap_linker_list":linker_list,
             "directory_labels_verified":True,"payload_staged":True,"guest_mounted":False,
             "namespace_resolution_verified":False,"services_started":False,
             "apex_activated":False,"safe_to_flash":False}
@@ -957,3 +960,110 @@ def review_bootstrap_execution(system,disk,access,inventory,policy_root,source,t
             "checks":checks,"transitions":transitions,"original_rc_registered":False,
             "interpreter_runtime_mapping_verified":False,"runtime_transition_verified":False,
             "services_started":False,"apex_activated":False,"safe_to_flash":False}
+
+
+def probe_apexd_bootstrap_linker(tool,image,scratch,system,members,qemu_compare):
+    """Run only original bootstrap linker --list in the existing isolated user emulator."""
+    import os,json,shutil,subprocess,tempfile
+    from r800_wear51_art_probe import run_case
+    from r800_wear51_init_payload import INIT_LIST_CONFIG
+    linker="/system/bin/bootstrap/linker"
+    target="/system/bin/apexd"
+    stub="/system/lib/ld-android.so"
+    libc="/system/lib/bootstrap/libc.so"
+    result={"status":"REVIEW_REQUIRED","apexd_main_executed":False,
+            "synthetic_namespace":True,"selinux_policy_loaded":False,
+            "dependency_closure_verified":False,"services_started":False,
+            "apex_activated":False,"safe_to_flash":False}
+    try:
+        if os.geteuid()==0:
+            raise ValueError("Non-root comparator required")
+        exe=system["early_boot_dependency_inventory"]["executables"][target]
+        observed=exe["interpreter"]
+        row=observed["inode"]
+        if (observed["path"]!=linker or row.get("type")!="regular" or row.get("abi")!="arm" or
+                row.get("soname")!="ld-android.so" or row.get("elf_type")!="ET_DYN" or
+                row.get("context")!="u:object_r:system_linker_exec:s0"):
+            raise ValueError("Exact original bootstrap linker required")
+        graph=exe["transitive_candidates"]
+        names=set(graph["inspected_names"])
+        if graph["names_without_system_candidate"] or graph["uninspected_frontier"] or len(names)!=27:
+            raise ValueError("Complete original static candidates required")
+        selected={p:r for p,r in members.items()
+                  if p==target or (p.startswith("/system/lib/") and p.endswith(".so") and p!=stub)}
+        selected[linker]=row
+        if ({p.rsplit("/",1)[-1] for p in selected if p not in (target,linker)}!=names-{"ld-android.so"} or
+                not {target,linker,libc}<=set(selected) or stub not in members):
+            raise ValueError("Unexpected bootstrap comparator input set")
+        work=Path(qemu_compare)
+        qemu=work/"extracted/usr/bin/qemu-arm-static"
+        meta=json.loads((work/"comparator.json").read_text())
+        if (qemu.is_symlink() or not qemu.is_file() or sha(qemu.read_bytes())!=meta["qemu_sha256"] or
+                meta["host_install_performed"] is not False or
+                subprocess.check_output([str(qemu),"--version"],text=True,timeout=10).splitlines()[0]!=meta["qemu_version"] or
+                not meta["qemu_version"].startswith("qemu-arm version 8.2.2")):
+            raise ValueError("Original comparator provenance mismatch")
+        bwrap=shutil.which("bwrap")
+        if not bwrap:
+            raise ValueError("Sandbox unavailable")
+        with tempfile.TemporaryDirectory(prefix="apexd-linker-list-",dir=scratch) as tmp:
+            private=Path(tmp)
+            guest=private/"guest"
+            for p in ("system/bin/bootstrap","system/lib/bootstrap","dev","proc","tmp","data","linkerconfig"):
+                (guest/p).mkdir(parents=True,exist_ok=True)
+            (guest/"qemu").touch()
+            staged={}
+            total=0
+            for path,evidence in sorted(selected.items()):
+                raw=ext4_member(tool,image,path,MAX_BINARY,scratch)
+                if raw is None or len(raw)!=evidence["bytes"] or sha(raw)!=evidence["sha256"]:
+                    raise ValueError("Original comparator member changed")
+                total+=len(raw)
+                if total>128*1024**2:
+                    raise ValueError("Comparator payload exceeds bound")
+                file=guest/path.lstrip("/")
+                with file.open("xb") as stream:
+                    stream.write(raw)
+                file.chmod(0o555 if path==linker else 0o444)
+                staged[path]=evidence["sha256"]
+            config=guest/"linkerconfig/ld.config.txt"
+            config.write_text(INIT_LIST_CONFIG)
+            args=[linker,"--list",target]
+            case=run_case(str(qemu),bwrap,guest,private,"apexd-bootstrap-linker-list",args,staged)
+            result.update(case=case,arguments=args,staged_sha256=staged,
+                          original_linker_sha256=row["sha256"],omitted_system_ld_android_sha256=members[stub]["sha256"],
+                          config_sha256=sha(INIT_LIST_CONFIG.encode()),qemu_sha256=meta["qemu_sha256"])
+            providers={p.rsplit("/",1)[-1] if p!=linker else "ld-android.so"
+                       for p in case["resolved_paths"]}
+            missing=sorted(names-providers-{"ld-android.so"})
+            result["missing_explicit_sonames"]=missing
+            result["unreported_interpreter_soname"]="ld-android.so" not in providers
+            if case["status"]=="MARKER_PASS" and not missing:
+                # Negative control: remove the only staged libc; restore exact bytes even on error.
+                file=guest/libc.lstrip("/")
+                saved=file.read_bytes()
+                file.unlink()
+                try:
+                    negative=run_case(str(qemu),bwrap,guest,private,"apexd-bootstrap-missing-libc",
+                                      args,{p:v for p,v in staged.items() if p!=libc})
+                finally:
+                    with file.open("xb") as stream:
+                        stream.write(saved)
+                    file.chmod(0o444)
+                combined=negative["stdout_tail"]+"\n"+negative["stderr_tail"]+"\n"+ "\n".join(
+                    r["message"] for r in negative["logdw_records"])
+                negative_ok=(negative["status"]!="MARKER_PASS" and negative["exit_code"] not in (None,0)
+                             and not negative["timeout"] and not negative["output_capped"]
+                             and bool(re.search(r"libc[.]so",combined)))
+                result.update(missing_libc_control=negative,missing_libc_control_verified=negative_ok,
+                              explicit_provider_names_observed=True)
+                if negative_ok:
+                    result["status"]="ORIGINAL_APEXD_BOOTSTRAP_LINKER_LIST_ONLY"
+            if sha(qemu.read_bytes())!=meta["qemu_sha256"] or sha(config.read_bytes())!=result["config_sha256"]:
+                raise ValueError("Comparator inputs changed")
+            for path,pin in staged.items():
+                if sha((guest/path.lstrip("/")).read_bytes())!=pin:
+                    raise ValueError("Staged original member changed")
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
+        result.update(status="REVIEW_REQUIRED",reason=str(exc))
+    return result
