@@ -1225,3 +1225,168 @@ def stage_apexd_execution_disk(image,control_image,system,control,output,source)
             "synthetic_linker_config_included":False,"guest_mounted":False,
             "apexd_main_executed":False,"runtime_transition_verified":False,
             "services_started":False,"apex_activated":False,"safe_to_flash":False}
+
+
+def apexd_execution_policy_manifest(report):
+    """Bind the exec diagnostic to the separately verified 28-member disk."""
+    from pathlib import PurePosixPath
+    if (report["status"]!="PRIVATE_APEXD_EXECUTION_EXT4_READBACK_ONLY" or
+            report["safe_to_flash"] is not False or report["guest_mounted"] is not False or
+            report["apexd_main_executed"] is not False or report["original_pt_interp"]!=APEXD_INTERP or
+            report["image_bytes"]!=128*1024**2 or report["member_count"]!=28 or
+            any(report.get(k) is not True for k in ("control_disk_unchanged","all_member_bytes_readback_verified",
+                "all_inode_labels_readback_verified","ld_android_stub_omitted"))):
+        raise ValueError("Verified original apexd execution disk required")
+    rows=report["members"]
+    labels=report["source_inode_labels"]
+    if (len(rows)!=28 or not {APEXD_EXEC,APEXD_INTERP}<=set(rows) or APEXD_STUB in rows or
+            any(p not in (APEXD_EXEC,APEXD_INTERP) and
+                not re.fullmatch(r"/system/lib/(?:bootstrap/)?[A-Za-z0-9_+.-]+[.]so",p) for p in rows)):
+        raise ValueError("Unexpected apexd execution member set")
+    expected=set(rows)
+    for path in rows:
+        expected.update(str(p) for p in PurePosixPath(path).parents)
+    if set(labels)!=expected:
+        raise ValueError("Incomplete apexd execution inode labels")
+    lines=[]
+    for path in sorted(expected-{"/"}):
+        label=labels[path]
+        row=rows.get(path,{"bytes":0,"mode":0o755})
+        mode=0o555 if path in (APEXD_EXEC,APEXD_INTERP) else 0o444 if path in rows else 0o755
+        if (row["mode"]!=mode or len(path)>159 or
+                not re.fullmatch(r"u:object_r:[A-Za-z0-9_]+:s0",label["context"]) or
+                len(label["context"])>95 or not re.fullmatch(r"[a-f0-9]{64}",label["xattr_sha256"]) or
+                (path in rows and (not 0<row["bytes"]<=MAX_BINARY or row["context"]!=label["context"]
+                                  or row["xattr_sha256"]!=label["xattr_sha256"]))):
+            raise ValueError("Invalid execution member label or mode")
+        lines.append(f"{path} {label['context']} {row['bytes']} {mode:04o}\n")
+    raw="".join(lines).encode("ascii")
+    if len(raw)>=16384:
+        raise ValueError("Execution manifest exceeds private argv bound")
+    return raw
+
+
+def inspect_apexd_execution(log,report):
+    from r800_wear51_policy_boot import inspect_init_transition,TRANSITION_MARKERS
+    from r800_qemu_user_init import EXPECTED,HEARTBEAT_PREFIX
+    result=inspect_init_transition(log)
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    manifest=apexd_execution_policy_manifest(report).decode("ascii").splitlines()
+    mount=b"r800-apexd-exec: mount=PASS block-ro=1 backing-noexec=1 backing-nosuid=1 system-ro=1 system-nodev=1 same-inode=1"
+    fork=b"r800-apexd-exec: fork=PASS target=/system/bin/apexd argument=--bootstrap"
+    end=b"r800-apexd-exec: observation-complete enforcing=1"
+    markers=[f"r800-init-policy: path={p} label=PASS bytes={s}".encode()
+             for p,c,s,m in (r.split() for r in manifest)]
+    total=sum(r["bytes"] for r in report["members"].values())
+    markers.append(f"r800-init-policy: PASS labels={len(manifest)} files=28 bytes={total} domain=init enforcing=1".encode())
+    events=[l for l in lines if l.startswith(b"r800-apexd-exec:")]
+    if (len(events)!=4 or events[:2]!=[mount,fork] or events[-1]!=end or
+            [l for l in lines if l.startswith(b"r800-init-policy:")]!=markers or
+            not lines.index(EXPECTED.rstrip(b"\n"))<lines.index(mount)<lines.index(TRANSITION_MARKERS[0]) or
+            not lines.index(TRANSITION_MARKERS[-1])<lines.index(markers[0])<lines.index(markers[-1])<
+                lines.index(fork)<lines.index(events[2])<lines.index(end) or
+            any(l.startswith(HEARTBEAT_PREFIX) for l in lines[:lines.index(end)])):
+        raise ValueError("Incomplete original apexd execution observation")
+    match=re.fullmatch(rb"r800-apexd-exec: result ready=([01]) setup_errno=([0-9]+) exec_errno=([0-9]+) domain=([01]) exit=(-1|[0-9]+) signal=([0-9]+) timeout=([01])",events[2])
+    if not match:
+        raise ValueError("Malformed apexd execution result")
+    ready,setup,err,domain,exit_code,signal,timeout=map(int,match.groups())
+    if (domain and (not ready or setup or err) or
+            (setup and ready) or (err and not ready) or (exit_code>=0 and signal) or
+            (exit_code<0 and not signal) or (timeout and signal!=9)):
+        raise ValueError("Contradictory apexd execution result")
+    observed_denials=[l.decode("utf-8","replace") for l in lines
+        if b"avc: " in l and (b"apexd" in l or b"linkerconfig" in l)][:64]
+    return {**result,"policy_loaded":True,"enforcing_verified":True,
+            "guest_canonical_label_count":len(manifest),"guest_member_count":28,
+            "child_credentials_ready":bool(ready),"child_setup_errno":setup,"exec_errno":err,
+            "apexd_domain_observed":bool(domain),"runtime_transition_verified":bool(domain),
+            "exit_code":exit_code,"signal":signal,"timeout_killed":bool(timeout),
+            "avc_observations":observed_denials,"original_exec_attempt_observed":bool(ready),
+            "apexd_main_executed_verified":False,"service_registered":False,
+            "services_started":False,"apex_activated":False,"safe_to_flash":False}
+
+
+def experiment_apexd_execution(image,report,control,access,preflight,inventory,policy_root,inputs,scratch,source):
+    import tempfile,subprocess
+    from r800_graphics_donor_binding import checkout_sha
+    from r800_wear51_policy_boot import verified_blob
+    from r800_qemu_selinux_transition import make_archive
+    from r800_qemu_readonly_disks import command
+    from r800_qemu_guest_abi import verify_baseline,read_bounded_json
+    from r800_qemu_system_init import observe_boot,kernel_bytes
+    from r800_qemu_rootfs_preflight import verify_archive
+    from r800_wear51_sm_disk_transport import verify_config
+    from r800_wear51_sm_disk_policy import original_command
+    from r800_wear51_sm_labeled_image import stream_sha256
+    from r800_wear51_init_payload import INIT_LIST_CONFIG
+    result={"status":"REVIEW_REQUIRED","source_sha":source,"policy_loaded":False,
+            "enforcing_verified":False,"runtime_transition_verified":False,
+            "apexd_main_executed_verified":False,"services_started":False,
+            "apex_activated":False,"safe_to_flash":False}
+    try:
+        checkout_sha(source)
+        manifest=apexd_execution_policy_manifest(report)
+        if (any(r.get("source_sha")!=source or r.get("safe_to_flash") is not False
+                for r in (report,control,access,preflight,inventory)) or
+                report["factory_sha256"]!=inventory["factory_sha256"] or
+                report["control_image_sha256"]!=control["image_sha256"] or
+                access["image_sha256"]!=control["image_sha256"] or
+                preflight["image_sha256"]!=control["image_sha256"] or
+                access["status"]!="VIRT_WEAR51_APEX_BOOTSTRAP_ENFORCING_ACCESS_ONLY" or
+                access["enforcing_verified"] is not True or access["disk_hash_unchanged"] is not True or
+                preflight["status"]!="ORIGINAL_APEX_BOOTSTRAP_EXECUTION_PREFLIGHT_ONLY" or
+                preflight["original_bootstrap_service"]["declaration"]!="service apexd-bootstrap /system/bin/apexd --bootstrap" or
+                not any(t["source"]=="init" and t["executable"]=="apexd_exec" and
+                        t["target"]=="apexd" and t["direct_transition_observed"] is True for t in preflight["transitions"])):
+            raise ValueError("Same-head original bootstrap controls required")
+        image,policy_root,inputs,scratch=map(Path,(image,policy_root,inputs,scratch))
+        pin=report["image_sha256"]
+        def verify_disk():
+            if (not re.fullmatch(r"[a-f0-9]{64}",pin) or image.is_symlink() or
+                    not image.is_file() or image.resolve()!=image.absolute() or
+                    image.stat().st_size!=128*1024**2):
+                raise ValueError("Invalid private apexd execution image")
+            with image.open("rb") as stream:
+                if stream_sha256(stream)!=pin:
+                    raise ValueError("Execution disk identity mismatch")
+        verify_disk()
+        policy=verified_blob(inventory,policy_root)
+        if sha(policy)!=access["policy_sha256"] or sha(policy)!=preflight["policy_sha256"]:
+            raise ValueError("Original policy identity mismatch")
+        kernel=inputs/"compat-policy-block-kernel/arch/arm64/boot/Image"
+        kpin=verify_baseline(inputs/"compat-policy-block-baseline.json",kernel)
+        cfg=read_bounded_json(inputs/"compat-policy-block-kernel/virt-config-evidence.json")
+        verify_config(cfg,kpin)
+        if access["kernel_sha256"]!=kpin or access["config_sha256"]!=cfg["config_sha256"]:
+            raise ValueError("Different execution control kernel")
+        config=INIT_LIST_CONFIG.encode("ascii")
+        if sha(config)!=control["bootstrap_linker_list"]["config_sha256"]:
+            raise ValueError("Different diagnostic linker config")
+        pid1=inputs/"policy-pid1-apexd-exec"
+        archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",policy,
+            {"galwear-init-policy.list":manifest,"linkerconfig/ld.config.txt":config})
+        with tempfile.TemporaryDirectory(prefix="wear51-apexd-exec-",dir=scratch) as temp:
+            work=Path(temp)
+            cpio,log=work/"policy.cpio",work/"console.log"
+            cpio.write_bytes(archive)
+            verify_archive(cpio,archive)
+            result.update(image_sha256=pin,kernel_sha256=kpin,config_sha256=cfg["config_sha256"],
+                          init_sha256=init_sha,archive_sha256=sha(archive),policy_sha256=sha(policy),
+                          synthetic_linker_config_sha256=sha(config),guest_launch_attempted=True)
+            try:
+                live=observe_boot(original_command(command(kernel,cpio,[{"name":"apexd_exec","path":image}])),log)
+                markers=inspect_apexd_execution(log.read_bytes(),report)
+            finally:
+                if log.is_file():
+                    result["console_tail"]=log.read_bytes()[-16384:].decode("utf-8","replace")
+                verify_disk()
+                result["disk_hash_unchanged"]=True
+            verify_archive(cpio,archive)
+            if sha(kernel_bytes(kernel))!=kpin or verified_blob(inventory,policy_root)!=policy:
+                raise ValueError("Original execution inputs changed")
+            checkout_sha(source)
+            result.update(live,**markers,status="VIRT_WEAR51_APEXD_EXECUTION_OBSERVATION_ONLY")
+    except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
+        result["reason"]=str(exc)
+    return result
