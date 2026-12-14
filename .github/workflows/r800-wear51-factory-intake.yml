@@ -751,6 +751,15 @@ jobs:
                       assert execution[key] is False,key
                   (evidence/"r800-apexd-execution-disk.json").write_text(json.dumps(execution,indent=2,sort_keys=True)+"\n")
                   print("WEAR51_APEXD_EXECUTION_DISK",json.dumps(execution,sort_keys=True))
+                  from r800_wear51_early_dependencies import stage_apexd_runtime_scan_disk
+                  scan=stage_apexd_runtime_scan_disk(path,root/"private-apexd-execution-disk/apexd-execution.ext4",
+                      execution,result,root/"private-apexd-runtime-scan-disk",source)
+                  assert scan["status"]=="PRIVATE_APEXD_RUNTIME_PACKAGE_SCAN_DISK_READBACK_ONLY"
+                  assert scan["staged_package_count"]==1 and scan["package_readback_verified"]
+                  assert scan["original_execution_members_readback_verified"] and scan["control_disk_unchanged"]
+                  assert not scan["guest_mounted"] and not scan["apex_activated"] and not scan["safe_to_flash"]
+                  (evidence/"r800-apexd-runtime-scan-disk.json").write_text(json.dumps(scan,indent=2,sort_keys=True)+"\n")
+                  print("WEAR51_APEXD_RUNTIME_SCAN_DISK",json.dumps(scan,sort_keys=True))
           if "super.img" in images:
               assert "system.img" not in images, "Ambiguous System source"
               raw=root/"super.raw"
@@ -1578,7 +1587,9 @@ jobs:
           assert result["status"]=="VIRT_WEAR51_APEXD_EXECUTION_OBSERVATION_ONLY",result.get("reason")
           assert result["enforcing_verified"] and result["disk_hash_unchanged"]
           assert result["guest_member_count"]==28 and result["guest_canonical_label_count"]==33
-          for key in ("apexd_main_executed_verified","services_started","apex_activated","safe_to_flash"):
+          assert result["apexd_main_executed_verified"] and result["runtime_transition_verified"]
+          assert result["apex_scan_complete_observed"] and result["preinstalled_apex_count_observed"]==0
+          for key in ("services_started","apex_activated","safe_to_flash"):
               assert result[key] is False,key
           PY
       - name: Verify canonical original init disk access under original SELinux enforcing policy
@@ -3225,6 +3236,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-disk.json
             ${{ runner.temp }}/wear51-evidence/r800-apexd-bootstrap-linker-list.json
             ${{ runner.temp }}/wear51-evidence/r800-apexd-execution-disk.json
+            ${{ runner.temp }}/wear51-evidence/r800-apexd-runtime-scan-disk.json
             ${{ runner.temp }}/wear51-evidence/r800-apexd-execution-observation.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-transport.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-policy.json
