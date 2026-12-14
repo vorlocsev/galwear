@@ -1295,12 +1295,34 @@ def inspect_apexd_execution(log,report):
             (setup and ready) or (err and not ready) or (exit_code>=0 and signal) or
             (exit_code<0 and not signal) or (timeout and signal!=9)):
         raise ValueError("Contradictory apexd execution result")
-    observed_denials=[l.decode("utf-8","replace") for l in lines
+    devices=[l for l in lines if l.startswith(b"r800-apexd-devices:")]
+    nodes=b"r800-apexd-devices: nodes=PASS null=1 urandom=1"
+    null=b"r800-apexd-devices: null-label=PASS mode=0666"
+    if (len(devices)!=3 or devices[:2]!=[nodes,null] or
+            not lines.index(mount)<lines.index(nodes)<lines.index(TRANSITION_MARKERS[0]) or
+            not lines.index(markers[-1])<lines.index(null)<lines.index(fork)<lines.index(devices[2])<lines.index(end)):
+        raise ValueError("Missing original-policy apexd device setup evidence")
+    pid_match=re.fullmatch(rb"r800-apexd-devices: child-pid=([1-9][0-9]{0,8})",devices[2])
+    if not pid_match or int(pid_match[1])<=1:
+        raise ValueError("Invalid apexd child PID")
+    pid=pid_match[1]
+    window=lines[lines.index(markers[-1])+1:lines.index(end)]
+    domain_audit=[l for l in window if l.startswith(b"audit: type=1400 ") and
+        re.search(rb"\bpid="+pid+rb"\s+comm=\"apexd\"(?:\s|$)",l) and
+        b"scontext=u:r:apexd:s0 " in l and b"permissive=0" in l]
+    if domain_audit and (not ready or setup or err):
+        raise ValueError("Contradictory apexd domain audit and exec status")
+    observed_denials=[l.decode("utf-8","replace") for l in window
         if b"avc: " in l and (b"apexd" in l or b"linkerconfig" in l)][:64]
     return {**result,"policy_loaded":True,"enforcing_verified":True,
             "guest_canonical_label_count":len(manifest),"guest_member_count":28,
             "child_credentials_ready":bool(ready),"child_setup_errno":setup,"exec_errno":err,
-            "apexd_domain_observed":bool(domain),"runtime_transition_verified":bool(domain),
+            "apexd_domain_observed":bool(domain or domain_audit),
+            "runtime_transition_verified":bool(domain or domain_audit),
+            "domain_evidence_method":"kernel-avc-same-child" if domain_audit else "proc-attr" if domain else "not-observed",
+            "domain_audit_observations":[l.decode("utf-8","replace") for l in domain_audit[:64]],
+            "child_pid":int(pid),"null_device_label_verified":True,
+            "stdio_replacement_ready":bool(ready),
             "exit_code":exit_code,"signal":signal,"timeout_killed":bool(timeout),
             "avc_observations":observed_denials,"original_exec_attempt_observed":bool(ready),
             "apexd_main_executed_verified":False,"service_registered":False,
