@@ -1450,3 +1450,130 @@ def experiment_apexd_execution(image,report,control,access,preflight,inventory,p
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
     return result
+
+
+def stage_apexd_runtime_scan_disk(system_image,execution_image,execution,runtime,output,source):
+    """Add exactly one original packaged Runtime APEX to an independent diagnostic disk."""
+    import os,shutil,subprocess,tempfile
+    from r800_graphics_donor_binding import checkout_sha
+    from r800_wear51_sm_labeled_image import stream_sha256,inspect_ext4_features
+    from r800_android_runtime_extract import MAX_APEX
+    checkout_sha(source)
+    if (execution["source_sha"]!=source or runtime["source_sha"]!=source or
+            execution["system_sha256"]!=runtime["system_sha256"] or
+            execution["status"]!="PRIVATE_APEXD_EXECUTION_EXT4_READBACK_ONLY" or
+            execution["safe_to_flash"] is not False or runtime["safe_to_flash"] is not False or
+            execution["guest_mounted"] is not False or execution["member_count"]!=28 or
+            execution["all_member_bytes_readback_verified"] is not True or
+            execution["all_inode_labels_readback_verified"] is not True):
+        raise ValueError("Same-head private execution disk and Runtime evidence required")
+    module=runtime["modules"]["com.android.runtime"]
+    package=module["package"]
+    path="/system/apex/com.android.runtime.apex"
+    if (module["status"]!="SELECTED_APEX_MEMBERS_STATIC_ONLY" or
+            package["package_path"]!=path or package["identity"]["name"]!="com.android.runtime" or
+            module["container"]["container_sha256"]!=module["package_sha256"] or
+            package["package_sha256"]!=module["package_sha256"] or
+            module["container"]["layout"]!="DIRECT_OR_UNRECOGNIZED" or
+            package["activation_verified"] is not False):
+        raise ValueError("Exact direct original Runtime APEX required")
+    system_image,execution_image,output=map(Path,(system_image,execution_image,output))
+    if os.geteuid()==0 or re.search(r'[\s"\\]',str(output)):
+        raise ValueError("Private non-root package staging required")
+    def verify(path,pin,size=None):
+        if (path.is_symlink() or not path.is_file() or path.resolve()!=path.absolute() or
+                (size is not None and path.stat().st_size!=size)):
+            raise ValueError("Invalid private package scan input")
+        with path.open("rb") as stream:
+            if stream_sha256(stream)!=pin:
+                raise ValueError("Package scan input identity mismatch")
+    verify(system_image,execution["system_sha256"])
+    verify(execution_image,execution["image_sha256"],128*1024**2)
+    tools={n:shutil.which(n) for n in ("debugfs","e2fsck","dumpe2fs")}
+    if not all(tools.values()):
+        raise ValueError("EXT4 tools required")
+    tool=tools["debugfs"]
+    output.mkdir(mode=0o700,exist_ok=False)
+    disk=output/"apexd-runtime-scan.ext4"
+    with tempfile.TemporaryDirectory(prefix="runtime-scan-",dir=output) as tmp:
+        work=Path(tmp)
+        if any(exact_inode(tool,system_image,p).get("type")!="directory"
+               for p in ("/system","/system/apex")):
+            raise ValueError("Original package parent must be a direct directory")
+        listing=list_directory(tool,system_image,"/system/apex")
+        if listing["status"]!="DIRECTORY_OBSERVED" or len(listing["entries"])>256:
+            raise ValueError("Original System APEX directory review required")
+        candidates={n:e for n,e in sorted(listing["entries"].items())
+                    if n.endswith((".apex",".capex"))}
+        if any(not re.fullmatch(r"[A-Za-z0-9_.+-]+[.](?:apex|capex)",n) for n in candidates):
+            raise ValueError("Unexpected original APEX candidate name")
+        original=exact_inode(tool,system_image,path)
+        if original.get("type")!="regular" or original["bytes"]!=module["package_bytes"]:
+            raise ValueError("Original Runtime package inode mismatch")
+        raw=ext4_member(tool,system_image,path,MAX_APEX,work)
+        if raw is None or len(raw)!=module["package_bytes"] or sha(raw)!=module["package_sha256"]:
+            raise ValueError("Original Runtime package digest mismatch")
+        rows={}
+        commands=["mkdir /system/apex"]
+        blob=work/"runtime.apex"
+        blob.write_bytes(raw)
+        commands.append(f"write {blob} {path}")
+        for i,(p,kind,mode) in enumerate((("/system/apex",stat.S_IFDIR,0o755),(path,stat.S_IFREG,0o444))):
+            context,label=read_original_xattr(tool,system_image,p,kind,work)
+            attr=work/f"label-{i}"
+            attr.write_bytes(label)
+            commands.extend((f"ea_set -f {attr} {p} security.selinux",
+                f"set_inode_field {p} uid 0",f"set_inode_field {p} gid 0",
+                f"set_inode_field {p} mode 0{kind|mode:o}"))
+            rows[p]={"context":context,"xattr_sha256":sha(label),"mode":mode}
+        rows[path].update(bytes=len(raw),sha256=sha(raw))
+        shutil.copyfile(execution_image,disk)
+        disk.chmod(0o600)
+        if exact_inode(tool,disk,"/system/apex")["status"]!="ABSENT_AT_SELECTED_PATH":
+            raise ValueError("Expected distinct empty-scan control image")
+        def call(name,*args):
+            return subprocess.run([tools[name],*map(str,args)],check=True,capture_output=True,timeout=60)
+        plan=work/"commands"
+        plan.write_text("\n".join(commands)+"\n")
+        call("debugfs","-w","-f",plan,disk)
+        call("e2fsck","-f","-n",disk)
+        features=inspect_ext4_features(call("dumpe2fs","-h",disk).stdout.decode("ascii"))
+        for p,row in rows.items():
+            kind=stat.S_IFREG if p==path else stat.S_IFDIR
+            context,label=read_original_xattr(tool,disk,p,kind,work)
+            info=call("debugfs","-R","stat "+p,disk).stdout.decode("ascii")
+            if (context!=row["context"] or sha(label)!=row["xattr_sha256"] or
+                    not re.search(r"Mode:\s+0*"+format(row["mode"],"o")+r"(?:\s|$)",info) or
+                    not re.search(r"User:\s+0\s+Group:\s+0(?:\s|$)",info)):
+                raise ValueError("Runtime scan package metadata mismatch")
+        actual=ext4_member(tool,disk,path,MAX_APEX,work)
+        if actual!=raw:
+            raise ValueError("Runtime scan package readback mismatch")
+        for p,row in execution["members"].items():
+            data=ext4_member(tool,disk,p,MAX_BINARY,work)
+            context,label=read_original_xattr(tool,disk,p,stat.S_IFREG,work)
+            verify_bootstrap_member(row,data,context,label)
+        for p,row in execution["source_inode_labels"].items():
+            if p in execution["members"]:
+                continue
+            context,label=read_original_xattr(tool,disk,p,stat.S_IFDIR,work)
+            if context!=row["context"] or sha(label)!=row["xattr_sha256"]:
+                raise ValueError("Original execution directory changed")
+        if set(list_directory(tool,disk,"/system/apex")["entries"])-{".",".."}!={path.rsplit("/",1)[-1]}:
+            raise ValueError("Unexpected scan package directory contents")
+        verify(system_image,execution["system_sha256"])
+        verify(execution_image,execution["image_sha256"],128*1024**2)
+    disk.chmod(0o400)
+    with disk.open("rb") as stream:
+        pin=stream_sha256(stream)
+    checkout_sha(source)
+    return {"status":"PRIVATE_APEXD_RUNTIME_PACKAGE_SCAN_DISK_READBACK_ONLY",
+            "source_sha":source,"system_sha256":execution["system_sha256"],
+            "factory_sha256":execution["factory_sha256"],"execution_control_image_sha256":execution["image_sha256"],
+            "image_sha256":pin,"image_bytes":disk.stat().st_size,
+            "original_system_apex_candidates":candidates,"staged_package_count":1,
+            "staged_package_path":path,"staged_package_identity":package["identity"],
+            "added_inode_labels":rows,"ext4_features":features,
+            "original_execution_members_readback_verified":True,"package_readback_verified":True,
+            "control_disk_unchanged":True,"guest_mounted":False,
+            "apex_scan_verified":False,"apex_activated":False,"safe_to_flash":False}
