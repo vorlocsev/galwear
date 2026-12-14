@@ -1710,7 +1710,7 @@ static int apexd_execution(int logfd)
         int record[2]={1,0};
         if (setrlimit(RLIMIT_CORE,&core) || setgroups(0,NULL) || setgid(1000)) {
             record[1]=errno;
-            (void)write(p[1],record,sizeof(record));
+            if (write(p[1],record,sizeof(record))!=(ssize_t)sizeof(record)) _exit(124);
             _exit(125);
         }
         record[0]=2;
@@ -1719,7 +1719,7 @@ static int apexd_execution(int logfd)
         char *const env[]={"ANDROID_ROOT=/system","PATH=/system/bin:/system/xbin",NULL};
         execve(args[0],args,env);
         record[0]=3; record[1]=errno;
-        (void)write(p[1],record,sizeof(record));
+        if (write(p[1],record,sizeof(record))!=(ssize_t)sizeof(record)) _exit(124);
         _exit(126);
     }
     close(p[1]);
@@ -1748,7 +1748,8 @@ static int apexd_execution(int logfd)
     int records[4]={0};
     ssize_t n=read(p[0],records,sizeof(records));
     close(p[0]);
-    if (got!=pid || (n!=0 && n!=(ssize_t)(2*sizeof(int)) && n!=(ssize_t)sizeof(records))) {
+    if (got!=pid || (WIFEXITED(status) && WEXITSTATUS(status)==124) ||
+        (n!=0 && n!=(ssize_t)(2*sizeof(int)) && n!=(ssize_t)sizeof(records))) {
         emit(logfd,"r800-apexd-exec: FAIL child-or-pipe");
         return 4;
     }
