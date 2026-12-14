@@ -328,3 +328,21 @@ class EarlyDependenciesTests(unittest.TestCase):
         self.assertFalse(row["runtime_mapping_verified"])
         inode.assert_called_once_with("debugfs","image","/system")
         extract.assert_not_called()
+
+
+    def test_apexd_linker_list_rejects_unstaged_provider_and_service_arguments(self):
+        from r800_wear51_art_probe import evaluate_case,run_case
+        linker="/system/bin/bootstrap/linker"
+        libc="/system/lib/bootstrap/libc.so"
+        staged={linker:"a"*64,libc:"b"*64}
+        output="libc.so => "+libc+" (0x1234)\n"
+        status,marker,paths=evaluate_case("apexd-bootstrap-linker-list",0,output,"",[],False,False,staged)
+        self.assertEqual(status,"MARKER_PASS")
+        self.assertTrue(marker)
+        self.assertEqual(paths,[libc])
+        status,_,_=evaluate_case("apexd-bootstrap-linker-list",0,
+            "libc.so => /tmp/libc.so (0x1234)\n","",[],False,False,staged)
+        self.assertEqual(status,"REVIEW_REQUIRED")
+        with self.assertRaises(ValueError):
+            run_case(None,None,None,None,"apexd-bootstrap-linker-list",
+                     ["/system/bin/apexd","--bootstrap"],staged)
