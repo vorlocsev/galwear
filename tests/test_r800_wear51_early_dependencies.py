@@ -388,3 +388,30 @@ class EarlyDependenciesTests(unittest.TestCase):
             staged[e.APEXD_INTERP]="0"*64
             with self.assertRaises(ValueError):
                 e.apexd_execution_members(system,control,source)
+
+
+    def test_apexd_execution_observation_does_not_infer_main_or_activation(self):
+        from unittest.mock import patch
+        from r800_wear51_policy_boot import TRANSITION_MARKERS
+        from r800_qemu_user_init import EXPECTED
+        mount=b"r800-apexd-exec: mount=PASS block-ro=1 backing-noexec=1 backing-nosuid=1 system-ro=1 system-nodev=1 same-inode=1"
+        fork=b"r800-apexd-exec: fork=PASS target=/system/bin/apexd argument=--bootstrap"
+        end=b"r800-apexd-exec: observation-complete enforcing=1"
+        report={"members":{e.APEXD_EXEC:{"bytes":52}}}
+        manifest=f"{e.APEXD_EXEC} u:object_r:apexd_exec:s0 52 0555\n".encode()
+        label=f"r800-init-policy: path={e.APEXD_EXEC} label=PASS bytes=52".encode()
+        labels_end=b"r800-init-policy: PASS labels=1 files=28 bytes=52 domain=init enforcing=1"
+        prefix=[EXPECTED.rstrip(b"\n"),mount,*TRANSITION_MARKERS,label,labels_end,fork]
+        with patch.object(e,"apexd_execution_policy_manifest",return_value=manifest), \
+             patch("r800_wear51_policy_boot.inspect_init_transition",return_value={"init_domain_entered":True}):
+            def observe(event):
+                return e.inspect_apexd_execution(b"\n".join(prefix+[event,end])+b"\n",report)
+            row=observe(b"r800-apexd-exec: result ready=1 setup_errno=0 exec_errno=0 domain=1 exit=1 signal=0 timeout=0")
+            self.assertTrue(row["runtime_transition_verified"])
+            self.assertFalse(row["apexd_main_executed_verified"])
+            self.assertFalse(row["apex_activated"])
+            row=observe(b"r800-apexd-exec: result ready=1 setup_errno=0 exec_errno=13 domain=0 exit=126 signal=0 timeout=0")
+            self.assertFalse(row["runtime_transition_verified"])
+            self.assertEqual(row["exec_errno"],13)
+            with self.assertRaises(ValueError):
+                observe(b"r800-apexd-exec: result ready=1 setup_errno=0 exec_errno=13 domain=1 exit=126 signal=0 timeout=0")
