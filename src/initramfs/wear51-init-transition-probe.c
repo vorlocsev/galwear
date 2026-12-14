@@ -1377,7 +1377,7 @@ static int property_guest_linkage(int logfd)
 #endif
 static char init_manifest[16384];
 
-#if defined(GALWEAR_WEAR51_INIT_INTERP) || defined(GALWEAR_WEAR51_INIT_STOCK)
+#if defined(GALWEAR_WEAR51_INIT_INTERP) || defined(GALWEAR_WEAR51_INIT_STOCK) || defined(GALWEAR_WEAR51_APEXD_EXEC)
 static int init_interp_devices(int loaded)
 {
     const char *paths[]={"/dev/null","/dev/urandom"};
@@ -1698,7 +1698,17 @@ static int apexd_execution(int logfd)
     /* Diagnostic only: a disposable virt guest, no actual flash devices,
      * no APEX payloads or reboot-on-failure service registration. */
     int p[2],status=0;
-    char message[192],path[96];
+    char message[192];
+    struct stat null_st;
+    char context[128];
+    static const char expected[]="u:object_r:null_device:s0";
+    ssize_t label_size=lgetxattr("/dev/null","security.selinux",context,sizeof(context));
+    if (label_size!=(ssize_t)sizeof(expected) || memcmp(context,expected,sizeof(expected)) ||
+        lstat("/dev/null",&null_st) || !S_ISCHR(null_st.st_mode) ||
+        major(null_st.st_rdev)!=1 || minor(null_st.st_rdev)!=3 ||
+        null_st.st_uid || null_st.st_gid || (null_st.st_mode&07777)!=0666)
+        return 6;
+    if (emit(logfd,"r800-apexd-devices: null-label=PASS mode=0666")) return 6;
     struct timespec delay={0,10000000};
     if (pipe2(p,O_CLOEXEC|O_NONBLOCK)) return 1;
     pid_t pid=fork();
@@ -1713,6 +1723,22 @@ static int apexd_execution(int logfd)
             if (write(p[1],record,sizeof(record))!=(ssize_t)sizeof(record)) _exit(124);
             _exit(125);
         }
+        int input=open("/dev/null",O_RDWR|O_NOFOLLOW|O_CLOEXEC);
+        struct stat st;
+        if (input<0 || fstat(input,&st) || !S_ISCHR(st.st_mode) ||
+            st.st_dev!=null_st.st_dev || st.st_ino!=null_st.st_ino) {
+            record[1]=input<0?errno:EIO;
+            if (write(p[1],record,sizeof(record))!=(ssize_t)sizeof(record)) _exit(124);
+            _exit(125);
+        }
+        for (int i=0;i<3;++i) {
+            if (dup2(input,i)<0 || fcntl(i,F_SETFD,0)<0) {
+                record[1]=errno;
+                if (write(p[1],record,sizeof(record))!=(ssize_t)sizeof(record)) _exit(124);
+                _exit(125);
+            }
+        }
+        if (input>2 && close(input)) _exit(124);
         record[0]=2;
         if (write(p[1],record,sizeof(record))!=(ssize_t)sizeof(record)) _exit(125);
         char *const args[]={"/system/bin/apexd","--bootstrap",NULL};
@@ -1726,11 +1752,11 @@ static int apexd_execution(int logfd)
     if (emit(logfd,"r800-apexd-exec: fork=PASS target=/system/bin/apexd argument=--bootstrap")) {
         kill(pid,SIGKILL); close(p[0]); return 3;
     }
-    snprintf(path,sizeof(path),"/proc/%ld/attr/current",(long)pid);
+    snprintf(message,sizeof(message),"r800-apexd-devices: child-pid=%ld",(long)pid);
+    if (emit(logfd,message)) { kill(pid,SIGKILL); close(p[0]); return 3; }
     int domain=0,timed_out=0;
     pid_t got=0;
     for (unsigned i=0;i<500;++i) {
-        if (!domain && read_equals(path,"u:r:apexd:s0")) domain=1;
         got=waitpid(pid,&status,WNOHANG);
         if (got==pid) break;
         if (got<0 && errno!=EINTR) break;
@@ -2055,6 +2081,9 @@ int main(int argc, char **argv)
 #elif defined(GALWEAR_WEAR51_INIT_INTERP)
     if (init_interp_devices(0)) return 9;
     puts("r800-init-interp: devices=PASS null=1 urandom=1");
+#elif defined(GALWEAR_WEAR51_APEXD_EXEC)
+    if (init_interp_devices(0)) return 9;
+    puts("r800-apexd-devices: nodes=PASS null=1 urandom=1");
 #endif
     puts("r800-wear51-transition: tmpfs-dev=ready");
     if (!read_equals("/sys/fs/selinux/enforce","1") || load_policy() ||
@@ -2097,6 +2126,9 @@ int main(int argc, char **argv)
     char *const interp_env[]={"ANDROID_ROOT=/system",NULL};
     execve(INTERP_PROBE,interp_args,interp_env);
     return 80+(errno>0 && errno<128?errno:0);
+#endif
+#ifdef GALWEAR_WEAR51_APEXD_EXEC
+    if (init_interp_devices(1)) return 10;
 #endif
     if (label(TARGET,"u:object_r:init_exec:s0")) return 5;
 #ifdef GALWEAR_WEAR51_UEVENTD_BINDER
