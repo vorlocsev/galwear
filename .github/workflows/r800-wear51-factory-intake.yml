@@ -734,6 +734,20 @@ jobs:
                   assert apexd_link["status"] in ("ORIGINAL_APEXD_BOOTSTRAP_LINKER_LIST_ONLY","REVIEW_REQUIRED")
                   assert "case" in apexd_link,apexd_link.get("reason")
                   assert not apexd_link["apexd_main_executed"] and not apexd_link["safe_to_flash"]
+                  from r800_wear51_early_dependencies import stage_apexd_execution_disk
+                  execution=stage_apexd_execution_disk(path,root/"private-apex-bootstrap-disk/bootstrap-inventory.ext4",
+                      hw,bootstrap_disk,root/"private-apexd-execution-disk",source)
+                  assert execution["status"]=="PRIVATE_APEXD_EXECUTION_EXT4_READBACK_ONLY"
+                  assert execution["member_count"]==28
+                  for key in ("control_disk_unchanged","all_member_bytes_readback_verified",
+                              "all_inode_labels_readback_verified","ld_android_stub_omitted"):
+                      assert execution[key] is True,key
+                  assert {p for p,r in execution["members"].items() if r["mode"]==0o555}=={
+                      "/system/bin/apexd","/system/bin/bootstrap/linker"}
+                  for key in ("guest_mounted","apexd_main_executed","services_started","safe_to_flash"):
+                      assert execution[key] is False,key
+                  (evidence/"r800-apexd-execution-disk.json").write_text(json.dumps(execution,indent=2,sort_keys=True)+"\n")
+                  print("WEAR51_APEXD_EXECUTION_DISK",json.dumps(execution,sort_keys=True))
           if "super.img" in images:
               assert "system.img" not in images, "Ambiguous System source"
               raw=root/"super.raw"
@@ -3183,6 +3197,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-diagnostic-manifest.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-disk.json
             ${{ runner.temp }}/wear51-evidence/r800-apexd-bootstrap-linker-list.json
+            ${{ runner.temp }}/wear51-evidence/r800-apexd-execution-disk.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-transport.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-policy.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-execution-preflight.json
