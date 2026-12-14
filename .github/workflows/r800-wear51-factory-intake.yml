@@ -717,7 +717,8 @@ jobs:
                               print("WEAR51_ART_DEPENDENCY_REVIEW",json.dumps(edge,sort_keys=True))
                   assert result["status"]=="WEAR51_MINIMAL_ARM32_RUNTIME_STATIC_ONLY", "Minimal Android 15 runtime requires review"
                   from r800_wear51_early_dependencies import stage_bootstrap_disk
-                  bootstrap_disk=stage_bootstrap_disk(path,hw,result,root/"private-apex-bootstrap-disk",source)
+                  bootstrap_disk=stage_bootstrap_disk(path,hw,result,root/"private-apex-bootstrap-disk",source,
+                      qemu_compare=root/"qemu-noble")
                   assert bootstrap_disk["status"]=="PRIVATE_APEX_BOOTSTRAP_NONEXEC_EXT4_READBACK_ONLY"
                   assert bootstrap_disk["member_count"]==35 and bootstrap_disk["all_member_xattrs_readback_verified"]
                   assert bootstrap_disk["directory_labels_verified"] is True
@@ -727,6 +728,12 @@ jobs:
                   assert not bootstrap_disk["guest_mounted"] and not bootstrap_disk["safe_to_flash"]
                   (evidence/"r800-apex-bootstrap-disk.json").write_text(json.dumps(bootstrap_disk,indent=2,sort_keys=True)+"\n")
                   print("WEAR51_APEX_BOOTSTRAP_DISK",json.dumps(bootstrap_disk,sort_keys=True))
+                  apexd_link=bootstrap_disk["bootstrap_linker_list"]
+                  (evidence/"r800-apexd-bootstrap-linker-list.json").write_text(json.dumps(apexd_link,indent=2,sort_keys=True)+"\n")
+                  print("WEAR51_APEXD_BOOTSTRAP_LINKER_LIST",json.dumps(apexd_link,sort_keys=True))
+                  assert apexd_link["status"] in ("ORIGINAL_APEXD_BOOTSTRAP_LINKER_LIST_ONLY","REVIEW_REQUIRED")
+                  assert "case" in apexd_link,apexd_link.get("reason")
+                  assert not apexd_link["apexd_main_executed"] and not apexd_link["safe_to_flash"]
           if "super.img" in images:
               assert "system.img" not in images, "Ambiguous System source"
               raw=root/"super.raw"
@@ -3175,6 +3182,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-provider-review.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-diagnostic-manifest.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-disk.json
+            ${{ runner.temp }}/wear51-evidence/r800-apexd-bootstrap-linker-list.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-transport.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-policy.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-execution-preflight.json
