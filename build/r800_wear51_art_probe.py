@@ -895,6 +895,9 @@ def evaluate_case(name,rc,out,err,records,timeout,capped,staged):
                 all(path.rsplit("/",1)[-1]==soname for soname,path in resolved)
                 and not re.search(r"=>\s*not found",combined,re.I))
         return ("MARKER_PASS" if clean and marker else "REVIEW_REQUIRED"),marker,sorted(paths)
+    if name in ("apexd-bootstrap-linker-list","apexd-bootstrap-missing-libc"):
+        from r800_wear51_property_intake import evaluate_init_linker
+        return evaluate_init_linker(rc,out,err,records,timeout,capped,staged)
     if name=="init-bootstrap-linker-list":
         from r800_wear51_property_intake import evaluate_init_linker
         return evaluate_init_linker(rc,out,err,records,timeout,capped,staged)
@@ -1004,6 +1007,8 @@ def case_file_limit(name,boot_output=None):
 def run_case(qemu,bwrap,guest,scratch,name,args,staged,*,boot_output=None):
     if (name=="boot-image") != (boot_output is not None):
         raise ValueError("Explicit private output required only for boot image probe")
+    if name in ("apexd-bootstrap-linker-list","apexd-bootstrap-missing-libc") and args!=["/system/bin/bootstrap/linker","--list","/system/bin/apexd"]:
+        raise ValueError("Only fixed original apexd linker-list command permitted")
     if name=="init-bootstrap-linker-list" and args!=["/system/bin/bootstrap/linker","--list","/system/bin/init"]:
         raise ValueError("Only fixed original init linker-list command permitted")
     if name=="service-manager-linker-list" and args!=[guest_path(LINKER),"--list",guest_path(SERVICE_MANAGER)]:
@@ -1066,10 +1071,10 @@ def run_case(qemu,bwrap,guest,scratch,name,args,staged,*,boot_output=None):
     capped=log_capped or stream_capped or any(p.stat().st_size>=LIMIT for p in (stdout,stderr))
     def tail(path):
         with path.open("rb") as stream:
-            limit=128*1024 if name in ("zygote-linker-list","service-manager-linker-list","init-bootstrap-linker-list") else TAIL
+            limit=128*1024 if name in ("zygote-linker-list","service-manager-linker-list","init-bootstrap-linker-list","apexd-bootstrap-linker-list","apexd-bootstrap-missing-libc") else TAIL
             stream.seek(max(0,path.stat().st_size-limit))
             return stream.read(limit).decode("utf-8","replace")
-    if name in ("zygote-linker-list","service-manager-linker-list","init-bootstrap-linker-list") and any(p.stat().st_size>128*1024 for p in (stdout,stderr)):
+    if name in ("zygote-linker-list","service-manager-linker-list","init-bootstrap-linker-list","apexd-bootstrap-linker-list","apexd-bootstrap-missing-libc") and any(p.stat().st_size>128*1024 for p in (stdout,stderr)):
         capped=True
     out,err=tail(stdout),tail(stderr)
     if boot_output is not None:
