@@ -1067,3 +1067,161 @@ def probe_apexd_bootstrap_linker(tool,image,scratch,system,members,qemu_compare)
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result.update(status="REVIEW_REQUIRED",reason=str(exc))
     return result
+
+
+APEXD_EXEC="/system/bin/apexd"
+APEXD_INTERP="/system/bin/bootstrap/linker"
+APEXD_STUB="/system/lib/ld-android.so"
+
+
+def apexd_execution_members(system,control,source):
+    """Select exactly the original linker-list inputs, never the System ld-android stub."""
+    if (system.get("source_sha")!=source or control.get("source_sha")!=source or
+            system.get("safe_to_flash") is not False or control.get("safe_to_flash") is not False or
+            system["factory_sha256"]!=control["factory_sha256"] or
+            system["image_sha256"]!=control["system_sha256"] or
+            control["status"]!="PRIVATE_APEX_BOOTSTRAP_NONEXEC_EXT4_READBACK_ONLY" or
+            control["directory_labels_verified"] is not True):
+        raise ValueError("Same-head original bootstrap control required")
+    bootstrap_transport_manifest(control)
+    link=control["bootstrap_linker_list"]
+    if (link["status"]!="ORIGINAL_APEXD_BOOTSTRAP_LINKER_LIST_ONLY" or
+            link["arguments"]!=[APEXD_INTERP,"--list",APEXD_EXEC] or
+            link["case"]["status"]!="MARKER_PASS" or link["case"]["exit_code"]!=0 or
+            link["missing_explicit_sonames"] or link["missing_libc_control_verified"] is not True or
+            link["apexd_main_executed"] is not False or link["safe_to_flash"] is not False):
+        raise ValueError("Successful original linker-list and omission control required")
+    exe=system["early_boot_dependency_inventory"]["executables"][APEXD_EXEC]
+    interp=exe["interpreter"]
+    if (interp["path"]!=APEXD_INTERP or interp["inode"]["type"]!="regular" or
+            interp["inode"]["abi"]!="arm" or interp["inode"]["soname"]!="ld-android.so" or
+            interp["inode"]["context"]!="u:object_r:system_linker_exec:s0"):
+        raise ValueError("Original bootstrap interpreter not verified")
+    rows={p:dict(r) for p,r in control["members"].items()
+          if p==APEXD_EXEC or (re.fullmatch(r"/system/lib/(?:bootstrap/)?[A-Za-z0-9_+.-]+[.]so",p)
+                              and p!=APEXD_STUB)}
+    rows[APEXD_INTERP]={**interp["inode"],"origin":"system","source_path":APEXD_INTERP}
+    if (len(rows)!=28 or set(rows)!=set(link["staged_sha256"]) or
+            set(link["case"]["resolved_paths"])!=set(rows)-{APEXD_EXEC,APEXD_INTERP} or
+            link["original_linker_sha256"]!=rows[APEXD_INTERP]["sha256"] or
+            exe["sha256"]!=rows[APEXD_EXEC]["sha256"] or
+            control["members"][APEXD_STUB]["sha256"]!=link["omitted_system_ld_android_sha256"] or
+            rows[APEXD_INTERP]["sha256"]==link["omitted_system_ld_android_sha256"]):
+        raise ValueError("Unexpected original apexd execution member set")
+    for path,row in rows.items():
+        if (row["origin"]!="system" or row["source_path"]!=path or
+                row["sha256"]!=link["staged_sha256"][path] or
+                not re.fullmatch(r"[a-f0-9]{64}",row["sha256"]) or
+                not re.fullmatch(r"[a-f0-9]{64}",row["xattr_sha256"]) or
+                not 0<row["bytes"]<=MAX_BINARY):
+            raise ValueError("Original execution member identity mismatch")
+        row["mode"]=0o555 if path in (APEXD_EXEC,APEXD_INTERP) else 0o444
+    return dict(sorted(rows.items()))
+
+
+def stage_apexd_execution_disk(image,control_image,system,control,output,source):
+    """Private, separate executable-mode EXT4; no guest mount or process execution."""
+    import os,shutil,subprocess,tempfile
+    from pathlib import PurePosixPath
+    from r800_graphics_donor_binding import checkout_sha
+    from r800_extract_ext4 import snapshot_image
+    from r800_wear51_sm_labeled_image import mkfs_options,inspect_ext4_features,stream_sha256
+    checkout_sha(source)
+    rows=apexd_execution_members(system,control,source)
+    image,control_image,output=map(Path,(image,control_image,output))
+    if os.geteuid()==0 or re.search(r'[\s"\\]',str(output)):
+        raise ValueError("Private non-root execution staging required")
+    pin=control["image_sha256"]
+    system_pin=control["system_sha256"]
+    def verify(path,expected,size=None):
+        if (path.is_symlink() or not path.is_file() or path.resolve()!=path.absolute() or
+                (size is not None and path.stat().st_size!=size)):
+            raise ValueError("Invalid private execution input")
+        with path.open("rb") as stream:
+            if stream_sha256(stream)!=expected:
+                raise ValueError("Original execution input identity mismatch")
+    verify(control_image,pin,128*1024**2)
+    tools={n:shutil.which(n) for n in ("mke2fs","debugfs","e2fsck","dumpe2fs")}
+    if not all(tools.values()):
+        raise ValueError("EXT4 tools required")
+    output.mkdir(mode=0o700,exist_ok=False)
+    disk=output/"apexd-execution.ext4"
+    labels={}
+    modes={}
+    with tempfile.TemporaryDirectory(prefix="apexd-exec-",dir=output) as tmp:
+        work=Path(tmp)
+        private=work/"system.img"
+        snapshot_image(image,private,system_pin)
+        tree=work/"tree"
+        tree.mkdir(mode=0o755)
+        tool=tools["debugfs"]
+        for path,row in rows.items():
+            raw=ext4_member(tool,private,path,MAX_BINARY,work)
+            context,label=read_original_xattr(tool,private,path,stat.S_IFREG,work)
+            verify_bootstrap_member(row,raw,context,label)
+            file=tree/path.lstrip("/")
+            file.parent.mkdir(parents=True,exist_ok=True)
+            file.write_bytes(raw)
+            file.chmod(row["mode"])
+            modes[path]=stat.S_IFREG|row["mode"]
+            for parent in PurePosixPath(path).parents:
+                modes[str(parent)]=stat.S_IFDIR|0o755
+        commands=[]
+        for i,(path,mode) in enumerate(sorted(modes.items())):
+            context,label=read_original_xattr(tool,private,path,mode,work)
+            labels[path]={"context":context,"xattr_sha256":sha(label)}
+            if path in rows:
+                if context!=rows[path]["context"] or sha(label)!=rows[path]["xattr_sha256"]:
+                    raise ValueError("Original execution label changed")
+            elif path in control["directories"]:
+                prev=control["directories"][path]
+                if context!=prev["context"] or sha(label)!=prev["xattr_sha256"]:
+                    raise ValueError("Control directory label changed")
+            (tree/path.lstrip("/")).chmod(mode&0o777)
+            attr=work/f"label-{i}"
+            attr.write_bytes(label)
+            commands.extend((f"ea_set -f {attr} {path} security.selinux",
+                             f"set_inode_field {path} uid 0",f"set_inode_field {path} gid 0"))
+        def call(name,*args):
+            return subprocess.run([tools[name],*map(str,args)],check=True,capture_output=True,timeout=60)
+        with disk.open("xb") as out:
+            out.truncate(128*1024**2)
+        version=call("mke2fs","-V")
+        _,options=mkfs_options((version.stdout+version.stderr).decode("ascii"))
+        call("mke2fs","-q","-F","-t","ext4","-b","4096","-O",options,"-d",tree,disk)
+        plan=work/"commands"
+        plan.write_text("\n".join(commands)+"\n")
+        call("debugfs","-w","-f",plan,disk)
+        call("e2fsck","-f","-n",disk)
+        features=inspect_ext4_features(call("dumpe2fs","-h",disk).stdout.decode("ascii"))
+        for path,mode in sorted(modes.items()):
+            context,label=read_original_xattr(tool,disk,path,mode,work)
+            info=call("debugfs","-R","stat "+path,disk).stdout.decode("ascii")
+            if (labels[path]!={"context":context,"xattr_sha256":sha(label)} or
+                    not re.search(r"Mode:\s+0*"+format(mode&0o777,"o")+r"(?:\s|$)",info) or
+                    not re.search(r"User:\s+0\s+Group:\s+0(?:\s|$)",info)):
+                raise ValueError("Execution disk label, owner or mode mismatch")
+            if path in rows:
+                verify_bootstrap_member(rows[path],ext4_member(tool,disk,path,MAX_BINARY,work),context,label)
+        for absent in (APEXD_STUB,"/system/bin/linker"):
+            if exact_inode(tool,disk,absent)["status"]!="ABSENT_AT_SELECTED_PATH":
+                raise ValueError("Unexpected interpreter alias or stub")
+        verify(private,system_pin)
+        verify(image,system_pin)
+        verify(control_image,pin,128*1024**2)
+    disk.chmod(0o400)
+    with disk.open("rb") as stream:
+        disk_pin=stream_sha256(stream)
+    if disk_pin==pin:
+        raise ValueError("Expected distinct execution diagnostic image")
+    checkout_sha(source)
+    return {"status":"PRIVATE_APEXD_EXECUTION_EXT4_READBACK_ONLY","source_sha":source,
+            "factory_sha256":control["factory_sha256"],"system_sha256":system_pin,
+            "control_image_sha256":pin,"image_sha256":disk_pin,"image_bytes":disk.stat().st_size,
+            "members":rows,"member_count":len(rows),"source_inode_labels":labels,
+            "ext4_features":features,"original_pt_interp":APEXD_INTERP,
+            "control_disk_unchanged":True,"all_member_bytes_readback_verified":True,
+            "all_inode_labels_readback_verified":True,"ld_android_stub_omitted":True,
+            "synthetic_linker_config_included":False,"guest_mounted":False,
+            "apexd_main_executed":False,"runtime_transition_verified":False,
+            "services_started":False,"apex_activated":False,"safe_to_flash":False}
