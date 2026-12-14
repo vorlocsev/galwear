@@ -451,3 +451,30 @@ class EarlyDependenciesTests(unittest.TestCase):
             e.observe_apexd_bootstrap_progress([start,rows[3],count],True,0,0)
         with self.assertRaises(ValueError):
             e.observe_apexd_bootstrap_progress(rows+[count,count],True,0,0)
+
+
+    def test_original_apexd_one_package_scan_is_not_activation(self):
+        start=b"apexd: Started. subcommand = --bootstrap"
+        roots=("/odm/apex","/vendor/apex","/product/apex","/system_ext/apex","/system/apex")
+        rows=[start]
+        for root in roots:
+            rows.append(f"apexd-bootstrap: Scanning {root} for pre-installed ApexFiles".encode())
+            if root!="/system/apex":
+                rows.append(f"apexd-bootstrap: {root} does not exist. Skipping".encode())
+        count=b"apexd-bootstrap: Need to pre-allocate 1 loop devices for 1 APEX packages"
+        result=e.observe_apexd_bootstrap_progress(rows+[count],True,0,0)
+        self.assertTrue(result["apexd_main_executed_verified"])
+        self.assertTrue(result["apex_scan_complete_observed"])
+        self.assertEqual(result["original_scan_roots"],list(roots))
+        self.assertEqual(result["original_scan_missing_roots"],list(roots[:-1]))
+        self.assertEqual(result["loop_preallocation_requested"],1)
+        self.assertEqual(result["preinstalled_apex_count_observed"],1)
+        self.assertFalse(result["apex_activation_verified"])
+        partial=e.observe_apexd_bootstrap_progress(rows,True,0,0)
+        self.assertFalse(partial["apex_scan_complete_observed"])
+        self.assertIsNone(partial["preinstalled_apex_count_observed"])
+        self.assertFalse(partial["apex_activation_verified"])
+        with self.assertRaises(ValueError):
+            e.observe_apexd_bootstrap_progress(rows[:-1]+[count],True,0,0)
+        with self.assertRaises(ValueError):
+            e.observe_apexd_bootstrap_progress(rows+[count],False,0,0)
