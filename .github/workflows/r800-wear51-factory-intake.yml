@@ -262,6 +262,9 @@ jobs:
           mkdir "$out/policy-pid1-apexd-loop"
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_INIT_DISK_POLICY -DGALWEAR_WEAR51_APEXD_EXEC -DGALWEAR_WEAR51_APEXD_LOOP_PROBE src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-apexd-loop/init"
           python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-apexd-loop/init" --list "$out/policy-pid1-apexd-loop/initramfs.list" --report "$out/policy-pid1-apexd-loop/initramfs-evidence.json"
+          mkdir "$out/policy-pid1-apexd-loop-restore"
+          aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_INIT_DISK_POLICY -DGALWEAR_WEAR51_APEXD_EXEC -DGALWEAR_WEAR51_APEXD_LOOP_PROBE -DGALWEAR_WEAR51_APEXD_LOOP_RESTORE src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-apexd-loop-restore/init"
+          python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-apexd-loop-restore/init" --list "$out/policy-pid1-apexd-loop-restore/initramfs.list" --report "$out/policy-pid1-apexd-loop-restore/initramfs-evidence.json"
           mkdir "$out/policy-pid1-init-linker"
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_INIT_DISK_POLICY -DGALWEAR_WEAR51_INIT_LINKER_LIST src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-init-linker/init"
           python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-init-linker/init" --list "$out/policy-pid1-init-linker/initramfs.list" --report "$out/policy-pid1-init-linker/initramfs-evidence.json"
@@ -1836,6 +1839,49 @@ jobs:
               "loop_backing_attachment_verified":False,"apex_activated":False,"safe_to_flash":False}
           (evidence/"r800-apex-loop-node-policy-preflight.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
           print("WEAR51_APEX_LOOP_NODE_POLICY_PREFLIGHT",json.dumps(result,sort_keys=True))
+          PY
+      - name: Observe enforcing ueventd loop node restoration and original apexd
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_early_dependencies import experiment_apexd_execution
+          from r800_wear51_sm_labeled_image import stream_sha256
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          load=lambda name:evidence_json(evidence/name,16*1024*1024)
+          report=load("r800-apexd-execution-disk.json")
+          baseline=load("r800-apexd-loop-transport-observation.json")
+          scan=load("r800-apexd-runtime-scan-disk.json")
+          control_disk=root/"private-apexd-execution-disk/apexd-execution.ext4"
+          def digest():
+              with control_disk.open("rb") as stream:
+                  return stream_sha256(stream)
+          assert digest()==report["image_sha256"]
+          assert baseline["apexd_tmpfs_loop_nodes_absent_verified"] and baseline["disk_hash_unchanged"]
+          result=experiment_apexd_execution(root/"private-apexd-runtime-scan-disk/apexd-runtime-scan.ext4",
+              report,load("r800-apex-bootstrap-disk.json"),
+              load("r800-apex-bootstrap-policy.json"),load("r800-apex-bootstrap-execution-preflight.json"),
+              load("selinux-intake.json"),root/"private-property-guest",root/"system-guest",root,
+              os.environ["GITHUB_SHA"],scan=scan,loop_build=load("r800-loop-virt-build.json"),
+              loop_policy=load("r800-apex-loop-node-policy-preflight.json"))
+          result["baseline_disk_unchanged"]=digest()==report["image_sha256"]
+          (evidence/"r800-apexd-loop-restore-observation.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_APEXD_LOOP_RESTORE_OBSERVATION",json.dumps(result,sort_keys=True))
+          assert result["status"]=="VIRT_WEAR51_APEXD_LOOP_RESTORE_OBSERVATION_ONLY",result.get("reason")
+          for key in ("baseline_disk_unchanged","disk_hash_unchanged","enforcing_verified",
+                      "loop_driver_registration_verified","devtmpfs_loop_nodes_verified",
+                      "apexd_tmpfs_loop_nodes_absent_verified"):
+              assert result[key] is True,key
+          for key in ("source_sha","image_sha256","policy_sha256","kernel_sha256","config_sha256","synthetic_linker_config_sha256"):
+              assert result[key]==baseline[key],key
+          assert result["loop_nodes_restored_verified"]==(result["loop_ueventd_exit"]==0)
+          for key in ("apexd_loop_access_verified","loop_backing_attachment_verified",
+                      "service_registered","services_started","apex_activated","safe_to_flash"):
+              assert result[key] is False,key
           PY
       - name: Verify canonical original init disk access under original SELinux enforcing policy
         shell: bash
@@ -3488,6 +3534,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/r800-loop-virt-build.json
             ${{ runner.temp }}/wear51-evidence/r800-apexd-loop-transport-observation.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-loop-node-policy-preflight.json
+            ${{ runner.temp }}/wear51-evidence/r800-apexd-loop-restore-observation.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-transport.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-policy.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-execution-preflight.json
