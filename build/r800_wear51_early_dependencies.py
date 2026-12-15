@@ -1433,7 +1433,27 @@ def inspect_apexd_loop_transport(log):
             "loop_backing_attachment_verified":False}
 
 
-def experiment_apexd_execution(image,report,control,access,preflight,inventory,policy_root,inputs,scratch,source,scan=None,loop_build=None):
+def inspect_apexd_loop_restoration(log):
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    markers=[line for line in lines if line.startswith(b"r800-apexd-loop-restore:")]
+    fork=b"r800-apexd-exec: fork=PASS target=/system/bin/apexd argument=--bootstrap"
+    if len(markers)!=1 or lines.count(fork)!=1:
+        raise ValueError("Missing or repeated loop restoration observation")
+    match=re.fullmatch(rb"r800-apexd-loop-restore: ueventd-exit=([0-9]{1,3}) enforcing=1",markers[0])
+    after=b"r800-apexd-loop: tmpfs=PASS loop-nodes-absent=1"
+    if (not match or lines.count(after)!=1 or
+            not lines.index(after)<lines.index(markers[0])<lines.index(fork)):
+        raise ValueError("Invalid loop restoration evidence order")
+    rc=int(match[1])
+    if rc not in (0,20,21,22,23,24,31,*range(40,44),*range(50,54),*range(60,64),*range(70,74)):
+        raise ValueError("Unknown loop restoration outcome")
+    return {"loop_ueventd_exit":rc,"loop_nodes_restored_verified":rc==0,
+            "loop_node_creation_domain_verified":rc==0,
+            "diagnostic_loop_node_dac_mode":"0600 root:root",
+            "apexd_loop_access_verified":False,"loop_backing_attachment_verified":False}
+
+
+def experiment_apexd_execution(image,report,control,access,preflight,inventory,policy_root,inputs,scratch,source,scan=None,loop_build=None,loop_policy=None):
     import tempfile,subprocess
     from r800_graphics_donor_binding import checkout_sha
     from r800_wear51_policy_boot import verified_blob
@@ -1503,10 +1523,25 @@ def experiment_apexd_execution(image,report,control,access,preflight,inventory,p
                     kpin==old_pin or cfg.get("diagnostic_trace_only") is not False or
                     any(cfg.get(k)!=v for k,v in effective.items())):
                 raise ValueError("Loop variant effective config or kernel differs from build evidence")
+        if loop_policy is not None:
+            from r800_wear51_policy_boot import verified_console_context
+            expected={"/dev":"u:object_r:device:s0","/dev/block":"u:object_r:block_device:s0",
+                      "/dev/loop-control":"u:object_r:loop_control_device:s0",
+                      "/dev/block/loop0":"u:object_r:loop_device:s0","/dev/block/loop1":"u:object_r:loop_device:s0"}
+            if (loop_build is None or loop_policy.get("status")!="ORIGINAL_APEX_LOOP_NODE_POLICY_PREFLIGHT_ONLY" or
+                    loop_policy.get("source_sha")!=source or loop_policy.get("safe_to_flash") is not False or
+                    loop_policy.get("policy_sha256")!=sha(policy) or loop_policy.get("platform_labels")!=expected or
+                    loop_policy.get("platform_file_contexts_sha256")!=verified_console_context(inventory,policy_root)["platform_file_contexts_sha256"]):
+                raise ValueError("Same-head original loop node labels and policy required")
+            observed={(r["path"],r["source"],r["permission"]) for r in loop_policy["checks"]
+                      if r["unconditional_rule_observed"] is True}
+            if not {(p,"ueventd","create") for p in expected if p!="/dev"}<=observed:
+                raise ValueError("Original ueventd creation rules missing")
         config=INIT_LIST_CONFIG.encode("ascii")
         if sha(config)!=control["bootstrap_linker_list"]["config_sha256"]:
             raise ValueError("Different diagnostic linker config")
-        pid1=inputs/("policy-pid1-apexd-loop" if loop_build is not None else "policy-pid1-apexd-exec")
+        pid1=inputs/("policy-pid1-apexd-loop-restore" if loop_policy is not None else
+                     "policy-pid1-apexd-loop" if loop_build is not None else "policy-pid1-apexd-exec")
         archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",policy,
             {"galwear-init-policy.list":manifest,"linkerconfig/ld.config.txt":config})
         with tempfile.TemporaryDirectory(prefix="wear51-apexd-exec-",dir=scratch) as temp:
@@ -1522,6 +1557,8 @@ def experiment_apexd_execution(image,report,control,access,preflight,inventory,p
                 markers=inspect_apexd_execution(log.read_bytes(),report,scan)
                 if loop_build is not None:
                     markers.update(inspect_apexd_loop_transport(log.read_bytes()))
+                if loop_policy is not None:
+                    markers.update(inspect_apexd_loop_restoration(log.read_bytes()))
             finally:
                 if log.is_file():
                     result["console_tail"]=log.read_bytes()[-16384:].decode("utf-8","replace")
@@ -1543,6 +1580,9 @@ def experiment_apexd_execution(image,report,control,access,preflight,inventory,p
             if loop_build is not None:
                 result.update(status="VIRT_WEAR51_APEXD_LOOP_TRANSPORT_OBSERVATION_ONLY",
                               loop_control_kernel_sha256=old_pin)
+            if loop_policy is not None:
+                result.update(status="VIRT_WEAR51_APEXD_LOOP_RESTORE_OBSERVATION_ONLY",
+                              original_loop_node_labels=loop_policy["platform_labels"])
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
     return result
