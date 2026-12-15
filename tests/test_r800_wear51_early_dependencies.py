@@ -496,3 +496,22 @@ class EarlyDependenciesTests(unittest.TestCase):
                         [before.replace(b"10:237",b"10:238"),mount,after,fork]):
             with self.subTest(invalid=invalid),self.assertRaises(ValueError):
                 e.inspect_apexd_loop_transport(b"\n".join(invalid))
+
+
+    def test_loop_restoration_outcome_is_not_apex_activation(self):
+        after=b"r800-apexd-loop: tmpfs=PASS loop-nodes-absent=1"
+        fork=b"r800-apexd-exec: fork=PASS target=/system/bin/apexd argument=--bootstrap"
+        marker=b"r800-apexd-loop-restore: ueventd-exit=0 enforcing=1"
+        result=e.inspect_apexd_loop_restoration(b"\n".join([after,marker,fork]))
+        self.assertTrue(result["loop_nodes_restored_verified"])
+        self.assertTrue(result["loop_node_creation_domain_verified"])
+        self.assertFalse(result["apexd_loop_access_verified"])
+        self.assertFalse(result["loop_backing_attachment_verified"])
+        failure=e.inspect_apexd_loop_restoration(b"\n".join([after,marker.replace(b"exit=0",b"exit=62"),fork]))
+        self.assertEqual(failure["loop_ueventd_exit"],62)
+        self.assertFalse(failure["loop_nodes_restored_verified"])
+        for invalid in ([after,fork],[after,fork,marker],[after,marker,marker,fork],
+                        [after,marker.replace(b"exit=0",b"exit=99"),fork],
+                        [after,marker.replace(b"enforcing=1",b"enforcing=0"),fork]):
+            with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                e.inspect_apexd_loop_restoration(b"\n".join(invalid))
