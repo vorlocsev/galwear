@@ -134,6 +134,26 @@ class VirtTests(unittest.TestCase):
             with self.subTest(key=key),self.assertRaises(ValueError):
                 a.inspect(combined+"CONFIG_"+key+"=y\n",LIST,profile)
 
+    def test_loop_dm_profile_keeps_verity_and_physical_storage_disabled(self):
+        loop=PROPERTY_CONFIG+"CONFIG_COMPAT=y\n"+"\n".join(
+            "CONFIG_"+key+"=y" for key in a.BLOCK_REQUIRED)+"\nCONFIG_BLK_DEV_LOOP=y\n"
+        combined=loop+"CONFIG_MD=y\nCONFIG_BLK_DEV_DM=y\n"
+        profile="compat-policy-block-loop-dm"
+        report=a.inspect(combined,LIST,profile)
+        self.assertTrue(report["loop_profile"])
+        self.assertTrue(report["device_mapper_profile"])
+        self.assertFalse(report["device_mapper_runtime_verified"])
+        self.assertFalse(report["safe_to_flash"])
+        for key in ("MD","BLK_DEV_DM","BLK_DEV_LOOP"):
+            with self.subTest(key=key),self.assertRaises(ValueError):
+                a.inspect(combined.replace("CONFIG_"+key+"=y\n",""),LIST,profile)
+        with self.assertRaisesRegex(ValueError,"CONFIG_BLK_DEV_DM"):
+            a.inspect(combined,LIST,"compat-policy-block-loop")
+        for key in ("DM_VERITY","DM_CRYPT","DM_SNAPSHOT","DM_THIN_PROVISIONING",
+                    "BLK_DEV_MD","MMC","SCSI","NETDEVICES","VIRTIO_NET","SECURITY_SELINUX_DISABLE"):
+            with self.subTest(key=key),self.assertRaises(ValueError):
+                a.inspect(combined+"CONFIG_"+key+"=y\n",LIST,profile)
+
     def test_cgroups_profile_is_distinct_and_preserves_isolation(self):
         combined=PROPERTY_CONFIG+"CONFIG_COMPAT=y\n"+"\n".join(
             "CONFIG_"+key+"=y" for key in a.BLOCK_REQUIRED+a.CGROUP_REQUIRED)+"\n"
