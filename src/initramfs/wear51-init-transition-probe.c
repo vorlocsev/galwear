@@ -1396,6 +1396,40 @@ static int init_interp_devices(int loaded)
 #endif
 
 
+#ifdef GALWEAR_WEAR51_APEXD_LOOP_PROBE
+#ifndef GALWEAR_WEAR51_APEXD_EXEC
+#error "Loop observation requires the separate apexd diagnostic"
+#endif
+/* Read-only registration/transport observations in a disposable virt guest.
+ * Do not create a mapping, attach a backing file or issue loop ioctls. */
+static int apexd_loop_devtmpfs(void)
+{
+    const char *paths[]={"/dev/loop-control","/dev/loop0","/dev/loop1"};
+    const char *sysfs[]={"/sys/class/misc/loop-control/dev","/sys/block/loop0/dev","/sys/block/loop1/dev"};
+    const char *ids[]={"10:237","7:0","7:1"};
+    const unsigned majors[]={10,7,7},minors[]={237,0,1};
+    for (unsigned i=0;i<3;++i) {
+        struct stat st;
+        if (!read_equals(sysfs[i],ids[i]) || lstat(paths[i],&st) ||
+            (i==0 ? !S_ISCHR(st.st_mode) : !S_ISBLK(st.st_mode)) ||
+            major(st.st_rdev)!=majors[i] || minor(st.st_rdev)!=minors[i]) return 1;
+    }
+    puts("r800-apexd-loop: devtmpfs=PASS control=10:237 loop0=7:0 loop1=7:1");
+    return 0;
+}
+
+static int apexd_loop_tmpfs(void)
+{
+    const char *paths[]={"/dev/loop-control","/dev/loop0","/dev/loop1","/dev/block/loop0","/dev/block/loop1"};
+    for (unsigned i=0;i<5;++i) {
+        struct stat st;
+        if (!lstat(paths[i],&st) || errno!=ENOENT) return 1;
+    }
+    puts("r800-apexd-loop: tmpfs=PASS loop-nodes-absent=1");
+    return 0;
+}
+#endif
+
 static int init_disk_prepare(void)
 {
     struct stat st,a,b;
@@ -1405,6 +1439,9 @@ static int init_disk_prepare(void)
     unsigned long expected=ST_RDONLY|ST_NOSUID|ST_NODEV|ST_NOEXEC;
     if (mount("devtmpfs","/dev","devtmpfs",MS_NOSUID|MS_NOEXEC,NULL) ||
         mkdir("/mnt",0755) || mkdir(INIT_DISK,0755)) return 1;
+#ifdef GALWEAR_WEAR51_APEXD_LOOP_PROBE
+    if (apexd_loop_devtmpfs()) return 18;
+#endif
     if (!read_equals("/sys/block/vda/serial",INIT_DISK_SERIAL) ||
         !lstat("/dev/vdb",&st) || errno!=ENOENT) return 2;
     int fd=open("/dev/vda",O_RDONLY|O_NOFOLLOW|O_CLOEXEC),ro=0;
@@ -2084,6 +2121,9 @@ int main(int argc, char **argv)
 #elif defined(GALWEAR_WEAR51_APEXD_EXEC)
     if (init_interp_devices(0)) return 9;
     puts("r800-apexd-devices: nodes=PASS null=1 urandom=1");
+#ifdef GALWEAR_WEAR51_APEXD_LOOP_PROBE
+    if (apexd_loop_tmpfs()) return 19;
+#endif
 #endif
     puts("r800-wear51-transition: tmpfs-dev=ready");
     if (!read_equals("/sys/fs/selinux/enforce","1") || load_policy() ||
