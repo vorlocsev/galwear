@@ -515,3 +515,27 @@ class EarlyDependenciesTests(unittest.TestCase):
                         [after,marker.replace(b"enforcing=1",b"enforcing=0"),fork]):
             with self.subTest(invalid=invalid),self.assertRaises(ValueError):
                 e.inspect_apexd_loop_restoration(b"\n".join(invalid))
+
+
+    def test_dm_transport_is_not_dm_runtime_or_apex_activation(self):
+        before=b"r800-apexd-loop: devtmpfs=PASS control=10:237 loop0=7:0 loop1=7:1"
+        dm=b"r800-apexd-dm: devtmpfs=PASS control=10:236 nodes=1"
+        after=b"r800-apexd-loop: tmpfs=PASS loop-nodes-absent=1"
+        missing=b"r800-apexd-dm: tmpfs=PASS dm-nodes-absent=1 apex-root-absent=1"
+        fork=b"r800-apexd-exec: fork=PASS target=/system/bin/apexd argument=--bootstrap"
+        rows=[before,dm,after,missing,fork]
+        result=e.inspect_apexd_dm_transport(b"\n".join(rows))
+        self.assertTrue(result["dm_driver_registration_verified"])
+        self.assertEqual(result["dm_devtmpfs_paths"],["/dev/mapper/control"])
+        self.assertTrue(result["dm_tmpfs_nodes_absent_verified"])
+        self.assertTrue(result["apex_root_absent_verified"])
+        self.assertFalse(result["device_mapper_runtime_verified"])
+        self.assertFalse(result["dm_verity_runtime_verified"])
+        for mask,paths in ((2,["/dev/device-mapper"]),(3,["/dev/mapper/control","/dev/device-mapper"])):
+            result=e.inspect_apexd_dm_transport(b"\n".join([before,dm.replace(b"nodes=1",f"nodes={mask}".encode()),after,missing,fork]))
+            self.assertEqual(result["dm_devtmpfs_paths"],paths)
+        for invalid in ([before,after,missing,fork],[before,after,dm,missing,fork],
+                        rows+[dm],[before,dm.replace(b"10:236",b"10:237"),after,missing,fork],
+                        [before,dm.replace(b"nodes=1",b"nodes=0"),after,missing,fork]):
+            with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                e.inspect_apexd_dm_transport(b"\n".join(invalid))
