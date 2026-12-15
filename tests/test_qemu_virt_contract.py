@@ -115,6 +115,25 @@ class VirtTests(unittest.TestCase):
             a.inspect(combined,LIST,"compat-policy")
 
 
+    def test_loop_profile_is_distinct_and_preserves_isolation(self):
+        control=PROPERTY_CONFIG+"CONFIG_COMPAT=y\n"+"\n".join(
+            "CONFIG_"+key+"=y" for key in a.BLOCK_REQUIRED)+"\n"
+        profile="compat-policy-block-loop"
+        combined=control+"CONFIG_BLK_DEV_LOOP=y\n"
+        report=a.inspect(combined,LIST,profile)
+        self.assertTrue(report["loop_profile"])
+        self.assertTrue(report["arm32_compat_configured"])
+        self.assertFalse(report["loop_driver_runtime_verified"])
+        self.assertFalse(report["safe_to_flash"])
+        with self.assertRaisesRegex(ValueError,"CONFIG_BLK_DEV_LOOP"):
+            a.inspect(control,LIST,profile)
+        with self.assertRaisesRegex(ValueError,"CONFIG_BLK_DEV_LOOP"):
+            a.inspect(combined,LIST,"compat-policy-block")
+        for key in ("BLK_DEV_DM","BLK_DEV_MD","MMC","SCSI","NETDEVICES",
+                    "VIRTIO_NET","SECURITY_SELINUX_DISABLE","SECURITY_SELINUX_DEVELOP"):
+            with self.subTest(key=key),self.assertRaises(ValueError):
+                a.inspect(combined+"CONFIG_"+key+"=y\n",LIST,profile)
+
     def test_cgroups_profile_is_distinct_and_preserves_isolation(self):
         combined=PROPERTY_CONFIG+"CONFIG_COMPAT=y\n"+"\n".join(
             "CONFIG_"+key+"=y" for key in a.BLOCK_REQUIRED+a.CGROUP_REQUIRED)+"\n"
