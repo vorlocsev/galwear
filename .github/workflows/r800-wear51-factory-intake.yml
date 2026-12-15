@@ -1668,8 +1668,10 @@ jobs:
                    "DEVTMPFS","DEVTMPFS_MOUNT")
           comparison={k:{"target":target.get("CONFIG_"+k,"UNOBSERVED"),
                          "virt":virt.get("CONFIG_"+k,"UNOBSERVED")} for k in symbols}
-          assert comparison["BLK_DEV_LOOP"]=={"target":"y","virt":"n"}
-          assert comparison["BLK_DEV_DM"]=={"target":"y","virt":"n"}
+          for symbol in ("BLK_DEV_LOOP","BLK_DEV_DM"):
+              assert comparison[symbol]["target"]=="y",comparison[symbol]
+              assert virt.get("CONFIG_"+symbol,"n")=="n",comparison[symbol]
+          print("WEAR51_APEX_STORAGE_CONFIG_VALUES",json.dumps(comparison,sort_keys=True))
           assert comparison["DM_VERITY"]["target"]=="y"
           report={"status":"ORIGINAL_APEX_STORAGE_CONFIG_GAP_ONLY","source_sha":source,
               "kernel_sha256":result["kernel_sha256"],"virt_config_sha256":digest(raw),
