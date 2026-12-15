@@ -478,3 +478,21 @@ class EarlyDependenciesTests(unittest.TestCase):
             e.observe_apexd_bootstrap_progress(rows[:-1]+[count],True,0,0)
         with self.assertRaises(ValueError):
             e.observe_apexd_bootstrap_progress(rows+[count],False,0,0)
+
+
+    def test_apexd_loop_transport_requires_ordered_markers(self):
+        before=b"r800-apexd-loop: devtmpfs=PASS control=10:237 loop0=7:0 loop1=7:1"
+        mount=b"r800-apexd-exec: mount=PASS block-ro=1 backing-noexec=1 backing-nosuid=1 system-ro=1 system-nodev=1 same-inode=1"
+        after=b"r800-apexd-loop: tmpfs=PASS loop-nodes-absent=1"
+        fork=b"r800-apexd-exec: fork=PASS target=/system/bin/apexd argument=--bootstrap"
+        rows=[before,mount,after,fork]
+        result=e.inspect_apexd_loop_transport(b"\n".join(rows))
+        self.assertTrue(result["loop_driver_registration_verified"])
+        self.assertTrue(result["devtmpfs_loop_nodes_verified"])
+        self.assertTrue(result["apexd_tmpfs_loop_nodes_absent_verified"])
+        self.assertFalse(result["apexd_loop_access_verified"])
+        self.assertFalse(result["loop_backing_attachment_verified"])
+        for invalid in (rows[1:], [before,mount,fork,after], rows+[after],
+                        [before.replace(b"10:237",b"10:238"),mount,after,fork]):
+            with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                e.inspect_apexd_loop_transport(b"\n".join(invalid))
