@@ -38,23 +38,27 @@ PERF_REQUIRED = ("HAVE_PERF_EVENTS", "PERF_EVENTS")
 
 
 def inspect(text: str, source: str, profile: str = "minimal") -> dict:
-    if profile not in ("minimal", "property", "block", "compat", "compat-policy", "compat-policy-block", "compat-policy-block-loop", "compat-policy-block-cgroups", "compat-policy-block-cgroups-sysctl", "compat-policy-block-cgroups-sysctl-perf"):
+    if profile not in ("minimal", "property", "block", "compat", "compat-policy", "compat-policy-block", "compat-policy-block-loop", "compat-policy-block-loop-dm", "compat-policy-block-cgroups", "compat-policy-block-cgroups-sysctl", "compat-policy-block-cgroups-sysctl-perf"):
         raise ValueError("Unknown virt profile")
-    property_profile = profile in ("property", "block", "compat-policy", "compat-policy-block", "compat-policy-block-loop", "compat-policy-block-cgroups", "compat-policy-block-cgroups-sysctl", "compat-policy-block-cgroups-sysctl-perf")
-    block_profile = profile in ("block", "compat-policy-block", "compat-policy-block-loop", "compat-policy-block-cgroups", "compat-policy-block-cgroups-sysctl", "compat-policy-block-cgroups-sysctl-perf")
+    property_profile = profile in ("property", "block", "compat-policy", "compat-policy-block", "compat-policy-block-loop", "compat-policy-block-loop-dm", "compat-policy-block-cgroups", "compat-policy-block-cgroups-sysctl", "compat-policy-block-cgroups-sysctl-perf")
+    block_profile = profile in ("block", "compat-policy-block", "compat-policy-block-loop", "compat-policy-block-loop-dm", "compat-policy-block-cgroups", "compat-policy-block-cgroups-sysctl", "compat-policy-block-cgroups-sysctl-perf")
     required = REQUIRED + (PROPERTY_REQUIRED if property_profile else ())
     if profile == "compat":
         required += ("COMPAT", "EVENTFD", "EPOLL")
-    if profile in ("compat-policy", "compat-policy-block", "compat-policy-block-loop", "compat-policy-block-cgroups", "compat-policy-block-cgroups-sysctl", "compat-policy-block-cgroups-sysctl-perf"):
+    if profile in ("compat-policy", "compat-policy-block", "compat-policy-block-loop", "compat-policy-block-loop-dm", "compat-policy-block-cgroups", "compat-policy-block-cgroups-sysctl", "compat-policy-block-cgroups-sysctl-perf"):
         required += ("COMPAT",)
     if block_profile:
         required += BLOCK_REQUIRED
     forbidden = (tuple(key for key in FORBIDDEN if key != "NET") + PROPERTY_FORBIDDEN
                  if property_profile else FORBIDDEN + ("SECURITY_SELINUX",))
     forbidden += BLOCK_FORBIDDEN if block_profile else NO_BLOCK_TRANSPORT
-    if profile == "compat-policy-block-loop":
+    if profile in ("compat-policy-block-loop", "compat-policy-block-loop-dm"):
         required += ("BLK_DEV_LOOP",)
         forbidden = tuple(key for key in forbidden if key != "BLK_DEV_LOOP")
+    if profile == "compat-policy-block-loop-dm":
+        required += ("MD", "BLK_DEV_DM")
+        forbidden = tuple(key for key in forbidden if key != "BLK_DEV_DM")
+        forbidden += ("DM_VERITY", "DM_CRYPT", "DM_SNAPSHOT", "DM_THIN_PROVISIONING")
     if profile in ("compat-policy-block-cgroups", "compat-policy-block-cgroups-sysctl", "compat-policy-block-cgroups-sysctl-perf"):
         required += CGROUP_REQUIRED
     else:
@@ -89,7 +93,9 @@ def inspect(text: str, source: str, profile: str = "minimal") -> dict:
             "disabled": list(forbidden), "selinux_policy_loaded": False, "property_service_started": False, "nr_cpus": 2,
             "config_sha256": hashlib.sha256(text.encode()).hexdigest(),
             "virtio_block_profile": block_profile,
-            "loop_profile": profile == "compat-policy-block-loop",
+            "loop_profile": profile in ("compat-policy-block-loop", "compat-policy-block-loop-dm"),
+            "device_mapper_profile": profile == "compat-policy-block-loop-dm",
+            "device_mapper_runtime_verified": False,
             "loop_driver_runtime_verified": False,
             "cgroups_profile": profile in ("compat-policy-block-cgroups", "compat-policy-block-cgroups-sysctl", "compat-policy-block-cgroups-sysctl-perf"),
             "sysctl_profile": profile in ("compat-policy-block-cgroups-sysctl", "compat-policy-block-cgroups-sysctl-perf"),
@@ -110,7 +116,7 @@ def main() -> int:
     p.add_argument("--config", type=Path, required=True)
     p.add_argument("--list", type=Path, required=True)
     p.add_argument("--report", type=Path, required=True)
-    p.add_argument("--profile", choices=("minimal", "property", "block", "compat", "compat-policy", "compat-policy-block", "compat-policy-block-loop", "compat-policy-block-cgroups", "compat-policy-block-cgroups-sysctl", "compat-policy-block-cgroups-sysctl-perf"), default="minimal")
+    p.add_argument("--profile", choices=("minimal", "property", "block", "compat", "compat-policy", "compat-policy-block", "compat-policy-block-loop", "compat-policy-block-loop-dm", "compat-policy-block-cgroups", "compat-policy-block-cgroups-sysctl", "compat-policy-block-cgroups-sysctl-perf"), default="minimal")
     a = p.parse_args()
     try:
         if not a.list.is_absolute() or a.list.name != "initramfs.list":
