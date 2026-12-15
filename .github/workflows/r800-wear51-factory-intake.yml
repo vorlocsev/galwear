@@ -1631,6 +1631,58 @@ jobs:
           for key in ("service_registered","services_started","apex_activated","apex_activation_verified","safe_to_flash"):
               assert result[key] is False,key
           PY
+      - name: Audit original Runtime APEX loop and device mapper prerequisites against effective kernel
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import hashlib,json,os
+          from pathlib import Path
+          from r800_storage_isolation import parse
+          from r800_wear51_property_area_linkage import evidence_json
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          load=lambda p:evidence_json(p,16*1024*1024)
+          source=os.environ["GITHUB_SHA"]
+          result=load(evidence/"r800-apexd-runtime-scan-observation.json")
+          baseline=load(evidence/"r800-apexd-execution-observation.json")
+          kernel=root/"system-guest/compat-policy-block-kernel"
+          cfg=load(kernel/"virt-config-evidence.json")
+          raw=(kernel/".config").read_bytes()
+          target_raw=Path("src/kernel/r800.config").read_bytes()
+          digest=lambda b:hashlib.sha256(b).hexdigest()
+          assert result["source_sha"]==baseline["source_sha"]==source
+          assert result["runtime_package_scan_verified"] and result["enforcing_verified"]
+          assert result["preinstalled_apex_count_observed"]==1 and baseline["preinstalled_apex_count_observed"]==0
+          assert result["loop_preallocation_requested"]==2
+          assert result["timeout_killed"] and result["signal"]==9
+          assert result["disk_hash_unchanged"] and result["baseline_disk_unchanged"]
+          assert cfg["profile"]=="compat-policy-block" and digest(raw)==cfg["config_sha256"]==result["config_sha256"]
+          assert digest((kernel/"arch/arm64/boot/Image").read_bytes())==cfg["compiled_kernel_sha256"]==result["kernel_sha256"]
+          assert not result["apex_activated"] and not result["safe_to_flash"]
+          virt=parse(raw.decode())
+          target=parse(target_raw.decode())
+          symbols=("BLOCK","BLK_DEV","BLK_DEV_LOOP","BLK_DEV_LOOP_MIN_COUNT",
+                   "BLK_DEV_DM","BLK_DEV_DM_BUILTIN","DM_VERITY","DM_VERITY_FEC",
+                   "DM_BUFIO","DM_UEVENT","CRYPTO_SHA256","CRYPTO_HASH",
+                   "DEVTMPFS","DEVTMPFS_MOUNT")
+          comparison={k:{"target":target.get("CONFIG_"+k,"UNOBSERVED"),
+                         "virt":virt.get("CONFIG_"+k,"UNOBSERVED")} for k in symbols}
+          assert comparison["BLK_DEV_LOOP"]=={"target":"y","virt":"n"}
+          assert comparison["BLK_DEV_DM"]=={"target":"y","virt":"n"}
+          assert comparison["DM_VERITY"]["target"]=="y"
+          report={"status":"ORIGINAL_APEX_STORAGE_CONFIG_GAP_ONLY","source_sha":source,
+              "kernel_sha256":result["kernel_sha256"],"virt_config_sha256":digest(raw),
+              "target_config_sha256":digest(target_raw),"comparison":comparison,
+              "original_package_path":result["staged_package_path"],
+              "loop_preallocation_requested":result["loop_preallocation_requested"],
+              "observed_timeout":True,"timeout_cause_verified":False,
+              "loop_driver_runtime_verified":False,"loop_device_nodes_verified":False,
+              "device_mapper_runtime_verified":False,"dm_verity_runtime_verified":False,
+              "apex_activated":False,"safe_to_flash":False}
+          (evidence/"r800-apex-storage-config-gap.json").write_text(json.dumps(report,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_APEX_STORAGE_CONFIG_GAP",json.dumps(report,sort_keys=True))
+          PY
       - name: Verify canonical original init disk access under original SELinux enforcing policy
         shell: bash
         run: |
@@ -3278,6 +3330,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/r800-apexd-runtime-scan-disk.json
             ${{ runner.temp }}/wear51-evidence/r800-apexd-execution-observation.json
             ${{ runner.temp }}/wear51-evidence/r800-apexd-runtime-scan-observation.json
+            ${{ runner.temp }}/wear51-evidence/r800-apex-storage-config-gap.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-transport.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-policy.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-execution-preflight.json
