@@ -1685,6 +1685,58 @@ jobs:
           (evidence/"r800-apex-storage-config-gap.json").write_text(json.dumps(report,indent=2,sort_keys=True)+"\n")
           print("WEAR51_APEX_STORAGE_CONFIG_GAP",json.dumps(report,sort_keys=True))
           PY
+      - name: Compile isolated loop-enabled QEMU kernel and verify independent generic baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tests -p 'test_qemu_virt_contract.py' -v
+          out="$RUNNER_TEMP/wear51-intake/system-guest"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          docker run --rm --pull=always \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            -v "$out:/scratch" \
+            alpine:3.21 sh -eu -c '
+              apk add --no-cache clang19=19.1.4-r0 lld=19.1.4-r0 llvm19=19.1.4-r1 git make bash bc bison flex perl python3 openssl-dev elfutils-dev build-base linux-headers coreutils findutils
+              git config --global --add safe.directory /scratch/source
+              git -C /scratch/source worktree add --detach /scratch/loop-source HEAD
+              git config --global --add safe.directory /scratch/loop-source
+              sh /repo/build/r800_qemu_virt_compile.sh /scratch/loop-source /repo /scratch/loop-kernel /scratch/baseline-init/initramfs.list compat-policy-block-loop
+            '
+          python3 build/r800_qemu_system_init.py --init "$out/baseline-init/init" --compile-evidence "$out/baseline-init/initramfs-evidence.json" --generic-kernel "$out/loop-kernel/arch/arm64/boot/Image" --embedded-archive "$out/loop-kernel/usr/initramfs_data.cpio" --out-dir "$out/loop-baseline" --report "$out/loop-baseline.json"
+          PYTHONPATH=build python3 - <<'PY'
+          import hashlib,json,os
+          from pathlib import Path
+          from r800_storage_isolation import parse
+          from r800_wear51_property_area_linkage import evidence_json
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake/system-guest"
+          evidence=root.parent.parent/"wear51-evidence"
+          load=lambda p:evidence_json(p,16*1024*1024)
+          control=load(root/"compat-policy-block-kernel/virt-config-evidence.json")
+          variant=load(root/"loop-kernel/virt-config-evidence.json")
+          baseline=load(root/"loop-baseline.json")
+          gap=load(evidence/"r800-apex-storage-config-gap.json")
+          assert gap["source_sha"]==os.environ["GITHUB_SHA"]
+          assert gap["virt_config_sha256"]==control["config_sha256"]
+          assert variant["profile"]=="compat-policy-block-loop" and variant["loop_profile"]
+          for name,cfg in (("compat-policy-block-kernel",control),("loop-kernel",variant)):
+              raw=(root/name/".config").read_bytes()
+              assert hashlib.sha256(raw).hexdigest()==cfg["config_sha256"]
+              assert hashlib.sha256((root/name/"arch/arm64/boot/Image").read_bytes()).hexdigest()==cfg["compiled_kernel_sha256"]
+              effective=parse(raw.decode())
+              assert effective.get("CONFIG_BLK_DEV_DM","n")=="n"
+              assert effective.get("CONFIG_BLK_DEV_LOOP","n")==("y" if name=="loop-kernel" else "n")
+              if name=="loop-kernel":
+                  assert effective.get("CONFIG_BLK_DEV_LOOP_MIN_COUNT")=="8"
+          assert control["compiled_kernel_sha256"]!=variant["compiled_kernel_sha256"]
+          assert baseline["generic_kernel_sha256"]==variant["compiled_kernel_sha256"]
+          result={"status":"VIRT_LOOP_KERNEL_COMPILE_AND_GENERIC_BASELINE_ONLY",
+                  "source_sha":os.environ["GITHUB_SHA"],"control":control,"variant":variant,
+                  "baseline":baseline,"loop_driver_runtime_verified":False,
+                  "loop_device_nodes_verified":False,"apex_activated":False,
+                  "target_kernel_changed":False,"safe_to_flash":False}
+          (evidence/"r800-loop-virt-build.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_LOOP_VIRT_BUILD",json.dumps(result,sort_keys=True))
+          PY
       - name: Verify canonical original init disk access under original SELinux enforcing policy
         shell: bash
         run: |
@@ -3333,6 +3385,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/r800-apexd-execution-observation.json
             ${{ runner.temp }}/wear51-evidence/r800-apexd-runtime-scan-observation.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-storage-config-gap.json
+            ${{ runner.temp }}/wear51-evidence/r800-loop-virt-build.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-transport.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-policy.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-execution-preflight.json
