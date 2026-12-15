@@ -41,10 +41,13 @@ def validate_path(path):
 class Option(ctypes.Structure):
     _fields_=[("type",ctypes.c_int),("value",ctypes.c_char_p)]
 
-def resolve_labels(context_file,paths,*,property_storage=False,property_socket=False,loop_nodes=False):
+def resolve_labels(context_file,paths,*,property_storage=False,property_socket=False,loop_nodes=False,dm_nodes=False):
     """Use libselinux file-label matching only, no host policy validation."""
-    if sum((property_storage,property_socket,loop_nodes))>1:
+    if sum((property_storage,property_socket,loop_nodes,dm_nodes))>1:
         raise ValueError("Conflicting diagnostic label modes")
+    if dm_nodes and paths!={"/dev/device-mapper":stat.S_IFCHR,"/apex":stat.S_IFDIR,
+                           "/apex/com.android.runtime@1":stat.S_IFDIR}:
+        raise ValueError("Unexpected device mapper or APEX mountpoint label paths")
     if loop_nodes and paths!={"/dev":stat.S_IFDIR,"/dev/block":stat.S_IFDIR,
                               "/dev/loop-control":stat.S_IFCHR,
                               "/dev/block/loop0":stat.S_IFBLK,"/dev/block/loop1":stat.S_IFBLK}:
@@ -67,7 +70,7 @@ def resolve_labels(context_file,paths,*,property_storage=False,property_socket=F
     labels={}
     try:
         for path,mode in sorted(paths.items()):
-            if not property_storage and not property_socket and not loop_nodes:
+            if not property_storage and not property_socket and not loop_nodes and not dm_nodes:
                 validate_path(path)
             value=ctypes.c_char_p()
             if lib.selabel_lookup_raw(handle,ctypes.byref(value),path.encode("ascii"),mode):
@@ -92,6 +95,8 @@ def resolve_labels(context_file,paths,*,property_storage=False,property_socket=F
     elif loop_nodes:
         if labels["/dev"]!="u:object_r:device:s0" or labels["/dev/block"]!="u:object_r:block_device:s0":
             raise ValueError("Unexpected original loop parent directory labels")
+    elif dm_nodes:
+        pass  # Report actual original platform lookup; do not assume types.
     elif labels.get(SERVICE)!="u:object_r:servicemanager_exec:s0":
         raise ValueError("Original ServiceManager executable context not resolved")
     return labels
