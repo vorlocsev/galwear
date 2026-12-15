@@ -1453,7 +1453,26 @@ def inspect_apexd_loop_restoration(log):
             "apexd_loop_access_verified":False,"loop_backing_attachment_verified":False}
 
 
-def experiment_apexd_execution(image,report,control,access,preflight,inventory,policy_root,inputs,scratch,source,scan=None,loop_build=None,loop_policy=None):
+def inspect_apexd_dm_transport(log):
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    markers=[line for line in lines if line.startswith(b"r800-apexd-dm:")]
+    before=b"r800-apexd-loop: devtmpfs=PASS control=10:237 loop0=7:0 loop1=7:1"
+    after=b"r800-apexd-loop: tmpfs=PASS loop-nodes-absent=1"
+    fork=b"r800-apexd-exec: fork=PASS target=/system/bin/apexd argument=--bootstrap"
+    if len(markers)!=2 or any(lines.count(m)!=1 for m in (before,after,fork)):
+        raise ValueError("Missing or repeated device mapper transport markers")
+    match=re.fullmatch(rb"r800-apexd-dm: devtmpfs=PASS control=10:236 nodes=([123])",markers[0])
+    if (not match or markers[1]!=b"r800-apexd-dm: tmpfs=PASS dm-nodes-absent=1 apex-root-absent=1" or
+            not lines.index(before)<lines.index(markers[0])<lines.index(after)<lines.index(markers[1])<lines.index(fork)):
+        raise ValueError("Invalid device mapper transport marker order")
+    mask=int(match[1])
+    return {"dm_driver_registration_verified":True,
+            "dm_devtmpfs_paths":[p for bit,p in ((1,"/dev/mapper/control"),(2,"/dev/device-mapper")) if mask&bit],
+            "dm_tmpfs_nodes_absent_verified":True,"apex_root_absent_verified":True,
+            "device_mapper_runtime_verified":False,"dm_verity_runtime_verified":False}
+
+
+def experiment_apexd_execution(image,report,control,access,preflight,inventory,policy_root,inputs,scratch,source,scan=None,loop_build=None,loop_policy=None,dm_build=None):
     import tempfile,subprocess
     from r800_graphics_donor_binding import checkout_sha
     from r800_wear51_policy_boot import verified_blob
@@ -1537,10 +1556,27 @@ def experiment_apexd_execution(image,report,control,access,preflight,inventory,p
                       if r["unconditional_rule_observed"] is True}
             if not {(p,"ueventd","create") for p in expected if p!="/dev"}<=observed:
                 raise ValueError("Original ueventd creation rules missing")
+        if dm_build is not None:
+            if (loop_policy is None or loop_build is None or
+                    dm_build.get("status")!="VIRT_LOOP_DM_KERNEL_COMPILE_AND_GENERIC_BASELINE_ONLY" or
+                    dm_build.get("source_sha")!=source or dm_build.get("safe_to_flash") is not False or
+                    dm_build.get("control")!=cfg):
+                raise ValueError("Same-head loop and device mapper baseline required")
+            dm_control_pin=kpin
+            kernel=inputs/"loop-dm-kernel/arch/arm64/boot/Image"
+            kpin=verify_baseline(inputs/"loop-dm-baseline.json",kernel)
+            cfg=read_bounded_json(inputs/"loop-dm-kernel/virt-config-evidence.json")
+            raw=(inputs/"loop-dm-kernel/.config").read_bytes()
+            effective=inspect(raw.decode(),"/scratch/baseline-init/initramfs.list","compat-policy-block-loop-dm")
+            if (cfg!=dm_build.get("variant") or cfg.get("compiled_kernel_sha256")!=kpin or
+                    kpin==dm_control_pin or cfg.get("diagnostic_trace_only") is not False or
+                    any(cfg.get(k)!=v for k,v in effective.items())):
+                raise ValueError("Device mapper variant effective config or kernel differs from build evidence")
         config=INIT_LIST_CONFIG.encode("ascii")
         if sha(config)!=control["bootstrap_linker_list"]["config_sha256"]:
             raise ValueError("Different diagnostic linker config")
-        pid1=inputs/("policy-pid1-apexd-loop-restore" if loop_policy is not None else
+        pid1=inputs/("policy-pid1-apexd-dm-probe" if dm_build is not None else
+                     "policy-pid1-apexd-loop-restore" if loop_policy is not None else
                      "policy-pid1-apexd-loop" if loop_build is not None else "policy-pid1-apexd-exec")
         archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",policy,
             {"galwear-init-policy.list":manifest,"linkerconfig/ld.config.txt":config})
@@ -1559,6 +1595,8 @@ def experiment_apexd_execution(image,report,control,access,preflight,inventory,p
                     markers.update(inspect_apexd_loop_transport(log.read_bytes()))
                 if loop_policy is not None:
                     markers.update(inspect_apexd_loop_restoration(log.read_bytes()))
+                if dm_build is not None:
+                    markers.update(inspect_apexd_dm_transport(log.read_bytes()))
             finally:
                 if log.is_file():
                     result["console_tail"]=log.read_bytes()[-16384:].decode("utf-8","replace")
@@ -1583,6 +1621,9 @@ def experiment_apexd_execution(image,report,control,access,preflight,inventory,p
             if loop_policy is not None:
                 result.update(status="VIRT_WEAR51_APEXD_LOOP_RESTORE_OBSERVATION_ONLY",
                               original_loop_node_labels=loop_policy["platform_labels"])
+            if dm_build is not None:
+                result.update(status="VIRT_WEAR51_APEXD_DM_TRANSPORT_OBSERVATION_ONLY",
+                              dm_control_kernel_sha256=dm_control_pin)
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
     return result
