@@ -1883,6 +1883,100 @@ jobs:
                       "service_registered","services_started","apex_activated","safe_to_flash"):
               assert result[key] is False,key
           PY
+      - name: Record original apexd loop preallocation and next device mapper boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os,stat
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_policy_boot import verified_console_context
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          load=lambda name:evidence_json(evidence/name,16*1024*1024)
+          restored=load("r800-apexd-loop-restore-observation.json")
+          baseline=load("r800-apexd-loop-transport-observation.json")
+          source=os.environ["GITHUB_SHA"]
+          assert restored["source_sha"]==baseline["source_sha"]==source
+          assert restored["loop_nodes_restored_verified"] and restored["enforcing_verified"]
+          assert restored["runtime_package_scan_verified"] and restored["disk_hash_unchanged"]
+          assert baseline["timeout_killed"] and not restored["timeout_killed"] and restored["exit_code"]==1
+          assert restored["kernel_sha256"]==baseline["kernel_sha256"]
+          assert restored["image_sha256"]==baseline["image_sha256"]
+          assert restored["policy_sha256"]==baseline["policy_sha256"]
+          lines=restored["console_tail"].splitlines()
+          markers=("apexd-bootstrap: Need to pre-allocate 2 loop devices for 1 APEX packages",
+                   "apexd-bootstrap: Found 2 idle loopback devices that were pre-allocated by kernel. Allocated 0 more.",
+                   "apexd-bootstrap: Failed to open device-mapper: No such file or directory",
+                   "apexd-bootstrap: DM_DEV_CREATE failed for [com.android.runtime]: Bad file descriptor",
+                   "apexd-bootstrap: Failed to activate /system/apex/com.android.runtime.apex(com.android.runtime@1): Could not create mount point /apex/com.android.runtime@1: No such file or directory")
+          assert all(lines.count(m)==1 for m in markers)
+          assert [lines.index(m) for m in markers]==sorted(lines.index(m) for m in markers)
+          assert not restored["apex_activated"] and not restored["safe_to_flash"]
+          result={"status":"ORIGINAL_APEXD_LOOP_PREALLOCATION_AND_DM_BOUNDARY_ONLY",
+                  "source_sha":source,"kernel_sha256":restored["kernel_sha256"],
+                  "policy_sha256":restored["policy_sha256"],"image_sha256":restored["image_sha256"],
+                  "loop_preallocation_verified":True,"idle_loop_devices_observed":2,
+                  "device_mapper_open_enoent_observed":True,"dm_create_failed_observed":True,
+                  "apex_mountpoint_missing_observed":True,"markers":list(markers),
+                  "loop_backing_attachment_verified":False,"device_mapper_runtime_verified":False,
+                  "dm_verity_runtime_verified":False,"apex_activated":False,"safe_to_flash":False}
+          (evidence/"r800-apexd-dm-boundary.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_APEXD_DM_BOUNDARY",json.dumps(result,sort_keys=True))
+          PY
+      - name: Compile independent loop and device mapper core kernel and boot generic baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tests -p 'test_qemu_virt_contract.py' -v
+          out="$RUNNER_TEMP/wear51-intake/system-guest"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          docker run --rm --pull=always \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            -v "$out:/scratch" \
+            alpine:3.21 sh -eu -c '
+              apk add --no-cache clang19=19.1.4-r0 lld=19.1.4-r0 llvm19=19.1.4-r1 git make bash bc bison flex perl python3 openssl-dev elfutils-dev build-base linux-headers coreutils findutils
+              git config --global --add safe.directory /scratch/source
+              git -C /scratch/source worktree add --detach /scratch/loop-dm-source HEAD
+              git config --global --add safe.directory /scratch/loop-dm-source
+              sh /repo/build/r800_qemu_virt_compile.sh /scratch/loop-dm-source /repo /scratch/loop-dm-kernel /scratch/baseline-init/initramfs.list compat-policy-block-loop-dm
+            '
+          python3 build/r800_qemu_system_init.py --init "$out/baseline-init/init" --compile-evidence "$out/baseline-init/initramfs-evidence.json" --generic-kernel "$out/loop-dm-kernel/arch/arm64/boot/Image" --embedded-archive "$out/loop-dm-kernel/usr/initramfs_data.cpio" --out-dir "$out/loop-dm-baseline" --report "$out/loop-dm-baseline.json"
+          PYTHONPATH=build python3 - <<'PY'
+          import hashlib,json,os
+          from pathlib import Path
+          from r800_storage_isolation import parse
+          from r800_wear51_property_area_linkage import evidence_json
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake/system-guest"
+          evidence=root.parent.parent/"wear51-evidence"
+          load=lambda p:evidence_json(p,16*1024*1024)
+          control=load(root/"loop-kernel/virt-config-evidence.json")
+          variant=load(root/"loop-dm-kernel/virt-config-evidence.json")
+          baseline=load(root/"loop-dm-baseline.json")
+          boundary=load(evidence/"r800-apexd-dm-boundary.json")
+          assert boundary["source_sha"]==os.environ["GITHUB_SHA"]
+          assert boundary["kernel_sha256"]==control["compiled_kernel_sha256"]
+          assert variant["profile"]=="compat-policy-block-loop-dm" and variant["device_mapper_profile"]
+          for name,cfg in (("loop-kernel",control),("loop-dm-kernel",variant)):
+              raw=(root/name/".config").read_bytes()
+              assert hashlib.sha256(raw).hexdigest()==cfg["config_sha256"]
+              assert hashlib.sha256((root/name/"arch/arm64/boot/Image").read_bytes()).hexdigest()==cfg["compiled_kernel_sha256"]
+              effective=parse(raw.decode())
+              assert effective.get("CONFIG_BLK_DEV_LOOP")=="y"
+              assert effective.get("CONFIG_BLK_DEV_DM","n")==("y" if name=="loop-dm-kernel" else "n")
+              assert effective.get("CONFIG_DM_VERITY","n")=="n"
+              assert effective.get("CONFIG_BLK_DEV_MD","n")=="n"
+          assert control["compiled_kernel_sha256"]!=variant["compiled_kernel_sha256"]
+          assert baseline["generic_kernel_sha256"]==variant["compiled_kernel_sha256"]
+          result={"status":"VIRT_LOOP_DM_KERNEL_COMPILE_AND_GENERIC_BASELINE_ONLY",
+                  "source_sha":os.environ["GITHUB_SHA"],"control":control,"variant":variant,
+                  "baseline":baseline,"device_mapper_runtime_verified":False,
+                  "dm_verity_runtime_verified":False,"apex_activated":False,
+                  "target_kernel_changed":False,"safe_to_flash":False}
+          (evidence/"r800-loop-dm-virt-build.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_LOOP_DM_VIRT_BUILD",json.dumps(result,sort_keys=True))
+          PY
       - name: Verify canonical original init disk access under original SELinux enforcing policy
         shell: bash
         run: |
@@ -3535,6 +3629,8 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/r800-apexd-loop-transport-observation.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-loop-node-policy-preflight.json
             ${{ runner.temp }}/wear51-evidence/r800-apexd-loop-restore-observation.json
+            ${{ runner.temp }}/wear51-evidence/r800-apexd-dm-boundary.json
+            ${{ runner.temp }}/wear51-evidence/r800-loop-dm-virt-build.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-transport.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-policy.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-execution-preflight.json
