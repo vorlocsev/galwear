@@ -1402,6 +1402,39 @@ static int init_interp_devices(int loaded)
 #endif
 /* Read-only registration/transport observations in a disposable virt guest.
  * Do not create a mapping, attach a backing file or issue loop ioctls. */
+#ifdef GALWEAR_WEAR51_APEXD_DM_PROBE
+/* Kernel devtmpfs may use upstream mapper/control rather than Android's
+ * ueventd /dev/device-mapper. Observe actual nodes without opening them. */
+static int apexd_dm_devtmpfs(void)
+{
+    const char *paths[]={"/dev/mapper/control","/dev/device-mapper"};
+    unsigned mask=0;
+    if (!read_equals("/sys/class/misc/device-mapper/dev","10:236")) return 1;
+    for (unsigned i=0;i<2;++i) {
+        struct stat st;
+        if (lstat(paths[i],&st)) {
+            if (errno!=ENOENT) return 1;
+            continue;
+        }
+        if (!S_ISCHR(st.st_mode) || major(st.st_rdev)!=10 || minor(st.st_rdev)!=236) return 1;
+        mask|=1U<<i;
+    }
+    if (!mask) return 1;
+    printf("r800-apexd-dm: devtmpfs=PASS control=10:236 nodes=%u\n",mask);
+    return 0;
+}
+static int apexd_dm_tmpfs(void)
+{
+    const char *paths[]={"/dev/mapper/control","/dev/device-mapper","/apex"};
+    for (unsigned i=0;i<3;++i) {
+        struct stat st;
+        if (!lstat(paths[i],&st) || errno!=ENOENT) return 1;
+    }
+    puts("r800-apexd-dm: tmpfs=PASS dm-nodes-absent=1 apex-root-absent=1");
+    return 0;
+}
+#endif
+
 static int apexd_loop_devtmpfs(void)
 {
     const char *paths[]={"/dev/loop-control","/dev/loop0","/dev/loop1"};
@@ -1441,6 +1474,9 @@ static int init_disk_prepare(void)
         mkdir("/mnt",0755) || mkdir(INIT_DISK,0755)) return 1;
 #ifdef GALWEAR_WEAR51_APEXD_LOOP_PROBE
     if (apexd_loop_devtmpfs()) return 18;
+#ifdef GALWEAR_WEAR51_APEXD_DM_PROBE
+    if (apexd_dm_devtmpfs()) return 19;
+#endif
 #endif
     if (!read_equals("/sys/block/vda/serial",INIT_DISK_SERIAL) ||
         !lstat("/dev/vdb",&st) || errno!=ENOENT) return 2;
@@ -2207,6 +2243,9 @@ int main(int argc, char **argv)
     puts("r800-apexd-devices: nodes=PASS null=1 urandom=1");
 #ifdef GALWEAR_WEAR51_APEXD_LOOP_PROBE
     if (apexd_loop_tmpfs()) return 19;
+#ifdef GALWEAR_WEAR51_APEXD_DM_PROBE
+    if (apexd_dm_tmpfs()) return 20;
+#endif
 #endif
 #endif
     puts("r800-wear51-transition: tmpfs-dev=ready");
