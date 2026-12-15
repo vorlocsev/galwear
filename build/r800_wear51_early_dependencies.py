@@ -1417,7 +1417,23 @@ def inspect_apexd_execution(log,report,scan=None):
             "services_started":False,"apex_activated":False,"safe_to_flash":False}
 
 
-def experiment_apexd_execution(image,report,control,access,preflight,inventory,policy_root,inputs,scratch,source,scan=None):
+def inspect_apexd_loop_transport(log):
+    """Require actual registration before the original diagnostic replaces /dev."""
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    markers=[b"r800-apexd-loop: devtmpfs=PASS control=10:237 loop0=7:0 loop1=7:1",
+             b"r800-apexd-loop: tmpfs=PASS loop-nodes-absent=1"]
+    mount=b"r800-apexd-exec: mount=PASS block-ro=1 backing-noexec=1 backing-nosuid=1 system-ro=1 system-nodev=1 same-inode=1"
+    fork=b"r800-apexd-exec: fork=PASS target=/system/bin/apexd argument=--bootstrap"
+    if ([line for line in lines if line.startswith(b"r800-apexd-loop:")]!=markers or
+            lines.count(mount)!=1 or lines.count(fork)!=1 or
+            not lines.index(markers[0])<lines.index(mount)<lines.index(markers[1])<lines.index(fork)):
+        raise ValueError("Incomplete loop registration and device transport observation")
+    return {"loop_driver_registration_verified":True,"devtmpfs_loop_nodes_verified":True,
+            "apexd_tmpfs_loop_nodes_absent_verified":True,"apexd_loop_access_verified":False,
+            "loop_backing_attachment_verified":False}
+
+
+def experiment_apexd_execution(image,report,control,access,preflight,inventory,policy_root,inputs,scratch,source,scan=None,loop_build=None):
     import tempfile,subprocess
     from r800_graphics_donor_binding import checkout_sha
     from r800_wear51_policy_boot import verified_blob
@@ -1471,10 +1487,26 @@ def experiment_apexd_execution(image,report,control,access,preflight,inventory,p
         verify_config(cfg,kpin)
         if access["kernel_sha256"]!=kpin or access["config_sha256"]!=cfg["config_sha256"]:
             raise ValueError("Different execution control kernel")
+        if loop_build is not None:
+            from r800_qemu_virt_contract import inspect
+            if (scan is None or loop_build.get("status")!="VIRT_LOOP_KERNEL_COMPILE_AND_GENERIC_BASELINE_ONLY" or
+                    loop_build.get("source_sha")!=source or loop_build.get("safe_to_flash") is not False or
+                    loop_build.get("control")!=cfg):
+                raise ValueError("Same-head loop build and original scan required")
+            old_pin=kpin
+            kernel=inputs/"loop-kernel/arch/arm64/boot/Image"
+            kpin=verify_baseline(inputs/"loop-baseline.json",kernel)
+            cfg=read_bounded_json(inputs/"loop-kernel/virt-config-evidence.json")
+            raw=(inputs/"loop-kernel/.config").read_bytes()
+            effective=inspect(raw.decode(),"/scratch/baseline-init/initramfs.list","compat-policy-block-loop")
+            if (cfg!=loop_build.get("variant") or cfg.get("compiled_kernel_sha256")!=kpin or
+                    kpin==old_pin or cfg.get("diagnostic_trace_only") is not False or
+                    any(cfg.get(k)!=v for k,v in effective.items())):
+                raise ValueError("Loop variant effective config or kernel differs from build evidence")
         config=INIT_LIST_CONFIG.encode("ascii")
         if sha(config)!=control["bootstrap_linker_list"]["config_sha256"]:
             raise ValueError("Different diagnostic linker config")
-        pid1=inputs/"policy-pid1-apexd-exec"
+        pid1=inputs/("policy-pid1-apexd-loop" if loop_build is not None else "policy-pid1-apexd-exec")
         archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",policy,
             {"galwear-init-policy.list":manifest,"linkerconfig/ld.config.txt":config})
         with tempfile.TemporaryDirectory(prefix="wear51-apexd-exec-",dir=scratch) as temp:
@@ -1488,6 +1520,8 @@ def experiment_apexd_execution(image,report,control,access,preflight,inventory,p
             try:
                 live=observe_boot(original_command(command(kernel,cpio,[{"name":"apexd_exec","path":image}])),log)
                 markers=inspect_apexd_execution(log.read_bytes(),report,scan)
+                if loop_build is not None:
+                    markers.update(inspect_apexd_loop_transport(log.read_bytes()))
             finally:
                 if log.is_file():
                     result["console_tail"]=log.read_bytes()[-16384:].decode("utf-8","replace")
@@ -1506,6 +1540,9 @@ def experiment_apexd_execution(image,report,control,access,preflight,inventory,p
                                   markers["runtime_transition_verified"] and markers["apex_scan_complete_observed"] and
                                   markers["preinstalled_apex_count_observed"]==1 and
                                   "/system/apex" not in markers["original_scan_missing_roots"]))
+            if loop_build is not None:
+                result.update(status="VIRT_WEAR51_APEXD_LOOP_TRANSPORT_OBSERVATION_ONLY",
+                              loop_control_kernel_sha256=old_pin)
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
     return result
