@@ -265,6 +265,9 @@ jobs:
           mkdir "$out/policy-pid1-apexd-loop-restore"
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_INIT_DISK_POLICY -DGALWEAR_WEAR51_APEXD_EXEC -DGALWEAR_WEAR51_APEXD_LOOP_PROBE -DGALWEAR_WEAR51_APEXD_LOOP_RESTORE src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-apexd-loop-restore/init"
           python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-apexd-loop-restore/init" --list "$out/policy-pid1-apexd-loop-restore/initramfs.list" --report "$out/policy-pid1-apexd-loop-restore/initramfs-evidence.json"
+          mkdir "$out/policy-pid1-apexd-dm-probe"
+          aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_INIT_DISK_POLICY -DGALWEAR_WEAR51_APEXD_EXEC -DGALWEAR_WEAR51_APEXD_LOOP_PROBE -DGALWEAR_WEAR51_APEXD_LOOP_RESTORE -DGALWEAR_WEAR51_APEXD_DM_PROBE src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-apexd-dm-probe/init"
+          python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-apexd-dm-probe/init" --list "$out/policy-pid1-apexd-dm-probe/initramfs.list" --report "$out/policy-pid1-apexd-dm-probe/initramfs-evidence.json"
           mkdir "$out/policy-pid1-init-linker"
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_INIT_DISK_POLICY -DGALWEAR_WEAR51_INIT_LINKER_LIST src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-init-linker/init"
           python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-init-linker/init" --list "$out/policy-pid1-init-linker/initramfs.list" --report "$out/policy-pid1-init-linker/initramfs-evidence.json"
@@ -1977,6 +1980,103 @@ jobs:
           (evidence/"r800-loop-dm-virt-build.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
           print("WEAR51_LOOP_DM_VIRT_BUILD",json.dumps(result,sort_keys=True))
           PY
+      - name: Observe device mapper registration and unchanged Android namespace gap
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_early_dependencies import experiment_apexd_execution
+          from r800_wear51_sm_labeled_image import stream_sha256
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          load=lambda name:evidence_json(evidence/name,16*1024*1024)
+          report=load("r800-apexd-execution-disk.json")
+          baseline=load("r800-apexd-loop-restore-observation.json")
+          scan=load("r800-apexd-runtime-scan-disk.json")
+          control_disk=root/"private-apexd-execution-disk/apexd-execution.ext4"
+          def digest():
+              with control_disk.open("rb") as stream:
+                  return stream_sha256(stream)
+          assert digest()==report["image_sha256"]
+          assert baseline["loop_nodes_restored_verified"] and baseline["disk_hash_unchanged"]
+          result=experiment_apexd_execution(root/"private-apexd-runtime-scan-disk/apexd-runtime-scan.ext4",
+              report,load("r800-apex-bootstrap-disk.json"),
+              load("r800-apex-bootstrap-policy.json"),load("r800-apex-bootstrap-execution-preflight.json"),
+              load("selinux-intake.json"),root/"private-property-guest",root/"system-guest",root,
+              os.environ["GITHUB_SHA"],scan=scan,loop_build=load("r800-loop-virt-build.json"),
+              loop_policy=load("r800-apex-loop-node-policy-preflight.json"),
+              dm_build=load("r800-loop-dm-virt-build.json"))
+          result["baseline_disk_unchanged"]=digest()==report["image_sha256"]
+          (evidence/"r800-apexd-dm-transport-observation.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_APEXD_DM_TRANSPORT_OBSERVATION",json.dumps(result,sort_keys=True))
+          assert result["status"]=="VIRT_WEAR51_APEXD_DM_TRANSPORT_OBSERVATION_ONLY",result.get("reason")
+          for key in ("baseline_disk_unchanged","disk_hash_unchanged","enforcing_verified",
+                      "dm_driver_registration_verified","dm_tmpfs_nodes_absent_verified",
+                      "apex_root_absent_verified","loop_nodes_restored_verified"):
+              assert result[key] is True,key
+          for key in ("source_sha","image_sha256","policy_sha256","synthetic_linker_config_sha256"):
+              assert result[key]==baseline[key],key
+          assert result["dm_control_kernel_sha256"]==baseline["kernel_sha256"]
+          assert result["kernel_sha256"]!=baseline["kernel_sha256"]
+          for key in ("device_mapper_runtime_verified","dm_verity_runtime_verified",
+                      "apex_activated","safe_to_flash"):
+              assert result[key] is False,key
+          PY
+      - name: Resolve original device mapper and APEX mountpoint labels and permissions
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import hashlib,json,os,stat,subprocess
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_sm_labeled_image import resolve_labels
+          from r800_wear51_policy_boot import verified_blob,verified_console_context,unconditional_allow
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          load=lambda name:evidence_json(evidence/name,16*1024*1024)
+          private=root/"private-property-guest"
+          inventory=load("selinux-intake.json")
+          transport=load("r800-apexd-dm-transport-observation.json")
+          source=os.environ["GITHUB_SHA"]
+          assert inventory["source_sha"]==transport["source_sha"]==source
+          assert transport["dm_driver_registration_verified"] and transport["enforcing_verified"]
+          assert not transport["safe_to_flash"]
+          policy=verified_blob(inventory,private)
+          digest=lambda b:hashlib.sha256(b).hexdigest()
+          assert digest(policy)==transport["policy_sha256"]
+          contexts=verified_console_context(inventory,private)
+          file_contexts=private/"original-plat-file-contexts"
+          paths={"/dev/device-mapper":stat.S_IFCHR,"/apex":stat.S_IFDIR,
+                 "/apex/com.android.runtime@1":stat.S_IFDIR}
+          labels=resolve_labels(file_contexts,paths,dm_nodes=True)
+          checks=[]
+          for path,mode in paths.items():
+              target=labels[path].split(":")[2]
+              klass="dir" if mode==stat.S_IFDIR else "chr_file"
+              perms=("getattr","create","setattr","relabelto","search","add_name","mounton") if klass=="dir" else ("getattr","create","setattr","relabelto","open","read","write","ioctl")
+              for domain in ("init","ueventd","apexd"):
+                  for perm in perms:
+                      proc=subprocess.run(["sesearch","--allow","-s",domain,"-t",target,
+                          "-c",klass,"-p",perm,str(private/"original-policy")],
+                          check=True,capture_output=True,text=True,timeout=30)
+                      assert len(proc.stdout)<=1024*1024
+                      rules=unconditional_allow(proc.stdout.splitlines(),klass,perm)
+                      checks.append({"path":path,"source":domain,"target":target,
+                          "class":klass,"permission":perm,"unconditional_rule_observed":bool(rules)})
+          assert digest(file_contexts.read_bytes())==contexts["platform_file_contexts_sha256"]
+          assert verified_blob(inventory,private)==policy
+          result={"status":"ORIGINAL_DM_AND_APEX_MOUNTPOINT_POLICY_PREFLIGHT_ONLY","source_sha":source,
+              "policy_sha256":digest(policy),"platform_file_contexts_sha256":contexts["platform_file_contexts_sha256"],
+              "platform_labels":labels,"checks":checks,"full_split_context_resolution_verified":False,
+              "dm_node_created":False,"apex_root_created":False,
+              "device_mapper_runtime_verified":False,"apex_activated":False,"safe_to_flash":False}
+          (evidence/"r800-apex-dm-mountpoint-policy-preflight.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_APEX_DM_MOUNTPOINT_POLICY_PREFLIGHT",json.dumps(result,sort_keys=True))
+          PY
       - name: Verify canonical original init disk access under original SELinux enforcing policy
         shell: bash
         run: |
@@ -3631,6 +3731,8 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/r800-apexd-loop-restore-observation.json
             ${{ runner.temp }}/wear51-evidence/r800-apexd-dm-boundary.json
             ${{ runner.temp }}/wear51-evidence/r800-loop-dm-virt-build.json
+            ${{ runner.temp }}/wear51-evidence/r800-apexd-dm-transport-observation.json
+            ${{ runner.temp }}/wear51-evidence/r800-apex-dm-mountpoint-policy-preflight.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-transport.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-policy.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-execution-preflight.json
