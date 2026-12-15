@@ -1303,19 +1303,69 @@ def observe_apexd_bootstrap_progress(window,ready,setup,err):
             "apex_activation_verified":False}
 
 
-def inspect_apexd_execution(log,report):
+
+def apexd_runtime_scan_manifest(report,scan):
+    """Extend the verified execution manifest by exactly one original packaged APEX."""
+    base=apexd_execution_policy_manifest(report)
+    path="/system/apex/com.android.runtime.apex"
+    directory="/system/apex"
+    if (scan.get("status")!="PRIVATE_APEXD_RUNTIME_PACKAGE_SCAN_DISK_READBACK_ONLY" or
+            any(scan.get(k)!=report.get(k) or not re.fullmatch(r"[a-f0-9]{64}",str(scan.get(k)))
+                for k in ("system_sha256","factory_sha256")) or
+            scan.get("source_sha")!=report.get("source_sha") or
+            scan.get("execution_control_image_sha256")!=report["image_sha256"] or
+            not re.fullmatch(r"[a-f0-9]{64}",str(scan.get("image_sha256"))) or
+            scan["image_sha256"]==report["image_sha256"] or
+            scan.get("image_bytes")!=report["image_bytes"] or
+            scan.get("staged_package_count")!=1 or scan.get("staged_package_path")!=path or
+            scan.get("staged_package_identity",{}).get("name")!="com.android.runtime" or
+            any(scan.get(k) is not True for k in ("original_execution_members_readback_verified",
+                "package_readback_verified","control_disk_unchanged")) or
+            any(scan.get(k) is not False for k in ("guest_mounted","apex_scan_verified",
+                "apex_activated","safe_to_flash"))):
+        raise ValueError("Same-head one-package readback evidence required")
+    rows=scan["added_inode_labels"]
+    if set(rows)!={directory,path}:
+        raise ValueError("Unexpected runtime scan inode delta")
+    lines=base.decode("ascii").splitlines()
+    for p,mode in ((directory,0o755),(path,0o444)):
+        row=rows[p]
+        size=row.get("bytes",0)
+        if (row.get("mode")!=mode or row.get("context")!="u:object_r:system_file:s0" or
+                not re.fullmatch(r"[a-f0-9]{64}",str(row.get("xattr_sha256"))) or
+                type(size) is not int or (p==directory and size!=0) or
+                (p==path and (not 0<size<=16*1024**2 or
+                 not re.fullmatch(r"[a-f0-9]{64}",str(row.get("sha256")))))):
+            raise ValueError("Invalid runtime scan package inode")
+        lines.append(f"{p} {row['context']} {size} {mode:04o}")
+    if len({line.split()[0] for line in lines})!=len(lines):
+        raise ValueError("Duplicate scan manifest path")
+    total=sum(int(line.split()[2]) for line in lines)
+    if total>48*1024**2:
+        raise ValueError("Runtime scan exceeds guest read bound")
+    raw=("\n".join(sorted(lines))+"\n").encode("ascii")
+    if len(raw)>=16384:
+        raise ValueError("Runtime scan manifest exceeds guest bound")
+    return raw
+
+
+def inspect_apexd_execution(log,report,scan=None):
     from r800_wear51_policy_boot import inspect_init_transition,TRANSITION_MARKERS
     from r800_qemu_user_init import EXPECTED,HEARTBEAT_PREFIX
     result=inspect_init_transition(log)
     lines=log.replace(b"\r\n",b"\n").splitlines()
-    manifest=apexd_execution_policy_manifest(report).decode("ascii").splitlines()
+    manifest=(apexd_execution_policy_manifest(report) if scan is None else
+              apexd_runtime_scan_manifest(report,scan)).decode("ascii").splitlines()
     mount=b"r800-apexd-exec: mount=PASS block-ro=1 backing-noexec=1 backing-nosuid=1 system-ro=1 system-nodev=1 same-inode=1"
     fork=b"r800-apexd-exec: fork=PASS target=/system/bin/apexd argument=--bootstrap"
     end=b"r800-apexd-exec: observation-complete enforcing=1"
     markers=[f"r800-init-policy: path={p} label=PASS bytes={s}".encode()
              for p,c,s,m in (r.split() for r in manifest)]
     total=sum(r["bytes"] for r in report["members"].values())
-    markers.append(f"r800-init-policy: PASS labels={len(manifest)} files=28 bytes={total} domain=init enforcing=1".encode())
+    member_count=28 if scan is None else 29
+    if scan is not None:
+        total+=scan["added_inode_labels"][scan["staged_package_path"]]["bytes"]
+    markers.append(f"r800-init-policy: PASS labels={len(manifest)} files={member_count} bytes={total} domain=init enforcing=1".encode())
     events=[l for l in lines if l.startswith(b"r800-apexd-exec:")]
     if (len(events)!=4 or events[:2]!=[mount,fork] or events[-1]!=end or
             [l for l in lines if l.startswith(b"r800-init-policy:")]!=markers or
@@ -1353,7 +1403,7 @@ def inspect_apexd_execution(log,report):
         if b"avc: " in l and (b"apexd" in l or b"linkerconfig" in l)][:64]
     progress=observe_apexd_bootstrap_progress(window,bool(ready),setup,err)
     return {**result,**progress,"policy_loaded":True,"enforcing_verified":True,
-            "guest_canonical_label_count":len(manifest),"guest_member_count":28,
+            "guest_canonical_label_count":len(manifest),"guest_member_count":member_count,
             "child_credentials_ready":bool(ready),"child_setup_errno":setup,"exec_errno":err,
             "apexd_domain_observed":bool(domain or domain_audit),
             "runtime_transition_verified":bool(domain or domain_audit),
@@ -1367,7 +1417,7 @@ def inspect_apexd_execution(log,report):
             "services_started":False,"apex_activated":False,"safe_to_flash":False}
 
 
-def experiment_apexd_execution(image,report,control,access,preflight,inventory,policy_root,inputs,scratch,source):
+def experiment_apexd_execution(image,report,control,access,preflight,inventory,policy_root,inputs,scratch,source,scan=None):
     import tempfile,subprocess
     from r800_graphics_donor_binding import checkout_sha
     from r800_wear51_policy_boot import verified_blob
@@ -1386,7 +1436,8 @@ def experiment_apexd_execution(image,report,control,access,preflight,inventory,p
             "apex_activated":False,"safe_to_flash":False}
     try:
         checkout_sha(source)
-        manifest=apexd_execution_policy_manifest(report)
+        manifest=(apexd_execution_policy_manifest(report) if scan is None else
+                  apexd_runtime_scan_manifest(report,scan))
         if (any(r.get("source_sha")!=source or r.get("safe_to_flash") is not False
                 for r in (report,control,access,preflight,inventory)) or
                 report["factory_sha256"]!=inventory["factory_sha256"] or
@@ -1401,7 +1452,7 @@ def experiment_apexd_execution(image,report,control,access,preflight,inventory,p
                         t["target"]=="apexd" and t["direct_transition_observed"] is True for t in preflight["transitions"])):
             raise ValueError("Same-head original bootstrap controls required")
         image,policy_root,inputs,scratch=map(Path,(image,policy_root,inputs,scratch))
-        pin=report["image_sha256"]
+        pin=(report if scan is None else scan)["image_sha256"]
         def verify_disk():
             if (not re.fullmatch(r"[a-f0-9]{64}",pin) or image.is_symlink() or
                     not image.is_file() or image.resolve()!=image.absolute() or
@@ -1436,7 +1487,7 @@ def experiment_apexd_execution(image,report,control,access,preflight,inventory,p
                           synthetic_linker_config_sha256=sha(config),guest_launch_attempted=True)
             try:
                 live=observe_boot(original_command(command(kernel,cpio,[{"name":"apexd_exec","path":image}])),log)
-                markers=inspect_apexd_execution(log.read_bytes(),report)
+                markers=inspect_apexd_execution(log.read_bytes(),report,scan)
             finally:
                 if log.is_file():
                     result["console_tail"]=log.read_bytes()[-16384:].decode("utf-8","replace")
@@ -1446,7 +1497,15 @@ def experiment_apexd_execution(image,report,control,access,preflight,inventory,p
             if sha(kernel_bytes(kernel))!=kpin or verified_blob(inventory,policy_root)!=policy:
                 raise ValueError("Original execution inputs changed")
             checkout_sha(source)
-            result.update(live,**markers,status="VIRT_WEAR51_APEXD_EXECUTION_OBSERVATION_ONLY")
+            result.update(live,**markers,status=("VIRT_WEAR51_APEXD_EXECUTION_OBSERVATION_ONLY" if scan is None
+                          else "VIRT_WEAR51_APEXD_RUNTIME_SCAN_OBSERVATION_ONLY"))
+            if scan is not None:
+                result.update(execution_control_image_sha256=report["image_sha256"],
+                              staged_package_path=scan["staged_package_path"],
+                              runtime_package_scan_verified=(markers["apexd_main_executed_verified"] and
+                                  markers["runtime_transition_verified"] and markers["apex_scan_complete_observed"] and
+                                  markers["preinstalled_apex_count_observed"]==1 and
+                                  "/system/apex" not in markers["original_scan_missing_roots"]))
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
     return result
