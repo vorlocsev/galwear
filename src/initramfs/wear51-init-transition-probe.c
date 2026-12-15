@@ -1729,6 +1729,84 @@ static int init_linker_list(int logfd)
 #endif
 #endif
 
+#ifdef GALWEAR_WEAR51_APEXD_LOOP_RESTORE
+#ifndef GALWEAR_WEAR51_APEXD_LOOP_PROBE
+#error "Loop restoration requires registration and missing-node controls"
+#endif
+/* Diagnostic ueventd child only. Reproduce fixed device creation with the
+ * donor labels; root-only DAC is a diagnostic choice, not a ueventd.rc claim. */
+static int loop_write_context(const char *path,const char *context)
+{
+    int fd=open(path,O_WRONLY|O_CLOEXEC|O_NOFOLLOW);
+    if (fd<0) return 1;
+    size_t n=strlen(context)+1;
+    ssize_t actual=write(fd,context,n);
+    return close(fd) || actual!=(ssize_t)n;
+}
+static const char *const loop_paths[]={"/dev/block","/dev/loop-control","/dev/block/loop0","/dev/block/loop1"};
+static const char *const loop_contexts[]={"u:object_r:block_device:s0","u:object_r:loop_control_device:s0",
+    "u:object_r:loop_device:s0","u:object_r:loop_device:s0"};
+static const unsigned loop_majors[]={0,10,7,7},loop_minors[]={0,237,0,1};
+
+static int loop_node_check(unsigned i)
+{
+    struct stat st;
+    char actual[128];
+    size_t size=strlen(loop_contexts[i])+1;
+    if (lgetxattr(loop_paths[i],"security.selinux",actual,sizeof(actual))!=(ssize_t)size ||
+        memcmp(actual,loop_contexts[i],size) || lstat(loop_paths[i],&st) ||
+        st.st_uid || st.st_gid || (st.st_mode&07777)!=(i?0600:0755)) return 1;
+    if (!i) return !S_ISDIR(st.st_mode);
+    return (i==1?!S_ISCHR(st.st_mode):!S_ISBLK(st.st_mode)) ||
+        major(st.st_rdev)!=loop_majors[i] || minor(st.st_rdev)!=loop_minors[i];
+}
+
+static int loop_ueventd_create(void)
+{
+    if (getppid()!=1 || !read_equals("/proc/self/attr/current","u:r:ueventd:s0") ||
+        !read_equals("/sys/fs/selinux/enforce","1")) return 31;
+    umask(0);
+    for (unsigned i=0;i<4;++i) {
+        struct stat st;
+        if (!lstat(loop_paths[i],&st) || errno!=ENOENT) return 40+(int)i;
+        if (loop_write_context("/proc/self/attr/fscreate",loop_contexts[i])) return 50+(int)i;
+        int rc=i?mknod(loop_paths[i],(i==1?S_IFCHR:S_IFBLK)|0600,
+            makedev(loop_majors[i],loop_minors[i])):mkdir(loop_paths[i],0755);
+        if (rc) return 60+(int)i;
+        if (loop_node_check(i)) return 70+(int)i;
+    }
+    return 0;
+}
+
+static int loop_restore(int fd)
+{
+    struct statfs fs;
+    int rc=0;
+    if (statfs("/dev",&fs) || (unsigned long)fs.f_type!=0x01021994UL ||
+        label("/dev","u:object_r:device:s0")) rc=20;
+    if (!rc) {
+        pid_t pid=fork();
+        if (pid<0) rc=21;
+        else if (!pid) {
+            close(fd);
+            if (loop_write_context("/proc/self/attr/exec","u:r:ueventd:s0")) _exit(22);
+            char *const args[]={TARGET,"--diagnostic-loop-ueventd",NULL};
+            char *const env[]={NULL};
+            execve(TARGET,args,env);
+            _exit(23);
+        } else {
+            int status;
+            rc=waitpid(pid,&status,0)!=pid || !WIFEXITED(status)?24:WEXITSTATUS(status);
+        }
+    }
+    if (!read_equals("/proc/self/attr/current","u:r:init:s0") ||
+        !read_equals("/sys/fs/selinux/enforce","1")) return 1;
+    char msg[128];
+    snprintf(msg,sizeof(msg),"r800-apexd-loop-restore: ueventd-exit=%d enforcing=1",rc);
+    return emit(fd,msg);
+}
+#endif
+
 #ifdef GALWEAR_WEAR51_APEXD_EXEC
 static int apexd_execution(int logfd)
 {
@@ -1864,6 +1942,9 @@ static int second_stage(const char *minor_arg,char *labels)
     if (init_linker_list(fd)) return 55;
 #endif
 #ifdef GALWEAR_WEAR51_APEXD_EXEC
+#ifdef GALWEAR_WEAR51_APEXD_LOOP_RESTORE
+    if (loop_restore(fd)) return 59;
+#endif
     if (apexd_execution(fd)) return 58;
 #endif
 #endif
@@ -1994,6 +2075,9 @@ static int second_stage(const char *minor_arg,char *labels)
 
 int main(int argc, char **argv)
 {
+#ifdef GALWEAR_WEAR51_APEXD_LOOP_RESTORE
+    if (argc==2 && !strcmp(argv[1],"--diagnostic-loop-ueventd")) return loop_ueventd_create();
+#endif
 #ifdef GALWEAR_WEAR51_DISK_POLICY
     if (argc==2 && !strcmp(argv[1],"--diagnostic-sm-domain")) return sm_diagnostic();
     if (argc==2 && !strcmp(argv[1],"--diagnostic-sm-kmsg")) return sm_kmsg_diagnostic();
