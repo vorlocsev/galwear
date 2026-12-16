@@ -1543,7 +1543,39 @@ def inspect_apexd_mount_readback(log,expected):
             "mounted_bionic_readback":rows,"dm_verity_runtime_verified":False}
 
 
-def experiment_apexd_execution(image,report,control,access,preflight,inventory,policy_root,inputs,scratch,source,scan=None,loop_build=None,loop_policy=None,dm_build=None,dm_policy=None,apex_root=False,mount_runtime=None):
+def inspect_apexd_canonical_runtime(log,expected):
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    markers=[line for line in lines if line.startswith(b"r800-apexd-canonical:")]
+    end=b"r800-apexd-mount-readback: complete enforcing=1"
+    if len(markers)!=4 or lines.count(end)!=1 or not lines.index(end)<lines.index(markers[0]):
+        raise ValueError("Missing or repeated canonical Runtime evidence")
+    alias=re.fullmatch(rb"r800-apexd-canonical: alias-same-inode=([01])",markers[0])
+    if not alias or markers[-1]!=b"r800-apexd-canonical: complete enforcing=1":
+        raise ValueError("Invalid canonical Runtime marker")
+    same_root=alias[1]==b"1"
+    names=("linker","linkerconfig")
+    if set(expected)!=set(names):
+        raise ValueError("Unexpected canonical Runtime references")
+    members={}
+    for name,line in zip(names,markers[1:3]):
+        match=re.fullmatch(rb"r800-apexd-canonical: member="+re.escape(name.encode())+
+            rb" arm32-dyn=([01]) same-inode=([01]) bytes=([0-9]+)",line)
+        if not match:
+            raise ValueError("Invalid canonical Runtime member")
+        arm,same,n=map(int,match.groups())
+        if (same and not same_root) or ((arm or same) and not n):
+            raise ValueError("Contradictory canonical Runtime member")
+        members[name]={"arm32_dyn_observed":bool(arm),"canonical_same_inode":bool(same),
+                       "bytes":n,"original_size_matched":n==expected[name]["bytes"],
+                       "original_sha256_reference":expected[name]["sha256"]}
+    return {"canonical_runtime_alias_verified":same_root,
+            "canonical_runtime_arm32_members_verified":same_root and all(
+                m["arm32_dyn_observed"] and m["canonical_same_inode"] and m["original_size_matched"] for m in members.values()),
+            "canonical_runtime_members":members,"runtime_linker_bytes_verified":False,
+            "runtime_linker_executed":False,"linkerconfig_executed":False}
+
+
+def experiment_apexd_execution(image,report,control,access,preflight,inventory,policy_root,inputs,scratch,source,scan=None,loop_build=None,loop_policy=None,dm_build=None,dm_policy=None,apex_root=False,mount_runtime=None,canonical_runtime=False):
     import tempfile,subprocess
     from r800_graphics_donor_binding import checkout_sha
     from r800_wear51_policy_boot import verified_blob
@@ -1674,10 +1706,22 @@ def experiment_apexd_execution(image,report,control,access,preflight,inventory,p
                 if member["status"]!="OBSERVED" or member["abi"]!="arm" or any(member[k]!=reference[k] for k in ("bytes","sha256")):
                     raise ValueError("Runtime bootstrap reference differs: "+name)
                 expected[name]={k:member[k] for k in ("bytes","sha256")}
+        if canonical_runtime:
+            if mount_runtime is None:
+                raise ValueError("Canonical Runtime requires original mounted-member references")
+            canonical_expected={}
+            for name in ("linker","linkerconfig"):
+                member=module["members"]["/bin/"+name]
+                if (member.get("status")!="OBSERVED" or member.get("abi")!="arm" or
+                        member.get("elf_type")!="ET_DYN" or not 0<member["bytes"]<=16*1024*1024 or
+                        not re.fullmatch(r"[a-f0-9]{64}",member["sha256"])):
+                    raise ValueError("Invalid original Runtime executable reference: "+name)
+                canonical_expected[name]={k:member[k] for k in ("bytes","sha256")}
         config=INIT_LIST_CONFIG.encode("ascii")
         if sha(config)!=control["bootstrap_linker_list"]["config_sha256"]:
             raise ValueError("Different diagnostic linker config")
-        pid1=inputs/("policy-pid1-apexd-mount-readback" if mount_runtime is not None else
+        pid1=inputs/("policy-pid1-apexd-canonical-runtime" if canonical_runtime else
+                     "policy-pid1-apexd-mount-readback" if mount_runtime is not None else
                      "policy-pid1-apexd-apex-root" if apex_root else
                      "policy-pid1-apexd-dm-restore" if dm_policy is not None else
                      "policy-pid1-apexd-dm-probe" if dm_build is not None else
@@ -1708,6 +1752,8 @@ def experiment_apexd_execution(image,report,control,access,preflight,inventory,p
                     markers.update(inspect_apexd_apex_root(log.read_bytes()))
                 if mount_runtime is not None:
                     markers.update(inspect_apexd_mount_readback(log.read_bytes(),expected))
+                if canonical_runtime:
+                    markers.update(inspect_apexd_canonical_runtime(log.read_bytes(),canonical_expected))
             finally:
                 if log.is_file():
                     result["console_tail"]=log.read_bytes()[-16384:].decode("utf-8","replace")
@@ -1745,6 +1791,8 @@ def experiment_apexd_execution(image,report,control,access,preflight,inventory,p
                 result.update(status="VIRT_WEAR51_APEXD_MOUNT_READBACK_OBSERVATION_ONLY",
                               runtime_package_sha256=module["package_sha256"],
                               runtime_payload_sha256=module["package"]["payload_sha256"])
+            if canonical_runtime:
+                result.update(status="VIRT_WEAR51_APEXD_CANONICAL_RUNTIME_OBSERVATION_ONLY")
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
     return result
