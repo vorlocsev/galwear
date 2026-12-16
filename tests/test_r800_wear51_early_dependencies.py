@@ -539,3 +539,28 @@ class EarlyDependenciesTests(unittest.TestCase):
                         [before,dm.replace(b"nodes=1",b"nodes=0"),after,missing,fork]):
             with self.subTest(invalid=invalid),self.assertRaises(ValueError):
                 e.inspect_apexd_dm_transport(b"\n".join(invalid))
+
+
+    def test_dm_restoration_version_is_not_mapping_creation(self):
+        loop=b"r800-apexd-loop-restore: ueventd-exit=0 enforcing=1"
+        fork=b"r800-apexd-exec: fork=PASS target=/system/bin/apexd argument=--bootstrap"
+        marker=b"r800-apexd-dm-restore: ueventd-exit=0 version-ok=1 version=4.39.0 apex-root-absent=1 enforcing=1"
+        result=e.inspect_apexd_dm_restoration(b"\n".join([loop,marker,fork]))
+        self.assertTrue(result["dm_node_restored_verified"])
+        self.assertTrue(result["dm_version_ioctl_verified"])
+        self.assertEqual(result["dm_version"],[4,39,0])
+        self.assertFalse(result["dm_mapping_created_verified"])
+        failure=marker.replace(b"version-ok=1 version=4.39.0",b"version-ok=0 version=0.0.0")
+        result=e.inspect_apexd_dm_restoration(b"\n".join([loop,failure,fork]))
+        self.assertTrue(result["dm_node_restored_verified"])
+        self.assertFalse(result["device_mapper_runtime_verified"])
+        self.assertIsNone(result["dm_version"])
+        for bad in (marker.replace(b"ueventd-exit=0",b"ueventd-exit=60"),
+                    marker.replace(b"4.39.0",b"3.39.0"),
+                    marker.replace(b"4.39.0",b"4x39x0"),
+                    marker.replace(b"enforcing=1",b"enforcing=0")):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                e.inspect_apexd_dm_restoration(b"\n".join([loop,bad,fork]))
+        for rows in ([loop,fork],[loop,fork,marker],[loop,marker,marker,fork]):
+            with self.assertRaises(ValueError):
+                e.inspect_apexd_dm_restoration(b"\n".join(rows))
