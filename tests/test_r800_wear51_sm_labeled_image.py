@@ -8,6 +8,28 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"build"))
 import r800_wear51_sm_labeled_image as m
 
 class LabeledImageTests(unittest.TestCase):
+    def test_dm_labels_distinguish_dynamic_mountpoint_from_required_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"file_contexts"
+            static="/dev/device-mapper -c u:object_r:dm_device:s0\n/apex -d u:object_r:apex_mnt_dir:s0\n"
+            dynamic="/apex/com.android.runtime@1"
+            paths={"/dev/device-mapper":stat.S_IFCHR,"/apex":stat.S_IFDIR,dynamic:stat.S_IFDIR}
+            path.write_text(static)
+            self.assertEqual(m.resolve_labels(path,paths,dm_nodes=True),
+                {"/dev/device-mapper":"u:object_r:dm_device:s0",
+                 "/apex":"u:object_r:apex_mnt_dir:s0",dynamic:None})
+            path.write_text(static+dynamic+" -d u:object_r:system_file:s0\n")
+            self.assertEqual(m.resolve_labels(path,paths,dm_nodes=True)[dynamic],
+                "u:object_r:system_file:s0")
+            for incomplete in (static.splitlines()[0]+"\n",static.splitlines()[1]+"\n"):
+                path.write_text(incomplete)
+                with self.assertRaisesRegex(ValueError,"Unresolved platform file context"):
+                    m.resolve_labels(path,paths,dm_nodes=True)
+            with self.assertRaisesRegex(ValueError,"Unexpected device mapper"):
+                m.resolve_labels(path,{"/apex":stat.S_IFDIR},dm_nodes=True)
+            with self.assertRaisesRegex(ValueError,"Conflicting diagnostic"):
+                m.resolve_labels(path,paths,dm_nodes=True,loop_nodes=True)
+
     def test_stream_hash_python310_compatibility(self):
         import io
         from unittest.mock import patch
