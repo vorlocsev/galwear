@@ -277,6 +277,9 @@ jobs:
           mkdir "$out/policy-pid1-apexd-mount-readback"
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_INIT_DISK_POLICY -DGALWEAR_WEAR51_APEXD_EXEC -DGALWEAR_WEAR51_APEXD_LOOP_PROBE -DGALWEAR_WEAR51_APEXD_LOOP_RESTORE -DGALWEAR_WEAR51_APEXD_DM_PROBE -DGALWEAR_WEAR51_APEXD_DM_RESTORE -DGALWEAR_WEAR51_APEXD_APEX_ROOT -DGALWEAR_WEAR51_APEXD_MOUNT_READBACK src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-apexd-mount-readback/init"
           python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-apexd-mount-readback/init" --list "$out/policy-pid1-apexd-mount-readback/initramfs.list" --report "$out/policy-pid1-apexd-mount-readback/initramfs-evidence.json"
+          mkdir "$out/policy-pid1-apexd-canonical-runtime"
+          aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_INIT_DISK_POLICY -DGALWEAR_WEAR51_APEXD_EXEC -DGALWEAR_WEAR51_APEXD_LOOP_PROBE -DGALWEAR_WEAR51_APEXD_LOOP_RESTORE -DGALWEAR_WEAR51_APEXD_DM_PROBE -DGALWEAR_WEAR51_APEXD_DM_RESTORE -DGALWEAR_WEAR51_APEXD_APEX_ROOT -DGALWEAR_WEAR51_APEXD_MOUNT_READBACK -DGALWEAR_WEAR51_APEXD_CANONICAL_RUNTIME src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-apexd-canonical-runtime/init"
+          python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-apexd-canonical-runtime/init" --list "$out/policy-pid1-apexd-canonical-runtime/initramfs.list" --report "$out/policy-pid1-apexd-canonical-runtime/initramfs-evidence.json"
           mkdir "$out/policy-pid1-init-linker"
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_INIT_DISK_POLICY -DGALWEAR_WEAR51_INIT_LINKER_LIST src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-init-linker/init"
           python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-init-linker/init" --list "$out/policy-pid1-init-linker/initramfs.list" --report "$out/policy-pid1-init-linker/initramfs-evidence.json"
@@ -2248,6 +2251,54 @@ jobs:
           for key in ("dm_verity_runtime_verified","apex_activated","safe_to_flash"):
               assert result[key] is False,key
           PY
+      - name: Observe canonical Runtime APEX namespace and original ARM32 executable headers
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH=build python3 - <<'PY'
+          import json,os
+          from pathlib import Path
+          from r800_wear51_property_area_linkage import evidence_json
+          from r800_wear51_early_dependencies import experiment_apexd_execution
+          from r800_wear51_sm_labeled_image import stream_sha256
+          root=Path(os.environ["RUNNER_TEMP"])/"wear51-intake"
+          evidence=root.parent/"wear51-evidence"
+          load=lambda name:evidence_json(evidence/name,16*1024*1024)
+          report=load("r800-apexd-execution-disk.json")
+          baseline=load("r800-apexd-mount-readback-observation.json")
+          scan=load("r800-apexd-runtime-scan-disk.json")
+          control_disk=root/"private-apexd-execution-disk/apexd-execution.ext4"
+          def digest():
+              with control_disk.open("rb") as stream:
+                  return stream_sha256(stream)
+          assert digest()==report["image_sha256"]
+          assert baseline["runtime_apex_mount_verified"] and baseline["runtime_bionic_bytes_verified"]
+          assert baseline["exit_code"]==0 and baseline["enforcing_verified"]
+          result=experiment_apexd_execution(root/"private-apexd-runtime-scan-disk/apexd-runtime-scan.ext4",
+              report,load("r800-apex-bootstrap-disk.json"),
+              load("r800-apex-bootstrap-policy.json"),load("r800-apex-bootstrap-execution-preflight.json"),
+              load("selinux-intake.json"),root/"private-property-guest",root/"system-guest",root,
+              os.environ["GITHUB_SHA"],scan=scan,loop_build=load("r800-loop-virt-build.json"),
+              loop_policy=load("r800-apex-loop-node-policy-preflight.json"),
+              dm_build=load("r800-loop-dm-virt-build.json"),
+              dm_policy=load("r800-apex-dm-mountpoint-policy-preflight.json"),apex_root=True,
+              mount_runtime=load("apex-runtime.json"),canonical_runtime=True)
+          result["baseline_disk_unchanged"]=digest()==report["image_sha256"]
+          (evidence/"r800-apexd-canonical-runtime-observation.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_APEXD_CANONICAL_RUNTIME_OBSERVATION",json.dumps(result,sort_keys=True))
+          assert result["status"]=="VIRT_WEAR51_APEXD_CANONICAL_RUNTIME_OBSERVATION_ONLY",result.get("reason")
+          for key in ("baseline_disk_unchanged","disk_hash_unchanged","enforcing_verified",
+                      "runtime_apex_mount_verified","runtime_bionic_bytes_verified"):
+              assert result[key] is True,key
+          for key in ("source_sha","image_sha256","policy_sha256","kernel_sha256","config_sha256","runtime_package_sha256","runtime_payload_sha256"):
+              assert result[key]==baseline[key],key
+          assert result["canonical_runtime_arm32_members_verified"]==(result["canonical_runtime_alias_verified"] and all(
+              m["arm32_dyn_observed"] and m["canonical_same_inode"] and m["original_size_matched"]
+              for m in result["canonical_runtime_members"].values()))
+          for key in ("runtime_linker_bytes_verified","runtime_linker_executed","linkerconfig_executed",
+                      "dm_verity_runtime_verified","apex_activated","safe_to_flash"):
+              assert result[key] is False,key
+          PY
       - name: Verify canonical original init disk access under original SELinux enforcing policy
         shell: bash
         run: |
@@ -3907,6 +3958,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/r800-apexd-dm-restore-observation.json
             ${{ runner.temp }}/wear51-evidence/r800-apexd-apex-root-observation.json
             ${{ runner.temp }}/wear51-evidence/r800-apexd-mount-readback-observation.json
+            ${{ runner.temp }}/wear51-evidence/r800-apexd-canonical-runtime-observation.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-transport.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-policy.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-bootstrap-execution-preflight.json
