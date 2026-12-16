@@ -308,6 +308,41 @@ jobs:
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -DGALWEAR_WEAR51_SM_PREREQUISITES -DGALWEAR_WEAR51_UEVENTD_BINDER -DGALWEAR_WEAR51_DEV_ROOT_LABEL -DGALWEAR_WEAR51_DISK_POLICY src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-sm-disk/init"
           python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-sm-disk/init" --list "$out/policy-pid1-sm-disk/initramfs.list" --report "$out/policy-pid1-sm-disk/initramfs-evidence.json"
           echo WEAR51_DISK_TRANSPORT_COMPILE_PASS
+      - name: Resolve exact previously verified Alpine build image once per job
+        shell: bash
+        run: |
+          set -euo pipefail
+          digest=sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+          selected=""
+          # All registries must provide the same previously observed manifest
+          # digest. Never fall back to a floating tag or a different image.
+          for registry in public.ecr.aws/docker/library/alpine mirror.gcr.io/library/alpine docker.io/library/alpine; do
+            candidate="$registry@$digest"
+            if timeout 180 docker pull --platform linux/amd64 "$candidate"; then
+              selected="$candidate"
+              break
+            fi
+          done
+          test -n "$selected" || { echo "::error::Exact Alpine build image unavailable from all configured registries"; exit 1; }
+          image_id="$(docker image inspect --format '{{.Id}}' "$selected")"
+          [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image_id")" = linux/amd64
+          docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$selected" | grep -Fx "$selected"
+          printf 'GALWEAR_KERNEL_BUILD_IMAGE=%s\n' "$image_id" >> "$GITHUB_ENV"
+          evidence="$RUNNER_TEMP/wear51-evidence"
+          mkdir -p "$evidence"
+          python3 - "$digest" "$selected" "$image_id" "$evidence" <<'PY'
+          import json,os,sys
+          from pathlib import Path
+          digest,selected,image_id,evidence=sys.argv[1:]
+          result={"status":"PINNED_BUILD_CONTAINER_RESOLVED_ONLY",
+                  "source_sha":os.environ["GITHUB_SHA"],"manifest_digest":digest,
+                  "selected_reference":selected,"local_image_id":image_id,
+                  "platform":"linux/amd64","subsequent_pull_policy":"never",
+                  "kernel_compiled":False,"safe_to_flash":False}
+          (Path(evidence)/"r800-kernel-build-container.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
+          print("WEAR51_KERNEL_BUILD_CONTAINER",json.dumps(result,sort_keys=True))
+          PY
       - name: Prepare isolated COMPAT guest kernel and diagnostic PID1
         shell: bash
         run: |
@@ -323,10 +358,10 @@ jobs:
           rm "$out/policy-pid1-sm-disk/initramfs.list" "$out/policy-pid1-sm-disk/initramfs-evidence.json"
           aarch64-linux-gnu-gcc -std=c11 -O2 -Wall -Wextra -Werror -static -Wl,--build-id=none -I"$out/policy-pid1-sm-disk/uapi" -DGALWEAR_WEAR51_SM_PREREQUISITES -DGALWEAR_WEAR51_UEVENTD_BINDER -DGALWEAR_WEAR51_DEV_ROOT_LABEL -DGALWEAR_WEAR51_DISK_POLICY src/initramfs/wear51-init-transition-probe.c -o "$out/policy-pid1-sm-disk/init"
           python3 build/r800_initramfs_spec.py --init "$out/policy-pid1-sm-disk/init" --list "$out/policy-pid1-sm-disk/initramfs.list" --report "$out/policy-pid1-sm-disk/initramfs-evidence.json"
-          docker run --rm --pull=always \
+          docker run --rm --pull=never \
             -v "$GITHUB_WORKSPACE:/repo:ro" \
             -v "$out:/scratch" \
-            alpine:3.21 sh -eu -c '
+            "${GALWEAR_KERNEL_BUILD_IMAGE:?missing pinned build image}" sh -eu -c '
               apk add --no-cache clang19=19.1.4-r0 lld=19.1.4-r0 llvm19=19.1.4-r1 git make bash bc bison flex perl python3 openssl-dev elfutils-dev build-base linux-headers coreutils findutils
               git config --global --add safe.directory /scratch/source
               sh /repo/build/r800_initramfs_compile_smoke.sh /repo /scratch/baseline-init
@@ -1713,10 +1748,10 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_qemu_virt_contract.py' -v
           out="$RUNNER_TEMP/wear51-intake/system-guest"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          docker run --rm --pull=always \
+          docker run --rm --pull=never \
             -v "$GITHUB_WORKSPACE:/repo:ro" \
             -v "$out:/scratch" \
-            alpine:3.21 sh -eu -c '
+            "${GALWEAR_KERNEL_BUILD_IMAGE:?missing pinned build image}" sh -eu -c '
               apk add --no-cache clang19=19.1.4-r0 lld=19.1.4-r0 llvm19=19.1.4-r1 git make bash bc bison flex perl python3 openssl-dev elfutils-dev build-base linux-headers coreutils findutils
               git config --global --add safe.directory /scratch/source
               git -C /scratch/source worktree add --detach /scratch/loop-source HEAD
@@ -1947,10 +1982,10 @@ jobs:
           python3 -m unittest discover -s tests -p 'test_qemu_virt_contract.py' -v
           out="$RUNNER_TEMP/wear51-intake/system-guest"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          docker run --rm --pull=always \
+          docker run --rm --pull=never \
             -v "$GITHUB_WORKSPACE:/repo:ro" \
             -v "$out:/scratch" \
-            alpine:3.21 sh -eu -c '
+            "${GALWEAR_KERNEL_BUILD_IMAGE:?missing pinned build image}" sh -eu -c '
               apk add --no-cache clang19=19.1.4-r0 lld=19.1.4-r0 llvm19=19.1.4-r1 git make bash bc bison flex perl python3 openssl-dev elfutils-dev build-base linux-headers coreutils findutils
               git config --global --add safe.directory /scratch/source
               git -C /scratch/source worktree add --detach /scratch/loop-dm-source HEAD
@@ -3297,10 +3332,10 @@ jobs:
           out="$RUNNER_TEMP/wear51-intake/system-guest"
           evidence="$RUNNER_TEMP/wear51-evidence"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          docker run --rm --pull=always \
+          docker run --rm --pull=never \
             -v "$GITHUB_WORKSPACE:/repo:ro" \
             -v "$out:/scratch" \
-            alpine:3.21 sh -eu -c '
+            "${GALWEAR_KERNEL_BUILD_IMAGE:?missing pinned build image}" sh -eu -c '
               apk add --no-cache clang19=19.1.4-r0 lld=19.1.4-r0 llvm19=19.1.4-r1 git make bash bc bison flex perl python3 openssl-dev elfutils-dev build-base linux-headers coreutils findutils
               git config --global --add safe.directory /scratch/source
               git -C /scratch/source worktree add --detach /scratch/cgroups-source HEAD
@@ -3468,10 +3503,10 @@ jobs:
           set -euo pipefail
           out="$RUNNER_TEMP/wear51-intake/system-guest"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          docker run --rm --pull=always \
+          docker run --rm --pull=never \
             -v "$GITHUB_WORKSPACE:/repo:ro" \
             -v "$out:/scratch" \
-            alpine:3.21 sh -eu -c '
+            "${GALWEAR_KERNEL_BUILD_IMAGE:?missing pinned build image}" sh -eu -c '
               apk add --no-cache clang19=19.1.4-r0 lld=19.1.4-r0 llvm19=19.1.4-r1 git make bash bc bison flex perl python3 openssl-dev elfutils-dev build-base linux-headers coreutils findutils
               git config --global --add safe.directory /scratch/source
               git -C /scratch/source worktree add --detach /scratch/sysctl-source HEAD
@@ -3649,10 +3684,10 @@ jobs:
           set -euo pipefail
           out="$RUNNER_TEMP/wear51-intake/system-guest"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          docker run --rm --pull=always \
+          docker run --rm --pull=never \
             -v "$GITHUB_WORKSPACE:/repo:ro" \
             -v "$out:/scratch" \
-            alpine:3.21 sh -eu -c '
+            "${GALWEAR_KERNEL_BUILD_IMAGE:?missing pinned build image}" sh -eu -c '
               apk add --no-cache clang19=19.1.4-r0 lld=19.1.4-r0 llvm19=19.1.4-r1 git make bash bc bison flex perl python3 openssl-dev elfutils-dev build-base linux-headers coreutils findutils
               git config --global --add safe.directory /scratch/source
               git -C /scratch/source worktree add --detach /scratch/perf-source HEAD
@@ -3948,6 +3983,7 @@ jobs:
             ${{ runner.temp }}/wear51-evidence/r800-apexd-runtime-scan-observation.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-storage-config-gap.json
             ${{ runner.temp }}/wear51-evidence/r800-loop-virt-build.json
+            ${{ runner.temp }}/wear51-evidence/r800-kernel-build-container.json
             ${{ runner.temp }}/wear51-evidence/r800-apexd-loop-transport-observation.json
             ${{ runner.temp }}/wear51-evidence/r800-apex-loop-node-policy-preflight.json
             ${{ runner.temp }}/wear51-evidence/r800-apexd-loop-restore-observation.json
