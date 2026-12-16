@@ -614,3 +614,28 @@ class EarlyDependenciesTests(unittest.TestCase):
                     [end,mount,members[0].replace(b"bytes=1",b"bytes=2"),*members[1:],done]):
             with self.subTest(bad=bad),self.assertRaises(ValueError):
                 e.inspect_apexd_mount_readback(b"\n".join(bad),expected)
+
+
+    def test_canonical_runtime_observation_requires_same_inode_and_original_size(self):
+        expected={"linker":{"bytes":1583100,"sha256":"a"*64},
+                  "linkerconfig":{"bytes":199492,"sha256":"b"*64}}
+        end=b"r800-apexd-mount-readback: complete enforcing=1"
+        alias=b"r800-apexd-canonical: alias-same-inode=1"
+        linker=b"r800-apexd-canonical: member=linker arm32-dyn=1 same-inode=1 bytes=1583100"
+        config=b"r800-apexd-canonical: member=linkerconfig arm32-dyn=1 same-inode=1 bytes=199492"
+        done=b"r800-apexd-canonical: complete enforcing=1"
+        rows=[end,alias,linker,config,done]
+        result=e.inspect_apexd_canonical_runtime(b"\n".join(rows),expected)
+        self.assertTrue(result["canonical_runtime_alias_verified"])
+        self.assertTrue(result["canonical_runtime_arm32_members_verified"])
+        self.assertFalse(result["runtime_linker_bytes_verified"])
+        self.assertFalse(result["runtime_linker_executed"])
+        self.assertFalse(result["linkerconfig_executed"])
+        result=e.inspect_apexd_canonical_runtime(b"\n".join([end,alias,linker,
+            config.replace(b"bytes=199492",b"bytes=199493"),done]),expected)
+        self.assertFalse(result["canonical_runtime_arm32_members_verified"])
+        for bad in ([end,alias,config,linker,done],rows+[done],
+                    [end,alias.replace(b"inode=1",b"inode=0"),linker,config,done],
+                    [end,alias,linker.replace(b"bytes=1583100",b"bytes=0"),config,done]):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                e.inspect_apexd_canonical_runtime(b"\n".join(bad),expected)
