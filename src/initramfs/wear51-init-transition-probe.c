@@ -1945,6 +1945,61 @@ static int apexd_apex_root(int fd)
     return emit(fd,msg);
 }
 
+#ifdef GALWEAR_WEAR51_APEXD_MOUNT_READBACK
+static int apex_member_equal(const char *name, dev_t mounted, unsigned long *bytes)
+{
+    char a[160],b[160],left[4096],right[4096];
+    struct stat x,y;
+    snprintf(a,sizeof(a),"/apex/com.android.runtime@1/lib/bionic/%s",name);
+    snprintf(b,sizeof(b),"/system/lib/bootstrap/%s",name);
+    int in=open(a,O_RDONLY|O_CLOEXEC|O_NOFOLLOW),ref=open(b,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);
+    int ok=0;
+    if (in<0 || ref<0 || fstat(in,&x) || fstat(ref,&y) ||
+        !S_ISREG(x.st_mode) || !S_ISREG(y.st_mode) || x.st_dev!=mounted ||
+        x.st_dev==y.st_dev || x.st_size!=y.st_size || x.st_size<=0 || x.st_size>16*1024*1024) goto out;
+    unsigned long total=0;
+    for (;;) {
+        ssize_t n=read(in,left,sizeof(left)),m=read(ref,right,sizeof(right));
+        if (n<0 || n!=m || (n && memcmp(left,right,(size_t)n))) goto out;
+        if (!n) break;
+        total+=(unsigned long)n;
+        if (total>(unsigned long)x.st_size) goto out;
+    }
+    if (total==(unsigned long)x.st_size) { *bytes=total; ok=1; }
+out:
+    if (in>=0 && close(in)) ok=0;
+    if (ref>=0 && close(ref)) ok=0;
+    return ok;
+}
+
+static int apexd_mount_readback(int fd)
+{
+    const char *path="/apex/com.android.runtime@1";
+    struct stat root,child;
+    struct statfs fs;
+    struct statvfs vfs;
+    int ext4=0,ro=0,loop=0,distinct=0;
+    if (!lstat("/apex",&root) && !lstat(path,&child) && S_ISDIR(child.st_mode)) {
+        distinct=child.st_dev!=root.st_dev;
+        loop=major(child.st_dev)==7;
+        ext4=!statfs(path,&fs) && (unsigned long)fs.f_type==0xef53UL;
+        ro=!statvfs(path,&vfs) && (vfs.f_flag&ST_RDONLY)!=0;
+    }
+    char msg[192];
+    snprintf(msg,sizeof(msg),"r800-apexd-mount-readback: ext4=%d ro=%d loop=%d distinct=%d",ext4,ro,loop,distinct);
+    if (emit(fd,msg)) return 1;
+    const char *names[]={"libc.so","libdl.so","libdl_android.so","libm.so"};
+    for (unsigned i=0;i<4;++i) {
+        unsigned long bytes=0;
+        int equal=ext4 && ro && loop && distinct && apex_member_equal(names[i],child.st_dev,&bytes);
+        snprintf(msg,sizeof(msg),"r800-apexd-mount-readback: member=%s equal=%d bytes=%lu",names[i],equal,bytes);
+        if (emit(fd,msg)) return 1;
+    }
+    return !read_equals("/sys/fs/selinux/enforce","1") ||
+        emit(fd,"r800-apexd-mount-readback: complete enforcing=1");
+}
+#endif
+
 static int apexd_apex_root_after(int fd)
 {
     struct stat root,child;
@@ -2111,6 +2166,9 @@ static int second_stage(const char *minor_arg,char *labels)
     if (apexd_execution(fd)) return 58;
 #ifdef GALWEAR_WEAR51_APEXD_APEX_ROOT
     if (apexd_apex_root_after(fd)) return 62;
+#ifdef GALWEAR_WEAR51_APEXD_MOUNT_READBACK
+    if (apexd_mount_readback(fd)) return 63;
+#endif
 #endif
 #endif
 #endif
