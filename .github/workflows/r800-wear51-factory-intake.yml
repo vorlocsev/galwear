@@ -2053,8 +2053,15 @@ jobs:
           paths={"/dev/device-mapper":stat.S_IFCHR,"/apex":stat.S_IFDIR,
                  "/apex/com.android.runtime@1":stat.S_IFDIR}
           labels=resolve_labels(file_contexts,paths,dm_nodes=True)
+          assert labels["/apex"]=="u:object_r:apex_mnt_dir:s0"
+          assert labels["/dev/device-mapper"] is not None
+          dynamic="/apex/com.android.runtime@1"
+          parent_type=labels["/apex"].split(":")[2]
           checks=[]
           for path,mode in paths.items():
+              if labels[path] is None:
+                  assert path==dynamic
+                  continue
               target=labels[path].split(":")[2]
               klass="dir" if mode==stat.S_IFDIR else "chr_file"
               perms=("getattr","create","setattr","relabelto","search","add_name","mounton") if klass=="dir" else ("getattr","create","setattr","relabelto","open","read","write","ioctl")
@@ -2067,11 +2074,22 @@ jobs:
                       rules=unconditional_allow(proc.stdout.splitlines(),klass,perm)
                       checks.append({"path":path,"source":domain,"target":target,
                           "class":klass,"permission":perm,"unconditional_rule_observed":bool(rules)})
+          transitions=[]
+          for domain in ("init","apexd"):
+              proc=subprocess.run(["sesearch","-T","-s",domain,"-t",parent_type,
+                  "-c","dir",str(private/"original-policy")],
+                  check=True,capture_output=True,text=True,timeout=30)
+              assert len(proc.stdout)<=1024*1024
+              transitions.append({"source":domain,"parent_type":parent_type,
+                  "class":"dir","observed_rules":proc.stdout.splitlines()})
           assert digest(file_contexts.read_bytes())==contexts["platform_file_contexts_sha256"]
           assert verified_blob(inventory,private)==policy
           result={"status":"ORIGINAL_DM_AND_APEX_MOUNTPOINT_POLICY_PREFLIGHT_ONLY","source_sha":source,
               "policy_sha256":digest(policy),"platform_file_contexts_sha256":contexts["platform_file_contexts_sha256"],
-              "platform_labels":labels,"checks":checks,"full_split_context_resolution_verified":False,
+              "platform_labels":labels,"checks":checks,"directory_type_transition_queries":transitions,
+              "dynamic_mountpoint_static_label_resolved":labels[dynamic] is not None,
+              "dynamic_mountpoint_creation_label_verified":False,
+              "full_split_context_resolution_verified":False,
               "dm_node_created":False,"apex_root_created":False,
               "device_mapper_runtime_verified":False,"apex_activated":False,"safe_to_flash":False}
           (evidence/"r800-apex-dm-mountpoint-policy-preflight.json").write_text(json.dumps(result,indent=2,sort_keys=True)+"\n")
