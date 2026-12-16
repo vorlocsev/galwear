@@ -10,6 +10,9 @@
 #include <sys/mount.h>
 #include <sys/mman.h>
 #include <sys/ioctl.h>
+#ifdef GALWEAR_WEAR51_APEXD_DM_RESTORE
+#include <linux/dm-ioctl.h>
+#endif
 #include <sys/timerfd.h>
 #include <poll.h>
 #include <stdint.h>
@@ -1843,6 +1846,75 @@ static int loop_restore(int fd)
 }
 #endif
 
+#ifdef GALWEAR_WEAR51_APEXD_DM_RESTORE
+#if !defined(GALWEAR_WEAR51_APEXD_DM_PROBE) || !defined(GALWEAR_WEAR51_APEXD_LOOP_RESTORE)
+#error "DM restoration requires the independent registration and loop controls"
+#endif
+static int dm_node_check(void)
+{
+    struct stat st;
+    char actual[128];
+    static const char context[]="u:object_r:dm_device:s0";
+    return lgetxattr("/dev/device-mapper","security.selinux",actual,sizeof(actual))!=(ssize_t)sizeof(context) ||
+        memcmp(actual,context,sizeof(context)) || lstat("/dev/device-mapper",&st) ||
+        !S_ISCHR(st.st_mode) || major(st.st_rdev)!=10 || minor(st.st_rdev)!=236 ||
+        st.st_uid || st.st_gid || (st.st_mode&07777)!=0600;
+}
+static int dm_ueventd_create(void)
+{
+    struct stat st;
+    if (getppid()!=1 || !read_equals("/proc/self/attr/current","u:r:ueventd:s0") ||
+        !read_equals("/sys/fs/selinux/enforce","1")) return 31;
+    if (!lstat("/dev/device-mapper",&st) || errno!=ENOENT) return 40;
+    if (loop_write_context("/proc/self/attr/fscreate","u:object_r:dm_device:s0")) return 50;
+    umask(0);
+    if (mknod("/dev/device-mapper",S_IFCHR|0600,makedev(10,236))) return 60;
+    return dm_node_check()?70:0;
+}
+static int dm_restore(int fd)
+{
+    int rc=0,version_ok=0,major_version=0,minor_version=0,patch_version=0;
+    pid_t pid=fork();
+    if (pid<0) rc=21;
+    else if (!pid) {
+        close(fd);
+        if (loop_write_context("/proc/self/attr/exec","u:r:ueventd:s0")) _exit(22);
+        char *const args[]={TARGET,"--diagnostic-dm-ueventd",NULL};
+        char *const env[]={NULL};
+        execve(TARGET,args,env);
+        _exit(23);
+    } else {
+        int status;
+        rc=waitpid(pid,&status,0)!=pid || !WIFEXITED(status)?24:WEXITSTATUS(status);
+    }
+    if (!rc) {
+        /* Version query only. No DM_DEV_CREATE, table load or mount here. */
+        int ctl=open("/dev/device-mapper",O_RDWR|O_CLOEXEC|O_NOFOLLOW);
+        if (ctl>=0) {
+            struct dm_ioctl request={0};
+            request.version[0]=DM_VERSION_MAJOR;
+            request.data_size=sizeof(request);
+            request.data_start=sizeof(request);
+            if (!ioctl(ctl,DM_VERSION,&request) && request.version[0]==DM_VERSION_MAJOR) {
+                version_ok=1;
+                major_version=(int)request.version[0];
+                minor_version=(int)request.version[1];
+                patch_version=(int)request.version[2];
+            }
+            if (close(ctl)) version_ok=0;
+        }
+    }
+    struct stat st;
+    if (!lstat("/apex",&st) || errno!=ENOENT ||
+        !read_equals("/proc/self/attr/current","u:r:init:s0") ||
+        !read_equals("/sys/fs/selinux/enforce","1")) return 1;
+    char msg[160];
+    snprintf(msg,sizeof(msg),"r800-apexd-dm-restore: ueventd-exit=%d version-ok=%d version=%d.%d.%d apex-root-absent=1 enforcing=1",
+        rc,version_ok,major_version,minor_version,patch_version);
+    return emit(fd,msg);
+}
+#endif
+
 #ifdef GALWEAR_WEAR51_APEXD_EXEC
 static int apexd_execution(int logfd)
 {
@@ -1981,6 +2053,9 @@ static int second_stage(const char *minor_arg,char *labels)
 #ifdef GALWEAR_WEAR51_APEXD_LOOP_RESTORE
     if (loop_restore(fd)) return 59;
 #endif
+#ifdef GALWEAR_WEAR51_APEXD_DM_RESTORE
+    if (dm_restore(fd)) return 60;
+#endif
     if (apexd_execution(fd)) return 58;
 #endif
 #endif
@@ -2111,6 +2186,9 @@ static int second_stage(const char *minor_arg,char *labels)
 
 int main(int argc, char **argv)
 {
+#ifdef GALWEAR_WEAR51_APEXD_DM_RESTORE
+    if (argc==2 && !strcmp(argv[1],"--diagnostic-dm-ueventd")) return dm_ueventd_create();
+#endif
 #ifdef GALWEAR_WEAR51_APEXD_LOOP_RESTORE
     if (argc==2 && !strcmp(argv[1],"--diagnostic-loop-ueventd")) return loop_ueventd_create();
 #endif
