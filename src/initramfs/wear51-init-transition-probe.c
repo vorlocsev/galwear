@@ -2000,6 +2000,51 @@ static int apexd_mount_readback(int fd)
 }
 #endif
 
+#ifdef GALWEAR_WEAR51_APEXD_CANONICAL_RUNTIME
+#ifndef GALWEAR_WEAR51_APEXD_MOUNT_READBACK
+#error "Canonical Runtime requires independent mount readback"
+#endif
+/* Check the actual published namespace, never manufacture an alias.
+ * ARM32 ELF header and inode identity only; no executable invocation. */
+static int apex_runtime_canonical(int fd)
+{
+    struct stat a,b;
+    const char *versioned="/apex/com.android.runtime@1";
+    const char *canonical="/apex/com.android.runtime";
+    int alias=!stat(versioned,&a) && !stat(canonical,&b) &&
+        S_ISDIR(a.st_mode) && S_ISDIR(b.st_mode) && a.st_dev==b.st_dev && a.st_ino==b.st_ino;
+    char msg[192];
+    snprintf(msg,sizeof(msg),"r800-apexd-canonical: alias-same-inode=%d",alias);
+    if (emit(fd,msg)) return 1;
+    const char *names[]={"linker","linkerconfig"};
+    for (unsigned i=0;i<2;++i) {
+        char p[128],q[128];
+        unsigned char hdr[52];
+        int same=0,arm=0;
+        unsigned long bytes=0;
+        snprintf(p,sizeof(p),"%s/bin/%s",versioned,names[i]);
+        snprintf(q,sizeof(q),"%s/bin/%s",canonical,names[i]);
+        int in=open(p,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
+        if (in>=0) {
+            if (!fstat(in,&a) && S_ISREG(a.st_mode) && a.st_size>0 && a.st_size<=16*1024*1024) {
+                bytes=(unsigned long)a.st_size;
+                same=alias && !lstat(q,&b) && S_ISREG(b.st_mode) && a.st_dev==b.st_dev && a.st_ino==b.st_ino;
+                if (read(in,hdr,sizeof(hdr))==(ssize_t)sizeof(hdr))
+                    arm=hdr[0]==0x7f && hdr[1]=='E' && hdr[2]=='L' && hdr[3]=='F' &&
+                        hdr[4]==1 && hdr[5]==1 && hdr[6]==1 && hdr[16]==3 &&
+                        hdr[17]==0 && hdr[18]==40 && hdr[19]==0;
+            }
+            if (close(in)) return 1;
+        }
+        snprintf(msg,sizeof(msg),"r800-apexd-canonical: member=%s arm32-dyn=%d same-inode=%d bytes=%lu",
+            names[i],arm,same,bytes);
+        if (emit(fd,msg)) return 1;
+    }
+    return !read_equals("/sys/fs/selinux/enforce","1") ||
+        emit(fd,"r800-apexd-canonical: complete enforcing=1");
+}
+#endif
+
 static int apexd_apex_root_after(int fd)
 {
     struct stat root,child;
@@ -2168,6 +2213,9 @@ static int second_stage(const char *minor_arg,char *labels)
     if (apexd_apex_root_after(fd)) return 62;
 #ifdef GALWEAR_WEAR51_APEXD_MOUNT_READBACK
     if (apexd_mount_readback(fd)) return 63;
+#ifdef GALWEAR_WEAR51_APEXD_CANONICAL_RUNTIME
+    if (apex_runtime_canonical(fd)) return 64;
+#endif
 #endif
 #endif
 #endif
