@@ -589,3 +589,28 @@ class EarlyDependenciesTests(unittest.TestCase):
                     [setup,fork,end,post.replace(b"label=1",b"label=0")]):
             with self.subTest(bad=bad),self.assertRaises(ValueError):
                 e.inspect_apexd_apex_root(b"\n".join(bad))
+
+
+    def test_mount_readback_requires_distinct_read_only_loop_ext4_and_exact_member_sizes(self):
+        names=("libc.so","libdl.so","libdl_android.so","libm.so")
+        expected={name:{"bytes":i+1,"sha256":"a"*64} for i,name in enumerate(names)}
+        end=b"r800-apexd-exec: observation-complete enforcing=1"
+        mount=b"r800-apexd-mount-readback: ext4=1 ro=1 loop=1 distinct=1"
+        members=[f"r800-apexd-mount-readback: member={name} equal=1 bytes={i+1}".encode()
+                 for i,name in enumerate(names)]
+        done=b"r800-apexd-mount-readback: complete enforcing=1"
+        rows=[end,mount,*members,done]
+        result=e.inspect_apexd_mount_readback(b"\n".join(rows),expected)
+        self.assertTrue(result["runtime_apex_mount_verified"])
+        self.assertTrue(result["runtime_bionic_bytes_verified"])
+        self.assertFalse(result["dm_verity_runtime_verified"])
+        failed=members.copy()
+        failed[0]=failed[0].replace(b"equal=1 bytes=1",b"equal=0 bytes=0")
+        result=e.inspect_apexd_mount_readback(b"\n".join([end,mount,*failed,done]),expected)
+        self.assertTrue(result["runtime_apex_mount_verified"])
+        self.assertFalse(result["runtime_bionic_bytes_verified"])
+        for bad in ([end,mount,*members[:-1],done],[end,mount,*reversed(members),done],
+                    rows+[done],[end,mount.replace(b"ro=1",b"ro=0"),*members,done],
+                    [end,mount,members[0].replace(b"bytes=1",b"bytes=2"),*members[1:],done]):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                e.inspect_apexd_mount_readback(b"\n".join(bad),expected)
