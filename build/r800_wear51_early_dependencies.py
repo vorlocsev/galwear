@@ -1515,7 +1515,35 @@ def inspect_apexd_apex_root(log):
             "runtime_apex_mount_verified":False}
 
 
-def experiment_apexd_execution(image,report,control,access,preflight,inventory,policy_root,inputs,scratch,source,scan=None,loop_build=None,loop_policy=None,dm_build=None,dm_policy=None,apex_root=False):
+def inspect_apexd_mount_readback(log,expected):
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    markers=[line for line in lines if line.startswith(b"r800-apexd-mount-readback:")]
+    end=b"r800-apexd-exec: observation-complete enforcing=1"
+    if len(markers)!=6 or lines.count(end)!=1 or not lines.index(end)<lines.index(markers[0]):
+        raise ValueError("Missing or repeated Runtime APEX readback evidence")
+    mount=re.fullmatch(rb"r800-apexd-mount-readback: ext4=([01]) ro=([01]) loop=([01]) distinct=([01])",markers[0])
+    if not mount or markers[-1]!=b"r800-apexd-mount-readback: complete enforcing=1":
+        raise ValueError("Invalid Runtime APEX filesystem observation")
+    names=("libc.so","libdl.so","libdl_android.so","libm.so")
+    if set(expected)!=set(names):
+        raise ValueError("Unexpected Runtime APEX reference members")
+    fs=all(v==b"1" for v in mount.groups())
+    rows={}
+    for name,line in zip(names,markers[1:-1]):
+        match=re.fullmatch(rb"r800-apexd-mount-readback: member="+re.escape(name.encode())+rb" equal=([01]) bytes=([0-9]+)",line)
+        if not match:
+            raise ValueError("Unexpected Runtime APEX member observation")
+        equal,n=map(int,match.groups())
+        if (equal and (not fs or n!=expected[name]["bytes"])) or (not equal and n):
+            raise ValueError("Contradictory Runtime APEX member observation")
+        rows[name]={"bytes":n,"equal":bool(equal),"reference_sha256":expected[name]["sha256"]}
+    return {"mounted_ext4_observed":mount[1]==b"1","mounted_read_only_observed":mount[2]==b"1",
+            "mounted_loop_device_observed":mount[3]==b"1","mounted_distinct_filesystem_observed":mount[4]==b"1",
+            "runtime_apex_mount_verified":fs,"runtime_bionic_bytes_verified":fs and all(r["equal"] for r in rows.values()),
+            "mounted_bionic_readback":rows,"dm_verity_runtime_verified":False}
+
+
+def experiment_apexd_execution(image,report,control,access,preflight,inventory,policy_root,inputs,scratch,source,scan=None,loop_build=None,loop_policy=None,dm_build=None,dm_policy=None,apex_root=False,mount_runtime=None):
     import tempfile,subprocess
     from r800_graphics_donor_binding import checkout_sha
     from r800_wear51_policy_boot import verified_blob
@@ -1633,10 +1661,24 @@ def experiment_apexd_execution(image,report,control,access,preflight,inventory,p
                     or dm_policy.get("dynamic_mountpoint_creation_label_verified") is not False
                     or not {("/apex","init",p) for p in ("create","relabelto","mounton")}<=observed):
                 raise ValueError("Original APEX root policy preflight required")
+        if mount_runtime is not None:
+            if not apex_root or mount_runtime.get("source_sha")!=source or mount_runtime.get("safe_to_flash") is not False or mount_runtime.get("system_sha256")!=report["system_sha256"]:
+                raise ValueError("Same-head original Runtime inventory required")
+            module=mount_runtime["modules"]["com.android.runtime"]
+            if module["package_sha256"]!=scan["added_inode_labels"][scan["staged_package_path"]]["sha256"]:
+                raise ValueError("Runtime package reference mismatch")
+            expected={}
+            for name in ("libc.so","libdl.so","libdl_android.so","libm.so"):
+                member=module["members"]["/lib/bionic/"+name]
+                reference=report["members"]["/system/lib/bootstrap/"+name]
+                if member["status"]!="OBSERVED" or member["abi"]!="arm" or any(member[k]!=reference[k] for k in ("bytes","sha256")):
+                    raise ValueError("Runtime bootstrap reference differs: "+name)
+                expected[name]={k:member[k] for k in ("bytes","sha256")}
         config=INIT_LIST_CONFIG.encode("ascii")
         if sha(config)!=control["bootstrap_linker_list"]["config_sha256"]:
             raise ValueError("Different diagnostic linker config")
-        pid1=inputs/("policy-pid1-apexd-apex-root" if apex_root else
+        pid1=inputs/("policy-pid1-apexd-mount-readback" if mount_runtime is not None else
+                     "policy-pid1-apexd-apex-root" if apex_root else
                      "policy-pid1-apexd-dm-restore" if dm_policy is not None else
                      "policy-pid1-apexd-dm-probe" if dm_build is not None else
                      "policy-pid1-apexd-loop-restore" if loop_policy is not None else
@@ -1664,6 +1706,8 @@ def experiment_apexd_execution(image,report,control,access,preflight,inventory,p
                     markers.update(inspect_apexd_dm_restoration(log.read_bytes()))
                 if apex_root:
                     markers.update(inspect_apexd_apex_root(log.read_bytes()))
+                if mount_runtime is not None:
+                    markers.update(inspect_apexd_mount_readback(log.read_bytes(),expected))
             finally:
                 if log.is_file():
                     result["console_tail"]=log.read_bytes()[-16384:].decode("utf-8","replace")
@@ -1697,6 +1741,10 @@ def experiment_apexd_execution(image,report,control,access,preflight,inventory,p
             if apex_root:
                 result.update(status="VIRT_WEAR51_APEXD_APEX_ROOT_OBSERVATION_ONLY",
                               original_apex_root_label=dm_policy["platform_labels"]["/apex"])
+            if mount_runtime is not None:
+                result.update(status="VIRT_WEAR51_APEXD_MOUNT_READBACK_OBSERVATION_ONLY",
+                              runtime_package_sha256=module["package_sha256"],
+                              runtime_payload_sha256=module["package"]["payload_sha256"])
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
     return result
