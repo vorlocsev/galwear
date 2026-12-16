@@ -73,7 +73,13 @@ def resolve_labels(context_file,paths,*,property_storage=False,property_socket=F
             if not property_storage and not property_socket and not loop_nodes and not dm_nodes:
                 validate_path(path)
             value=ctypes.c_char_p()
+            ctypes.set_errno(0)
             if lib.selabel_lookup_raw(handle,ctypes.byref(value),path.encode("ascii"),mode):
+                # A dynamically created mountpoint need not have a static
+                # file_contexts rule. Preserve ENOENT, never invent a label.
+                if dm_nodes and path=="/apex/com.android.runtime@1" and ctypes.get_errno()==2:
+                    labels[path]=None
+                    continue
                 raise ValueError("Unresolved platform file context: "+path)
             try:
                 raw=value.value
