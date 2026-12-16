@@ -1915,6 +1915,55 @@ static int dm_restore(int fd)
 }
 #endif
 
+#ifdef GALWEAR_WEAR51_APEXD_APEX_ROOT
+#ifndef GALWEAR_WEAR51_APEXD_DM_RESTORE
+#error "APEX root experiment requires the independent DM restoration control"
+#endif
+/* Prepare only an empty, private tmpfs root. The original apexd, not this
+ * diagnostic, must create versioned mountpoints. Never mount a payload here. */
+static int apexd_apex_root(int fd)
+{
+    struct stat st;
+    struct statfs fs;
+    struct statvfs vfs;
+    int rc=0,saved=0;
+    if (!lstat("/apex",&st) || errno!=ENOENT) rc=1;
+    else if (mkdir("/apex",0755)) rc=2;
+    else if (label("/apex","u:object_r:apex_mnt_dir:s0")) rc=3;
+    else if (mount("tmpfs","/apex","tmpfs",MS_NOSUID|MS_NODEV,"mode=0755,size=4m")) rc=4;
+    else if (label("/apex","u:object_r:apex_mnt_dir:s0")) rc=5;
+    else if (statfs("/apex",&fs) || (unsigned long)fs.f_type!=0x01021994UL ||
+        statvfs("/apex",&vfs) || (vfs.f_flag&(ST_RDONLY|ST_NOSUID|ST_NODEV))!=(ST_NOSUID|ST_NODEV) ||
+        lstat("/apex",&st) || !S_ISDIR(st.st_mode) || st.st_uid || st.st_gid ||
+        (st.st_mode&07777)!=0755) rc=6;
+    else if (!lstat("/apex/com.android.runtime@1",&st) || errno!=ENOENT) rc=7;
+    if (rc) saved=errno;
+    if (!read_equals("/proc/self/attr/current","u:r:init:s0") ||
+        !read_equals("/sys/fs/selinux/enforce","1")) return 1;
+    char msg[160];
+    snprintf(msg,sizeof(msg),"r800-apexd-apex-root: setup-exit=%d errno=%d enforcing=1",rc,saved);
+    return emit(fd,msg);
+}
+
+static int apexd_apex_root_after(int fd)
+{
+    struct stat root,child;
+    char actual[128],msg[160];
+    int state=0,err=0,root_ok=0;
+    static const char context[]="u:object_r:apex_mnt_dir:s0";
+    if (!lstat("/apex",&root) && S_ISDIR(root.st_mode) &&
+        lgetxattr("/apex","security.selinux",actual,sizeof(actual))==(ssize_t)sizeof(context) &&
+        !memcmp(actual,context,sizeof(context))) root_ok=1;
+    if (lstat("/apex/com.android.runtime@1",&child)) {
+        if (errno!=ENOENT) { state=3; err=errno; }
+    } else if (root_ok && S_ISDIR(child.st_mode)) state=child.st_dev==root.st_dev?1:2;
+    else state=3;
+    if (!read_equals("/sys/fs/selinux/enforce","1")) return 1;
+    snprintf(msg,sizeof(msg),"r800-apexd-apex-root: post-root-label=%d child-state=%d errno=%d enforcing=1",root_ok,state,err);
+    return emit(fd,msg);
+}
+#endif
+
 #ifdef GALWEAR_WEAR51_APEXD_EXEC
 static int apexd_execution(int logfd)
 {
@@ -2056,7 +2105,13 @@ static int second_stage(const char *minor_arg,char *labels)
 #ifdef GALWEAR_WEAR51_APEXD_DM_RESTORE
     if (dm_restore(fd)) return 60;
 #endif
+#ifdef GALWEAR_WEAR51_APEXD_APEX_ROOT
+    if (apexd_apex_root(fd)) return 61;
+#endif
     if (apexd_execution(fd)) return 58;
+#ifdef GALWEAR_WEAR51_APEXD_APEX_ROOT
+    if (apexd_apex_root_after(fd)) return 62;
+#endif
 #endif
 #endif
 #ifdef GALWEAR_WEAR51_SM_PREREQUISITES
