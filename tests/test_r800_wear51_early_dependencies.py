@@ -564,3 +564,28 @@ class EarlyDependenciesTests(unittest.TestCase):
         for rows in ([loop,fork],[loop,fork,marker],[loop,marker,marker,fork]):
             with self.assertRaises(ValueError):
                 e.inspect_apexd_dm_restoration(b"\n".join(rows))
+
+
+    def test_apex_root_observation_is_not_payload_activation(self):
+        setup=b"r800-apexd-apex-root: setup-exit=0 errno=0 enforcing=1"
+        fork=b"r800-apexd-exec: fork=PASS target=/system/bin/apexd argument=--bootstrap"
+        end=b"r800-apexd-exec: observation-complete enforcing=1"
+        post=b"r800-apexd-apex-root: post-root-label=1 child-state=1 errno=0 enforcing=1"
+        rows=[setup,fork,end,post]
+        result=e.inspect_apexd_apex_root(b"\n".join(rows))
+        self.assertTrue(result["apex_root_prepared_verified"])
+        self.assertTrue(result["versioned_mountpoint_created_observed"])
+        self.assertEqual(result["versioned_mountpoint_state"],"directory_same_fs")
+        self.assertFalse(result["runtime_apex_mount_verified"])
+        result=e.inspect_apexd_apex_root(b"\n".join([setup,fork,end,post.replace(b"state=1",b"state=2")]))
+        self.assertEqual(result["versioned_mountpoint_state"],"directory_different_fs")
+        self.assertFalse(result["runtime_apex_mount_verified"])
+        result=e.inspect_apexd_apex_root(b"\n".join([setup.replace(b"exit=0 errno=0",b"exit=3 errno=13"),fork,end,
+            post.replace(b"label=1 child-state=1",b"label=0 child-state=0")]))
+        self.assertFalse(result["apex_root_prepared_verified"])
+        self.assertFalse(result["versioned_mountpoint_created_observed"])
+        for bad in ([setup,fork,end],[setup,fork,post,end],rows+[post],
+                    [setup.replace(b"errno=0",b"errno=13"),fork,end,post],
+                    [setup,fork,end,post.replace(b"label=1",b"label=0")]):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                e.inspect_apexd_apex_root(b"\n".join(bad))
