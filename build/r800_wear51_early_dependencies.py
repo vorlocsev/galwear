@@ -1491,7 +1491,31 @@ def inspect_apexd_dm_restoration(log):
             "apex_root_absent_before_apexd_verified":True}
 
 
-def experiment_apexd_execution(image,report,control,access,preflight,inventory,policy_root,inputs,scratch,source,scan=None,loop_build=None,loop_policy=None,dm_build=None,dm_policy=None):
+def inspect_apexd_apex_root(log):
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    markers=[line for line in lines if line.startswith(b"r800-apexd-apex-root:")]
+    fork=b"r800-apexd-exec: fork=PASS target=/system/bin/apexd argument=--bootstrap"
+    end=b"r800-apexd-exec: observation-complete enforcing=1"
+    if len(markers)!=2 or lines.count(fork)!=1 or lines.count(end)!=1:
+        raise ValueError("Missing or repeated APEX root evidence")
+    setup=re.fullmatch(rb"r800-apexd-apex-root: setup-exit=([0-7]) errno=([0-9]+) enforcing=1",markers[0])
+    post=re.fullmatch(rb"r800-apexd-apex-root: post-root-label=([01]) child-state=([0-3]) errno=([0-9]+) enforcing=1",markers[1])
+    if not setup or not post or not lines.index(markers[0])<lines.index(fork)<lines.index(end)<lines.index(markers[1]):
+        raise ValueError("Invalid APEX root observation order")
+    rc,err=map(int,setup.groups())
+    root,state,post_err=map(int,post.groups())
+    if (rc==0 and err or state in (1,2) and not root or state!=3 and post_err):
+        raise ValueError("Contradictory APEX root observation")
+    return {"apex_root_setup_exit":rc,"apex_root_setup_errno":err,
+            "apex_root_prepared_verified":rc==0,
+            "apex_root_label_after_apexd_verified":bool(root),
+            "versioned_mountpoint_state":("absent","directory_same_fs","directory_different_fs","indeterminate")[state],
+            "versioned_mountpoint_errno":post_err,
+            "versioned_mountpoint_created_observed":rc==0 and state in (1,2),
+            "runtime_apex_mount_verified":False}
+
+
+def experiment_apexd_execution(image,report,control,access,preflight,inventory,policy_root,inputs,scratch,source,scan=None,loop_build=None,loop_policy=None,dm_build=None,dm_policy=None,apex_root=False):
     import tempfile,subprocess
     from r800_graphics_donor_binding import checkout_sha
     from r800_wear51_policy_boot import verified_blob
@@ -1604,10 +1628,16 @@ def experiment_apexd_execution(image,report,control,access,preflight,inventory,p
                       *(("/dev/device-mapper","init",p) for p in ("open","read","write","ioctl"))}
             if not required<=observed:
                 raise ValueError("Original device mapper creation or ioctl rules missing")
+        if apex_root:
+            if (dm_policy is None or dm_policy.get("platform_labels",{}).get("/apex")!="u:object_r:apex_mnt_dir:s0"
+                    or dm_policy.get("dynamic_mountpoint_creation_label_verified") is not False
+                    or not {("/apex","init",p) for p in ("create","relabelto","mounton")}<=observed):
+                raise ValueError("Original APEX root policy preflight required")
         config=INIT_LIST_CONFIG.encode("ascii")
         if sha(config)!=control["bootstrap_linker_list"]["config_sha256"]:
             raise ValueError("Different diagnostic linker config")
-        pid1=inputs/("policy-pid1-apexd-dm-restore" if dm_policy is not None else
+        pid1=inputs/("policy-pid1-apexd-apex-root" if apex_root else
+                     "policy-pid1-apexd-dm-restore" if dm_policy is not None else
                      "policy-pid1-apexd-dm-probe" if dm_build is not None else
                      "policy-pid1-apexd-loop-restore" if loop_policy is not None else
                      "policy-pid1-apexd-loop" if loop_build is not None else "policy-pid1-apexd-exec")
@@ -1632,6 +1662,8 @@ def experiment_apexd_execution(image,report,control,access,preflight,inventory,p
                     markers.update(inspect_apexd_dm_transport(log.read_bytes()))
                 if dm_policy is not None:
                     markers.update(inspect_apexd_dm_restoration(log.read_bytes()))
+                if apex_root:
+                    markers.update(inspect_apexd_apex_root(log.read_bytes()))
             finally:
                 if log.is_file():
                     result["console_tail"]=log.read_bytes()[-16384:].decode("utf-8","replace")
@@ -1662,6 +1694,9 @@ def experiment_apexd_execution(image,report,control,access,preflight,inventory,p
             if dm_policy is not None:
                 result.update(status="VIRT_WEAR51_APEXD_DM_RESTORE_OBSERVATION_ONLY",
                               original_dm_node_label=dm_policy["platform_labels"]["/dev/device-mapper"])
+            if apex_root:
+                result.update(status="VIRT_WEAR51_APEXD_APEX_ROOT_OBSERVATION_ONLY",
+                              original_apex_root_label=dm_policy["platform_labels"]["/apex"])
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
     return result
