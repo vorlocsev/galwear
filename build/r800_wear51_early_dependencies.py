@@ -1472,7 +1472,26 @@ def inspect_apexd_dm_transport(log):
             "device_mapper_runtime_verified":False,"dm_verity_runtime_verified":False}
 
 
-def experiment_apexd_execution(image,report,control,access,preflight,inventory,policy_root,inputs,scratch,source,scan=None,loop_build=None,loop_policy=None,dm_build=None):
+def inspect_apexd_dm_restoration(log):
+    lines=log.replace(b"\r\n",b"\n").splitlines()
+    markers=[line for line in lines if line.startswith(b"r800-apexd-dm-restore:")]
+    loop=b"r800-apexd-loop-restore: ueventd-exit=0 enforcing=1"
+    fork=b"r800-apexd-exec: fork=PASS target=/system/bin/apexd argument=--bootstrap"
+    if len(markers)!=1 or lines.count(loop)!=1 or lines.count(fork)!=1:
+        raise ValueError("Missing or repeated device mapper restoration evidence")
+    match=re.fullmatch(rb"r800-apexd-dm-restore: ueventd-exit=([0-9]{1,3}) version-ok=([01]) version=([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4}) apex-root-absent=1 enforcing=1",markers[0])
+    if not match or not lines.index(loop)<lines.index(markers[0])<lines.index(fork):
+        raise ValueError("Invalid device mapper restoration evidence")
+    rc,ok,major,minor,patch=map(int,match.groups())
+    if rc not in (0,21,22,23,24,31,40,50,60,70) or (ok and (rc or major!=4)):
+        raise ValueError("Inconsistent device mapper version outcome")
+    return {"dm_ueventd_exit":rc,"dm_node_restored_verified":rc==0,
+            "dm_version_ioctl_verified":bool(ok),"dm_version":[major,minor,patch] if ok else None,
+            "device_mapper_runtime_verified":bool(ok),"dm_mapping_created_verified":False,
+            "apex_root_absent_before_apexd_verified":True}
+
+
+def experiment_apexd_execution(image,report,control,access,preflight,inventory,policy_root,inputs,scratch,source,scan=None,loop_build=None,loop_policy=None,dm_build=None,dm_policy=None):
     import tempfile,subprocess
     from r800_graphics_donor_binding import checkout_sha
     from r800_wear51_policy_boot import verified_blob
@@ -1572,10 +1591,24 @@ def experiment_apexd_execution(image,report,control,access,preflight,inventory,p
                     kpin==dm_control_pin or cfg.get("diagnostic_trace_only") is not False or
                     any(cfg.get(k)!=v for k,v in effective.items())):
                 raise ValueError("Device mapper variant effective config or kernel differs from build evidence")
+        if dm_policy is not None:
+            if (dm_build is None or dm_policy.get("status")!="ORIGINAL_DM_AND_APEX_MOUNTPOINT_POLICY_PREFLIGHT_ONLY" or
+                    dm_policy.get("source_sha")!=source or dm_policy.get("safe_to_flash") is not False or
+                    dm_policy.get("policy_sha256")!=sha(policy) or
+                    dm_policy.get("platform_file_contexts_sha256")!=verified_console_context(inventory,policy_root)["platform_file_contexts_sha256"] or
+                    dm_policy.get("platform_labels",{}).get("/dev/device-mapper")!="u:object_r:dm_device:s0"):
+                raise ValueError("Same-head original device mapper policy required")
+            observed={(r["path"],r["source"],r["permission"]) for r in dm_policy["checks"]
+                      if r["unconditional_rule_observed"] is True}
+            required={("/dev/device-mapper","ueventd","create"),
+                      *(("/dev/device-mapper","init",p) for p in ("open","read","write","ioctl"))}
+            if not required<=observed:
+                raise ValueError("Original device mapper creation or ioctl rules missing")
         config=INIT_LIST_CONFIG.encode("ascii")
         if sha(config)!=control["bootstrap_linker_list"]["config_sha256"]:
             raise ValueError("Different diagnostic linker config")
-        pid1=inputs/("policy-pid1-apexd-dm-probe" if dm_build is not None else
+        pid1=inputs/("policy-pid1-apexd-dm-restore" if dm_policy is not None else
+                     "policy-pid1-apexd-dm-probe" if dm_build is not None else
                      "policy-pid1-apexd-loop-restore" if loop_policy is not None else
                      "policy-pid1-apexd-loop" if loop_build is not None else "policy-pid1-apexd-exec")
         archive,init_sha=make_archive(pid1/"init",pid1/"initramfs-evidence.json",policy,
@@ -1597,6 +1630,8 @@ def experiment_apexd_execution(image,report,control,access,preflight,inventory,p
                     markers.update(inspect_apexd_loop_restoration(log.read_bytes()))
                 if dm_build is not None:
                     markers.update(inspect_apexd_dm_transport(log.read_bytes()))
+                if dm_policy is not None:
+                    markers.update(inspect_apexd_dm_restoration(log.read_bytes()))
             finally:
                 if log.is_file():
                     result["console_tail"]=log.read_bytes()[-16384:].decode("utf-8","replace")
@@ -1624,6 +1659,9 @@ def experiment_apexd_execution(image,report,control,access,preflight,inventory,p
             if dm_build is not None:
                 result.update(status="VIRT_WEAR51_APEXD_DM_TRANSPORT_OBSERVATION_ONLY",
                               dm_control_kernel_sha256=dm_control_pin)
+            if dm_policy is not None:
+                result.update(status="VIRT_WEAR51_APEXD_DM_RESTORE_OBSERVATION_ONLY",
+                              original_dm_node_label=dm_policy["platform_labels"]["/dev/device-mapper"])
     except (OSError,ValueError,TypeError,KeyError,RuntimeError,subprocess.SubprocessError) as exc:
         result["reason"]=str(exc)
     return result
