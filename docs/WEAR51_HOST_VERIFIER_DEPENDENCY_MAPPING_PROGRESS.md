@@ -62,7 +62,7 @@ Both files are pinned to `android-platform-15.0.0_r22`. This closes the defining
 
 The exact r22 `init/Android.bp` shows:
 - `init_host_defaults` contributes static `libbase`, `libselinux`, `libpropertyinfoserializer`, `libpropertyinfoparser`, whole-static `libcap`, and shared `libcutils`, `liblog`, `libprocessgroup`, `libprotobuf-cpp-lite`.
-- `host_init_verifier` adds `libhidl-gen-utils` and `libhidlmetadata) in its own `shared_libs` block; these two are not inherited from `init_host_defaults`.
+- `host_init_verifier` adds `libhidl-gen-utils` and `libhidlmetadata` in its own `shared_libs` block; these two are not inherited from `init_host_defaults`.
 - The verifier source list is `check_builtins.cpp`, `host_import_parser.cpp`, `host_init_verifier.cpp`, `interface_utils.cpp`, plus `init_common_sources`.
 - `generated_stub_builtin_function_map` is a local genrule using `host_builtin_map.py`, `builtins.cpp`, and `check_builtins.cpp`.
 
