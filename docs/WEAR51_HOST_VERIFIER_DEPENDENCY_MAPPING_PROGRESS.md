@@ -29,9 +29,9 @@ The exact `init_common_sources` list includes the parser, action/service model, 
 | `host_init_verifier` and `generated_stub_builtin_function_map` | `system/core/init/Android.bp`, exact r22 blob above | Confirmed: `platform/system/core` |
 | `libhidl-gen-utils` | `platform/system/tools/hidl/utils/Android.bp`, blob `ef69803dc27a326ed0be794666ed574484714586` | Provider project confirmed; recursive closure incomplete |
 | `libhidlmetadata` | `platform/system/tools/hidl/metadata/Android.bp`, blob `0f4399b25dddff7d246e2a18444f35e71a1cec14` | Provider project confirmed; generated input closure incomplete |
-| `libpropertyinfoserializer` | Not yet matched to an exact r22 defining module | Unresolved |
-| `libpropertyinfoparser` | Not yet matched to an exact r22 defining module | Unresolved |
-| `generated_android_ids` | Referenced by target, defining module not yet identified | Unresolved |
+| `libpropertyinfoserializer` | `system/core/property_service/libpropertyinfoserializer/Android.bp`, r22 blob `f260450d931d7da6fa857edb42062ae534500987` | Provider project confirmed; direct static deps `libbase`, `libpropertyinfoparser`; recursive closure incomplete |
+| `libpropertyinfoparser` | `system/core/property_service/libpropertyinfoparser/Android.bp`, r22 blob `b4a16d38f6e01214029718612eb0d4fbaac02a60` | Provider project confirmed; host-supported static library; source `property_info_parser.cpp`; bionic target adds `libc_headers` |
+| `generated_android_ids` | `platform/bionic/libc/Android.bp`, r22 blob `943d41fba5febddb023cb1d03c9534c6cd8fafb4` | Generator confirmed; input `:android_filesystem_config_header`, tool `fs_config_generator`, output `generated_android_ids.h`; input/tool providers still to trace |
 | `libbase`, `libselinux`, `libcap`, `libcutils`, `liblog`, `libprocessgroup`, `libprotobuf-cpp-lite` | Known module names, exact r22 defining files and recursive project closure not yet recorded in this inventory | Unresolved for closure |
 
 The r22 `system/tools/hidl/Android.bp` declares host HIDL generator modules and references `libhidl-gen-utils`. The nested `utils/Android.bp` and `metadata/Android.bp` establish the concrete provider paths for the two HIDL libraries. The generator input closure for metadata remains incomplete.
@@ -133,3 +133,17 @@ The branch HEAD was checked through the GitHub branch ref and resolved to `1dd7a
 | SM-R800 integrated regression and HAL compile (NON-RELEASE) | 50074051585 | success |
 
 This is an exact-HEAD CI snapshot only. It does not close the `host_init_verifier` Soong dependency graph, prove a full Wear OS image build, authorize flashing, or constitute physical SM-R800 validation. The project remains NON-RELEASE and `safe_to_flash=false`.
+
+## Newly closed provider mapping — exact r22
+
+The exact r22 Gitiles trees and module files now confirm the following:
+
+| Module | Exact defining file / blob | Confirmed target-relevant details |
+|---|---|---|
+| `libpropertyinfoparser` | `system/core/property_service/libpropertyinfoparser/Android.bp`, `b4a16d38f6e01214029718612eb0d4fbaac02a60` | `cc_library_static`, `host_supported: true`, source `property_info_parser.cpp`, exported `include`; Bionic target selects `libc_headers` and no system shared libs |
+| `libpropertyinfoserializer` | `system/core/property_service/libpropertyinfoserializer/Android.bp`, `f260450d931d7da6fa857edb42062ae534500987` | host-supported defaults; static dependencies `libbase` and `libpropertyinfoparser`; sources `property_info_file.cpp`, `property_info_serializer.cpp`, `trie_builder.cpp`, `trie_serializer.cpp` |
+| `generated_android_ids` | `platform/bionic/libc/Android.bp`, `943d41fba5febddb023cb1d03c9534c6cd8fafb4` | genrule emits `generated_android_ids.h`; input is `:android_filesystem_config_header`; tool is `fs_config_generator`; command uses `aidarray` mode |
+
+This establishes that `generated_android_ids` is provided by `platform/bionic`, not `system/core`. Its complete generation closure is still open: locate the exact r22 providers for `android_filesystem_config_header` and `fs_config_generator`, then trace their source/header/tool dependencies.
+
+For the property libraries, both providers are in the same manifest project `platform/system/core`; the serializer directly adds `libbase` and `libpropertyinfoparser`. The parser's host build path and recursive `libc_headers` closure still need to be accounted for. These provider mappings do not close the overall verifier dependency graph.
