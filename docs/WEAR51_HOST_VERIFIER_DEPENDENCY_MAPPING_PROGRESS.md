@@ -74,6 +74,32 @@ The exact `generated_android_ids` provider is still unresolved. Do not infer it 
 - Recursive dependency closure for `libbase`, `libselinux`, `libcap`, `libcutils`, `liblog`, `libprocessgroup`, and `libprotobuf-cpp-lite`.
 - Exact project manifest mapping and minimal host build environment.
 
+
+## Host target scope correction
+
+The exact r22 target definition has been rechecked at lines 577–648 of `system/core/init/Android.bp` (blob `ed19b4b865d0a61fabafe5257c155d5ed5744c1e`).
+
+For `host_init_verifier`, the target's effective source list is exactly:
+- `check_builtins.cpp`
+- `host_import_parser.cpp`
+- `host_init_verifier.cpp`
+- `interface_utils.cpp`
+- `init_common_sources` (including `subcontext.proto`)
+
+It does **not** inherit the device `init_defaults` source/dependency set. Do not include the broad device `init_defaults` closure in a minimal verifier manifest merely because the same file defines it.
+
+The effective host dependency sets are:
+- static: `libbase`, `libselinux`, `libpropertyinfoserializer`, `libpropertyinfoparser`;
+- whole-static: `libcap`;
+- shared: `libcutils`, `liblog`, `libprocessgroup`, `libprotobuf-cpp-lite`, plus target-local `libhidl-gen-utils` and `libhidlmetadata`;
+- generated headers: `generated_android_ids` and `generated_stub_builtin_function_map`.
+
+This is a target-specific graph boundary, not a complete dependency closure. Definitions/providers for the property modules and `generated_android_ids`, plus recursive dependencies of all direct modules, remain open.
+
+## Manifest/tag identity caution
+
+The manifest tag `android-platform-15.0.0_r22` resolves to manifest commit `af712179ac8b8eb370b78007f58c8fe264ad2726`. The HIDL project uses `android-platform-15.0.0_r22`; the system/core target file is pinned at `android-15.0.0_r22`. Keep these exact project tag names distinct when reproducing the source snapshot.
+
 ## Safety boundary
 
 No repo sync, Soong build, factory image mount/write, init action execution, service start, or physical SM-R800 access was performed. SELinux policy remains unchanged. `safe_to_flash=false` remains mandatory.
