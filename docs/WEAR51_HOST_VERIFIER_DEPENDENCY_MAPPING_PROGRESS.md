@@ -117,3 +117,19 @@ No repo sync, Soong build, factory image mount/write, init action execution, ser
 - `system/core/init/Android.bp`: https://android.googlesource.com/platform/system/core/+/refs/tags/android-15.0.0_r22/init/Android.bp
 - `system/tools/hidl/Android.bp`: https://android.googlesource.com/platform/system/tools/hidl/+/refs/tags/android-platform-15.0.0_r22/Android.bp
 - Manifest tag: https://android.googlesource.com/platform/manifest/+/refs/tags/android-platform-15.0.0_r22
+
+## Exact-head CI snapshot — 2026-12-17
+
+The branch HEAD was checked through the GitHub branch ref and resolved to `1dd7a217194332bc2a176bacae83010e3874f283`. A push-event workflow lookup for that exact SHA returned seven completed successful runs:
+
+| Workflow | Run ID | Result |
+|---|---:|---|
+| GalWear CI run discovery (metadata only) | 50074056964 | success |
+| SM-R800 integrated offline validation | 50074051611 | success |
+| SM-R800 kernel patch/source preflight (read-only) | 50074052531 | success |
+| SM-R800 offline recovery-readiness safety | 50074051506 | success |
+| SM-R800 release provenance checks (offline) | 50074051815 | success |
+| SM-R800 kernel suspend/read-only telemetry checks | 50074051531 | success |
+| SM-R800 integrated regression and HAL compile (NON-RELEASE) | 50074051585 | success |
+
+This is an exact-HEAD CI snapshot only. It does not close the `host_init_verifier` Soong dependency graph, prove a full Wear OS image build, authorize flashing, or constitute physical SM-R800 validation. The project remains NON-RELEASE and `safe_to_flash=false`.
