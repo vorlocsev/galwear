@@ -147,3 +147,16 @@ The exact r22 Gitiles trees and module files now confirm the following:
 This establishes that `generated_android_ids` is provided by `platform/bionic`, not `system/core`. Its complete generation closure is still open: locate the exact r22 providers for `android_filesystem_config_header` and `fs_config_generator`, then trace their source/header/tool dependencies.
 
 For the property libraries, both providers are in the same manifest project `platform/system/core`; the serializer directly adds `libbase` and `libpropertyinfoparser`. The parser's host build path and recursive `libc_headers` closure still need to be accounted for. These provider mappings do not close the overall verifier dependency graph.
+
+
+## Exact r22 Android IDs header provider — 2026-12-18
+
+The manifest tag `android-platform-15.0.0_r22` resolves `platform/system/core` to commit `8a6fdb1054ceed4b7f55e225b56d6d46110a776f`. At that exact commit, `libcutils/Android.bp` has blob `e2975813ced1d6219030ce58f01b1d80eab038cc` and defines:
+
+- `filegroup { name: "android_filesystem_config_header", srcs: ["include/private/android_filesystem_config.h"] }`
+- The filegroup therefore contributes exactly `libcutils/include/private/android_filesystem_config.h` from the `platform/system/core` project.
+- The exact header blob is `ea61cc2a74070ef6f9c30d5024d4a2e2ae2c97b2`. It contains platform `AID_*` definitions and has no `#include` directives, so the header itself adds no transitive header inputs.
+
+This closes the r22 provider and source-file mapping for `android_filesystem_config_header`. It does **not** close the generator side: the exact r22 `platform/build/tools/fs_config/Android.bp` and `fs_config_generator.py` still need their own pinned blob identities and dependency review. Do not treat the currently indexed `master` definition as an r22 substitute.
+
+Safety boundary unchanged: source inspection only; no repo sync/build, image modification, init execution, device access, flashing, or release. `NON-RELEASE`; `safe_to_flash=false`.
