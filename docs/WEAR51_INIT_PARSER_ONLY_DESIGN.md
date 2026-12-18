@@ -50,3 +50,23 @@ Required evidence fields:
 This test does not execute `apexd-bootstrap`, run `perform_apex_config`, mount/activate APEX packages, start zygote, validate linker namespaces, or establish physical-device compatibility. Those require separate, gated evidence after parser registration and dependency resolution.
 
 Current state remains blocked until this harness is implemented, built against the pinned AOSP source, and run against the exact factory RC set. Existing lexical scans and boot-log observations must not be relabeled as parser verification.
+
+## Pinned Android 15 r22 import semantics
+
+The parser-only harness must model the behavior documented by the exact `android-15.0.0_r22` `platform/system/core` source tree, not a generic line scanner:
+
+- The initial file is `/system/etc/init/hw/init.rc`, unless the boot-time `ro.boot.init_rc` selection is present and evidenced by the factory boot configuration. Do not infer this property from a different partition or from a later runtime observation.
+- Imports in a file are processed recursively after that file is parsed.
+- A directory import parses that directory's direct contents as config files; it does not recurse into nested directories.
+- After the primary init file and its recursive imports, init processes the direct contents of `/system/etc/init/` in alphabetical order, then repeats the directory phase for `/system_ext/etc/init/`, `/vendor/etc/init/`, `/odm/etc/init/`, and `/product/etc/init/`. Imports from each file are recursively handled before moving to the next file.
+- Property-expanded paths such as `${ro.hardware}` must be resolved only from a provenance-recorded property map. A missing, conflicting, or ambiguous property value leaves the closure unresolved.
+- The legacy `mount_all` import mechanism is deprecated and is not an acceptable substitute for the Android 15 first-stage/second-stage import sequence.
+- APEX-contained init files under `/apex/*/etc/*rc` belong to a later APEX activation phase. Their presence must not be used to claim that the pre-activation `apexd-bootstrap` service was registered by the initial factory RC import closure.
+
+Exact reference identity:
+- `platform/manifest` tag: `android-platform-15.0.0_r22`
+- manifest commit: `af712179ac8b8eb370b78007f58c8fe264ad2726`
+- `platform/system/core` tag: `android-15.0.0_r22`
+- `init/` source tree: `966088c6e10aa68c05f9b1b55e1c1b27f8b650b0`
+
+These semantics constrain the graph audit; they do not prove the R800 factory image uses the same layout or that any imported service is executable. The factory image's actual paths, inode types, hashes, SELinux labels, and boot properties remain mandatory inputs.
