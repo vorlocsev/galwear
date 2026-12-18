@@ -70,3 +70,18 @@ Exact reference identity:
 - `init/` source tree: `966088c6e10aa68c05f9b1b55e1c1b27f8b650b0`
 
 These semantics constrain the graph audit; they do not prove the R800 factory image uses the same layout or that any imported service is executable. The factory image's actual paths, inode types, hashes, SELinux labels, and boot properties remain mandatory inputs.
+
+
+## Pinned r22 host parser build candidate
+
+The exact r22 `init/Android.bp` (blob `ed19b4b865d0a61fabafe5257c155d5ed5744c1e`) exposes a better host-side base than adapting `host_init_verifier`:
+
+- `init_common_sources` includes the upstream parser, import, service, action, service-list, and action-manager implementation files.
+- `libinit_host` is a `cc_library_host_static` built from `noop_builtins.cpp` plus `init_common_sources`. It generates `noop_builtin_function_map` and exports the init include directory.
+- The library inherits `init_host_defaults`: static `libbase`, `libselinux`, `libpropertyinfoserializer`, `libpropertyinfoparser`; whole-static `libcap`; shared `libcutils`, `liblog`, `libprocessgroup`, `libprotobuf-cpp-lite`; protobuf lite mode.
+- Its Soong visibility is restricted to `//system/apex/tools`. A small harness target should therefore be placed in that allowed package (or the pinned build definition must be deliberately and explicitly changed); do not widen visibility silently.
+- The separate `host_init_verifier` binary is a build-time verifier with command keyword/arity and service-option checks. It is not itself proof that the required runtime import graph and service registration have been reconstructed from the factory image.
+
+The `ActionManager` API in the pinned r22 source exposes queue and execution operations. The harness must use it only as a storage/registration owner: no `Queue*` method, no `ExecuteOneCommand`, and no event loop. The service list is likewise inspected after parsing only; no service start/control method is permitted.
+
+This is now the preferred implementation candidate, not an implementation result. The exact `noop_builtins.cpp` source body, the allowed-package harness integration, host test wiring, and complete transitive Soong dependency closure still need source-level verification before code is written. No harness has been built or run.
