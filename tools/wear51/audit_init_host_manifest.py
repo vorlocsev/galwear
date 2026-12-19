@@ -26,6 +26,27 @@ VERIFIED_PROJECT_PINS = {
     "external/pcre": "22dc650d8ae982c6770746019a6f94af92b0f024",
 }
 
+# Additional peeled tag targets observed directly from Google in GitHub
+# Actions run 50543070402, job 155955078008 (2026-12-19).
+# These are not independently verified commit objects or a resolved manifest.
+OBSERVED_PROJECT_PINS = {
+    "build/blueprint": "1fa6dee971e1612fa5cc0aa5ca2d35a22e2c34a3",
+    "build/make": "9ebd801cfa66227660c8441e0b5767cd117f19ac",
+    "build/release": "fbad0c3e31f2a037e01db6279fac63a19ff7655d",
+    "build/soong": "333d2b3687b3a337dbcca9d65000bca186795e39",
+    "external/fmtlib": "5c90c05cd622c0a81b57953a4d343e0e489f2e08",
+    "external/googletest": "481dde660366d6f317d242b6974ef1b20adb843c",
+    "external/jsoncpp": "4484440890e2bc6e07362b4feaf15601abfe0071",
+    "external/zlib": "86ee64e75fa5f8bce2c8c356138035642429cd05",
+    "prebuilts/build-tools": "cda5da8d549138a6648c5ee6d7a49cf8f4a657be",
+    "prebuilts/clang/host/linux-x86": "96266255abde668f1bf100bf2c47363b96b7a21e",
+    "prebuilts/go/linux-x86": "ca01d12c22a71f397e6c9e8a1049253faf90ed6f",
+    "prebuilts/jdk/jdk21": "ebc610a5337cd3f144943573ca01f072cc416182",
+    "system/libbase": "8f0ba417480079999ba552f1087ae592091b9d02",
+    "system/logging": "598139dc91b21518d67c408eaea2644226490971",
+}
+ALL_PROJECT_PINS = {**OBSERVED_PROJECT_PINS, **VERIFIED_PROJECT_PINS}
+
 # Candidate owners to confirm against the pinned manifest. Direct library
 # names are evidenced by system/core/init/Android.bp at android-15.0.0_r22;
 # exact transitive owners and build-tool closure are not yet verified.
@@ -108,18 +129,19 @@ def audit(xml):
     for seed, roles in sorted(SEEDS.items()):
         candidates = [p for p in projects if seed == p or seed.startswith(p + "/")]
         owner = max(candidates, key=len) if candidates else None
-        pin = VERIFIED_PROJECT_PINS.get(owner)
+        pin = ALL_PROJECT_PINS.get(owner)
         revision = projects[owner]["revision"] if owner else None
         pin_status = ("MISSING" if owner is None else
                       "UNVERIFIED" if pin is None else
-                      "MATCH" if revision == pin else "MISMATCH")
+                      "MISMATCH" if revision != pin else
+                      "MATCH" if owner in VERIFIED_PROJECT_PINS else "OBSERVED_MATCH")
         rows.append({
             "candidate_path": seed, "roles": roles, "owner": owner,
             "project": projects.get(owner), "path_found": owner is not None,
             "expected_25q1_revision": pin, "revision_status": pin_status,
         })
     # Check exact known project paths even when a nested project owns a seed.
-    mismatches = sorted(p for p, pin in VERIFIED_PROJECT_PINS.items()
+    mismatches = sorted(p for p, pin in ALL_PROJECT_PINS.items()
                         if p in projects and projects[p]["revision"] != pin)
     unverified = sorted({r["owner"] for r in rows if r["revision_status"] == "UNVERIFIED"})
     return {
@@ -129,6 +151,10 @@ def audit(xml):
         "baseline_default_xml_blob": BASELINE_DEFAULT_XML_BLOB,
         "known_25q1_pin_mismatches": mismatches,
         "unverified_project_paths": unverified,
+        "observed_only_project_paths": sorted(OBSERVED_PROJECT_PINS),
+        "tag_inventory_run_id": 50543070402,
+        "tag_inventory_job_id": 155955078008,
+        "object_types_verified": False,
         "build_lock_ready": False,
         "manifest_projects": len(projects),
         "seed_paths": rows,
