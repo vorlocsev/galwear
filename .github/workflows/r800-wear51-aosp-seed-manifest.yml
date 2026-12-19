@@ -1,0 +1,150 @@
+name: SM-R800 Wear 5.1 AOSP seed manifest preflight (NON-RELEASE)
+
+on:
+  push:
+    branches:
+      - development/r800-integration-20261127
+    paths:
+      - 'tools/wear51/manifests/host-init-seed-25q1.xml'
+      - 'tools/wear51/audit_init_host_manifest.py'
+      - '.github/workflows/r800-wear51-aosp-seed-manifest.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  seed-preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compare seed to exact upstream manifest and observed pins
+        run: |
+          python3 - <<'PY'
+          import base64
+          import hashlib
+          import json
+          from pathlib import Path
+          import sys
+          import urllib.request
+          import xml.etree.ElementTree as ET
+
+          sys.path.insert(0, "tools/wear51")
+          import audit_init_host_manifest as audit
+
+          def require(ok, msg):
+              if not ok:
+                  raise RuntimeError(msg)
+
+          tag_ref = "refs/tags/" + audit.BASELINE_TAG
+          url = ("https://android.googlesource.com/platform/manifest/+/"
+                 + audit.BASELINE_MANIFEST_COMMIT + "/default.xml?format=TEXT")
+          with urllib.request.urlopen(url, timeout=45) as response:
+              upstream = base64.b64decode(response.read())
+          require(hashlib.sha1(b"blob " + str(len(upstream)).encode() + b"\0" +
+                               upstream).hexdigest() == audit.BASELINE_DEFAULT_XML_BLOB,
+                  "upstream manifest blob mismatch")
+          original = ET.fromstring(upstream)
+          candidate_bytes = Path("tools/wear51/manifests/host-init-seed-25q1.xml").read_bytes()
+          candidate = ET.fromstring(candidate_bytes)
+          require(original.tag == candidate.tag == "manifest", "wrong root")
+          require(original.find("default").get("revision") == tag_ref,
+                  "upstream release mismatch")
+          require(all(e.tag in ("remote", "default", "project") for e in candidate),
+                  "unexpected manifest directive")
+          require(len(candidate.findall("remote")) == len(candidate.findall("default")) == 1,
+                  "unexpected remote/default count")
+          require(candidate.find("remote").attrib == {
+                  "name": "aosp", "fetch": "https://android.googlesource.com/"},
+                  "unexpected remote")
+          require(candidate.find("default").attrib == {
+                  "remote": "aosp", "revision": tag_ref, "sync-j": "2"},
+                  "unexpected defaults")
+          orig = {e.get("path", e.get("name")): e for e in original.findall("project")}
+          projects = candidate.findall("project")
+          paths = [e.get("path") for e in projects]
+          require(len(paths) == len(set(paths)) == 19, "wrong or duplicate project count")
+          require(set(paths) == set(audit.ALL_PROJECT_PINS), "pin inventory mismatch")
+          links = 0
+          def shape(element):
+              return (element.tag, dict(element.attrib),
+                      (element.text or "").strip(), [shape(c) for c in element])
+          for element in projects:
+              path = element.get("path")
+              source = orig[path]
+              expected = dict(source.attrib)
+              require(not any(key in expected for key in ("revision", "remote", "upstream")),
+                      "unexpected upstream per-project revision/remote")
+              expected.update(revision=audit.ALL_PROJECT_PINS[path], upstream=tag_ref)
+              require(element.attrib == expected, "project attributes mismatch: " + path)
+              require([shape(c) for c in element] == [shape(c) for c in source],
+                      "upstream project directives mismatch: " + path)
+              links += len(element.findall("linkfile"))
+          require(links == 8, "linkfile count mismatch")
+          print(json.dumps({"status": "SEED_MANIFEST_STRUCTURE_VERIFIED",
+                            "projects": len(paths), "linkfiles": links,
+                            "upstream_manifest_blob": audit.BASELINE_DEFAULT_XML_BLOB,
+                            "candidate_sha256": hashlib.sha256(candidate_bytes).hexdigest(),
+                            "dependency_closure_verified": False,
+                            "build_lock_ready": False, "safe_to_flash": False},
+                           indent=2, sort_keys=True))
+          PY
+      - name: Shallow fetch two exact source tags and verify Git objects
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d "$RUNNER_TEMP/galwear-seed.XXXXXX")"
+          trap 'rm -rf -- "$root"' EXIT
+          export GIT_CONFIG_NOSYSTEM=1
+          export GIT_CONFIG_GLOBAL=/dev/null
+          python3 - "$root" <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+
+          sys.path.insert(0, "tools/wear51")
+          import audit_init_host_manifest as audit
+
+          root = Path(sys.argv[1])
+          tag = "refs/tags/" + audit.BASELINE_TAG
+          targets = [
+              ("system/core", "platform/system/core"),
+              ("build/blueprint", "platform/build/blueprint"),
+          ]
+          rows = []
+          def git(path, *args, timeout=180):
+              return subprocess.check_output(
+                  ["git", "-C", str(path), "-c", "http.followRedirects=false", *args],
+                  text=True, timeout=timeout).strip()
+
+          for path, project in targets:
+              dest = root / path
+              dest.mkdir(parents=True)
+              git(dest, "init", "-q")
+              git(dest, "fetch", "--depth=1", "--no-tags",
+                  "https://android.googlesource.com/" + project, tag)
+              sha = git(dest, "rev-parse", "FETCH_HEAD^{commit}")
+              if sha != audit.ALL_PROJECT_PINS[path] or git(dest, "cat-file", "-t", sha) != "commit":
+                  raise RuntimeError("unexpected fetched commit: " + path)
+              row = {"path": path, "commit": sha, "object_type": "commit"}
+              if path == "system/core":
+                  init_tree = git(dest, "rev-parse", sha + ":init")
+                  init_bp = git(dest, "rev-parse", sha + ":init/Android.bp")
+                  if init_tree != "966088c6e10aa68c05f9b1b55e1c1b27f8b650b0":
+                      raise RuntimeError("init tree mismatch")
+                  if init_bp != "ed19b4b865d0a61fabafe5257c155d5ed5744c1e":
+                      raise RuntimeError("init build definition mismatch")
+                  row.update(init_tree=init_tree, init_android_bp=init_bp)
+              rows.append(row)
+          print(json.dumps({"status": "TWO_SOURCE_OBJECTS_VERIFIED",
+                            "rows": rows, "full_repo_sync": False,
+                            "dependency_closure_verified": False,
+                            "build_executed": False, "build_lock_ready": False,
+                            "safe_to_flash": False}, indent=2, sort_keys=True))
+          PY
