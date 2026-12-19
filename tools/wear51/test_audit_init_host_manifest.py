@@ -91,11 +91,30 @@ class ManifestAuditTests(unittest.TestCase):
         self.assertFalse(result["build_lock_ready"])
 
     def test_unverified_project_never_claims_match(self):
-        result = audit.audit(manifest("external/jsoncpp"))
-        row = next(r for r in result["seed_paths"] if r["candidate_path"] == "external/jsoncpp")
+        with patch.object(audit, "SEEDS", {"external/synthetic": ["x"]}):
+            result = audit.audit(manifest("external/synthetic"))
+        row = result["seed_paths"][0]
         self.assertEqual("UNVERIFIED", row["revision_status"])
         self.assertIsNone(row["expected_25q1_revision"])
-        self.assertIn("external/jsoncpp", result["unverified_project_paths"])
+        self.assertIn("external/synthetic", result["unverified_project_paths"])
+
+    def test_observed_tag_match_is_not_independent_verification(self):
+        root = ET.fromstring(manifest("build/soong"))
+        root.find("project").set("revision", audit.OBSERVED_PROJECT_PINS["build/soong"])
+        result = audit.audit(ET.tostring(root))
+        row = next(r for r in result["seed_paths"] if r["candidate_path"] == "build/soong")
+        self.assertEqual("OBSERVED_MATCH", row["revision_status"])
+        self.assertFalse(result["object_types_verified"])
+        self.assertFalse(result["build_lock_ready"])
+
+    def test_observed_tag_mismatch_is_blocked(self):
+        result = audit.audit(manifest("build/soong"))
+        self.assertEqual("BLOCKED_PIN_MISMATCH", result["status"])
+        self.assertEqual(["build/soong"], result["known_25q1_pin_mismatches"])
+
+    def test_inventory_contains_all_nineteen_project_targets(self):
+        self.assertEqual(19, len(audit.ALL_PROJECT_PINS))
+        self.assertEqual(set(), set(audit.OBSERVED_PROJECT_PINS) & set(audit.VERIFIED_PROJECT_PINS))
 
     def test_bad_xml(self):
         with self.assertRaises(ET.ParseError):
