@@ -1,0 +1,32 @@
+name: SM-R800 Wear 5.1 init staging regression (NON-RELEASE)
+
+on:
+  push:
+    branches:
+      - development/r800-integration-20261127
+    paths:
+      - 'tools/wear51/prepare_init_parser_smoke.py'
+      - 'tools/wear51/init_parser_smoke_candidate.cpp'
+      - 'tools/wear51/test_prepare_init_parser_smoke.py'
+      - '.github/workflows/r800-wear51-init-staging.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  staging-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile Python staging and test modules
+        run: python3 -m py_compile tools/wear51/prepare_init_parser_smoke.py tools/wear51/test_prepare_init_parser_smoke.py
+      - name: Run synthetic Git staging tests
+        run: python3 -m unittest discover -s tools/wear51 -p test_prepare_init_parser_smoke.py -v
+      - name: Evidence boundary
+        run: |
+          echo 'Synthetic Git fixtures only; no AOSP build, C++ test execution, factory parse, device run or flash readiness.'
+          echo 'safe_to_flash=false'
