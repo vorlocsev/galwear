@@ -15,13 +15,27 @@ import xml.etree.ElementTree as ET
 # names are evidenced by system/core/init/Android.bp at android-15.0.0_r22;
 # exact transitive owners and build-tool closure are not yet verified.
 SEEDS = {
-    "system/core": ["libinit_host", "libcutils", "libprocessgroup (candidate)"],
+    # r22 definitions inspected in aosp-mirror/platform_system_core:
+    # init/Android.bp: ed19b4b865d0a61fabafe5257c155d5ed5744c1e
+    # libcutils/Android.bp: ec9b754931eece956ecc80a23b092c2c69e529d9
+    # libprocessgroup/Android.bp: 1e76e766fc4249305c1480b4f7813268c6b87a81
+    # libprocessgroup/util/Android.bp: 1c74d4ed52e169ab0e8f364cc96bf634ff1c0f73
+    # property_service/libpropertyinfoserializer/Android.bp: f260450d931d7da6fa857edb42062ae534500987
+    # property_service/libpropertyinfoparser/Android.bp: b4a16d38f6e01214029718612eb0d4fbaac02a60
+    "system/core": ["libinit_host"],
+    "system/core/libcutils": ["libcutils", "libcutils_sockets", "libcutils_headers"],
+    "system/core/libprocessgroup": ["libprocessgroup", "libprocessgroup_headers"],
+    "system/core/libprocessgroup/util": ["libprocessgroup_util"],
+    # Both processgroup libraries declare libjsoncpp. Its exact r22
+    # definition and project owner have not yet been fetched.
+    "external/jsoncpp": ["libjsoncpp (candidate owner)"],
     "system/libbase": ["libbase"],
     "system/logging": ["liblog"],
     "external/selinux": ["libselinux"],
     "external/libcap": ["libcap"],
     "external/protobuf": ["libprotobuf-cpp-lite", "protoc"],
-    "system/core/property_service": ["libpropertyinfoserializer", "libpropertyinfoparser"],
+    "system/core/property_service/libpropertyinfoserializer": ["libpropertyinfoserializer"],
+    "system/core/property_service/libpropertyinfoparser": ["libpropertyinfoparser"],
     "external/googletest": ["GoogleTest"],
     "build/make": ["build configuration"],
     "build/soong": ["Soong"],
