@@ -62,6 +62,8 @@ jobs:
               "build/make", "build/soong", "build/blueprint", "build/release",
               "prebuilts/go/linux-x86", "external/golang-protobuf",
               "external/starlark-go", "prebuilts/bazel/common",
+              # Blueprint bootstrap requires go-cmp from golang-protobuf/Android.gen.bp.
+              "external/go-cmp",
               "prebuilts/build-tools", "prebuilts/jdk/jdk21", "system/core",
               # aosp_arm64 inherits gsi_release.mk: PRODUCT_EXTRA_VNDK_VERSIONS 30–34.
               # Fetch original snapshots, not placeholder Android.bp files.
@@ -88,9 +90,11 @@ jobs:
               "prebuilts/vndk/v32": "e1ba8043f8368220b412c18ee8392850ab009aae",
               "prebuilts/vndk/v33": "d79ad875113d34c9665a65b8a33dcf7a4fb7dcf1",
               "prebuilts/vndk/v34": "c8a125b446f5bb1e6a1ef0816f429f95508d74db",
+              # Verified detached checkout in run 50547342895.
+              "toolchain/pgo-profiles": "9cb1bd80a1c19d9e545b00c0767d354ba81e1676",
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
-          new_candidates = {"toolchain/pgo-profiles"}
+          new_candidates = {"external/go-cmp"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -135,12 +139,14 @@ jobs:
               git("checkout", "--detach", sha)
               if path in vndk_candidates and not any(dest.glob("*/Android.bp")):
                   raise RuntimeError("original snapshot is missing required Android.bp: " + path)
-              if path in new_candidates and not (dest / "sampling/afdo_profiles.mk").is_file():
+              if path == "toolchain/pgo-profiles" and not (dest / "sampling/afdo_profiles.mk").is_file():
                   raise RuntimeError("original AFDO profile definition missing")
+              if path == "external/go-cmp" and not any(dest.glob("Android*.bp")):
+                  raise RuntimeError("go-cmp upstream build definition missing")
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_PGO_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_GO_CMP_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Restore only official linkfile directives for fetched projects.
@@ -187,6 +193,7 @@ jobs:
           echo 'VNDK_30_TO_34_SOURCE_CHECKOUT=PASS'
           echo 'HOST_INIT_SEED_CHECKOUT=PASS'
           echo 'AFDO_PROFILE_SOURCE_CHECKOUT=PASS'
+          echo 'GO_CMP_SOURCE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
