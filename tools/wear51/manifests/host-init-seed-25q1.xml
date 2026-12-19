@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <!-- GalWear host-only seed candidate; NON-RELEASE.
+       Source: platform/manifest 5cf1dd6e4bc2717e9101c076b55039835f6e33c6
+       default.xml blob: 6d78327a7e330fb8084a095637f87952afd9ec26
+       Tag targets: CI run 50543070402, job 155955078008.
+       Not a complete Soong graph. Not a verified build lock.
+       No superproject, no full sync, no device image, safe_to_flash=false. -->
+  <remote name="aosp" fetch="https://android.googlesource.com/" />
+  <default remote="aosp" revision="refs/tags/android-15.0.0_r22" sync-j="2" />
+
+  <project path="build/make" revision="9ebd801cfa66227660c8441e0b5767cd117f19ac" upstream="refs/tags/android-15.0.0_r22" name="platform/build" groups="pdk,sysui-studio" >
+    <linkfile src="CleanSpec.mk" dest="build/CleanSpec.mk" />
+    <linkfile src="buildspec.mk.default" dest="build/buildspec.mk.default" />
+    <linkfile src="core" dest="build/core" />
+    <linkfile src="envsetup.sh" dest="build/envsetup.sh" />
+    <linkfile src="target" dest="build/target" />
+    <linkfile src="tools" dest="build/tools" />
+  </project>
+  <project path="build/blueprint" revision="1fa6dee971e1612fa5cc0aa5ca2d35a22e2c34a3" upstream="refs/tags/android-15.0.0_r22" name="platform/build/blueprint" groups="pdk,tradefed" />
+  <project path="build/release" revision="fbad0c3e31f2a037e01db6279fac63a19ff7655d" upstream="refs/tags/android-15.0.0_r22" name="platform/build/release" groups="pdk,tradefed,sysui-studio" />
+  <project path="build/soong" revision="333d2b3687b3a337dbcca9d65000bca186795e39" upstream="refs/tags/android-15.0.0_r22" name="platform/build/soong" groups="pdk,tradefed,sysui-studio" >
+    <linkfile src="root.bp" dest="Android.bp" />
+    <linkfile src="bootstrap.bash" dest="bootstrap.bash" />
+  </project>
+  <project path="external/fmtlib" revision="5c90c05cd622c0a81b57953a4d343e0e489f2e08" upstream="refs/tags/android-15.0.0_r22" name="platform/external/fmtlib" groups="pdk" />
+  <project path="external/googletest" revision="481dde660366d6f317d242b6974ef1b20adb843c" upstream="refs/tags/android-15.0.0_r22" name="platform/external/googletest" groups="pdk" />
+  <project path="external/jsoncpp" revision="4484440890e2bc6e07362b4feaf15601abfe0071" upstream="refs/tags/android-15.0.0_r22" name="platform/external/jsoncpp" groups="pdk" />
+  <project path="external/libcap" revision="2810ac1b38eead2603277920c78344c84ddf3aff" upstream="refs/tags/android-15.0.0_r22" name="platform/external/libcap" groups="pdk" />
+  <project path="external/pcre" revision="22dc650d8ae982c6770746019a6f94af92b0f024" upstream="refs/tags/android-15.0.0_r22" name="platform/external/pcre" groups="pdk" />
+  <project path="external/protobuf" revision="1b3f573f81763fcece89efc2b6a5209149e44ab8" upstream="refs/tags/android-15.0.0_r22" name="platform/external/protobuf" groups="pdk,sysui-studio" />
+  <project path="external/selinux" revision="2d543d20722ada2425b5bdab9d0d1d29470e7bba" upstream="refs/tags/android-15.0.0_r22" name="platform/external/selinux" groups="pdk" />
+  <project path="external/zlib" revision="86ee64e75fa5f8bce2c8c356138035642429cd05" upstream="refs/tags/android-15.0.0_r22" name="platform/external/zlib" groups="pdk" />
+  <project path="prebuilts/build-tools" revision="cda5da8d549138a6648c5ee6d7a49cf8f4a657be" upstream="refs/tags/android-15.0.0_r22" name="platform/prebuilts/build-tools" groups="pdk,sysui-studio" clone-depth="1" />
+  <project path="prebuilts/clang/host/linux-x86" revision="96266255abde668f1bf100bf2c47363b96b7a21e" upstream="refs/tags/android-15.0.0_r22" name="platform/prebuilts/clang/host/linux-x86" groups="pdk,sysui-studio" clone-depth="1" />
+  <project path="prebuilts/go/linux-x86" revision="ca01d12c22a71f397e6c9e8a1049253faf90ed6f" upstream="refs/tags/android-15.0.0_r22" name="platform/prebuilts/go/linux-x86" groups="linux,pdk,tradefed" clone-depth="1" />
+  <project path="prebuilts/jdk/jdk21" revision="ebc610a5337cd3f144943573ca01f072cc416182" upstream="refs/tags/android-15.0.0_r22" name="platform/prebuilts/jdk/jdk21" groups="pdk,sysui-studio" clone-depth="1" />
+  <project path="system/core" revision="00c7fec1bb09f3284aad6a6f96d2f63dfc3650ad" upstream="refs/tags/android-15.0.0_r22" name="platform/system/core" groups="pdk" />
+  <project path="system/libbase" revision="8f0ba417480079999ba552f1087ae592091b9d02" upstream="refs/tags/android-15.0.0_r22" name="platform/system/libbase" groups="pdk" />
+  <project path="system/logging" revision="598139dc91b21518d67c408eaea2644226490971" upstream="refs/tags/android-15.0.0_r22" name="platform/system/logging" groups="pdk" />
+</manifest>
