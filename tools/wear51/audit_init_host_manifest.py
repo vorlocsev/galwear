@@ -15,11 +15,15 @@ import xml.etree.ElementTree as ET
 BASELINE_TAG = "android-15.0.0_r22"
 BASELINE_MANIFEST_COMMIT = "5cf1dd6e4bc2717e9101c076b55039835f6e33c6"
 BASELINE_DEFAULT_XML_BLOB = "6d78327a7e330fb8084a095637f87952afd9ec26"
-# Exact 25Q1 project commits retrieved by tag from AOSP GitHub mirror.
+# Exact 25Q1 project commits retrieved from AOSP mirror or Google Gitiles.
 # Never add a 24Q3 observation to these pins.
 VERIFIED_PROJECT_PINS = {
     "system/core": "00c7fec1bb09f3284aad6a6f96d2f63dfc3650ad",
     "external/protobuf": "1b3f573f81763fcece89efc2b6a5209149e44ab8",
+    # Google Gitiles annotated tag object targets, BP1A.250305.020.A2:
+    "external/selinux": "2d543d20722ada2425b5bdab9d0d1d29470e7bba",
+    "external/libcap": "2810ac1b38eead2603277920c78344c84ddf3aff",
+    "external/pcre": "22dc650d8ae982c6770746019a6f94af92b0f024",
 }
 
 # Candidate owners to confirm against the pinned manifest. Direct library
