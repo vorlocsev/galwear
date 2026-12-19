@@ -75,6 +75,8 @@ jobs:
               "kernel/configs", "system/sepolicy",
               # Related candidate owners; their full closure is not established.
               "system/libvintf", "packages/modules/common",
+              # xsd_config registration required by run 50555020321.
+              "system/tools/xsdc",
               "prebuilts/build-tools", "prebuilts/jdk/jdk21", "system/core",
               # aosp_arm64 inherits gsi_release.mk: PRODUCT_EXTRA_VNDK_VERSIONS 30–34.
               # Fetch original snapshots, not placeholder Android.bp files.
@@ -116,11 +118,15 @@ jobs:
               "bionic": "8d67ca893c1523eb926b9080dbe4e2ffd2a27ba1",
               "frameworks/native": "38e8c45f13ce32b0dcecb25141ffecaf386fa17f",
               "system/apex": "33f3758387333dbd2962d7edbd98681940d895da",
+              # Verified detached checkouts in run 50555020321, job 155992387318.
+              "kernel/configs": "1d3556b860e096874ddca674556f5d20fb3a73b0",
+              "system/sepolicy": "e4a36f4174b17bbab9dc043f4a65dc8d87377290",
+              "system/libvintf": "70a7ec852fcefd15a4fb57f8f183a8b1c3aacb08",
+              "packages/modules/common": "aa44413f98c183239d17366bcd8b803f90acd946",
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"kernel/configs", "system/sepolicy",
-                            "system/libvintf", "packages/modules/common"}
+          new_candidates = {"system/tools/xsdc"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -194,10 +200,20 @@ jobs:
                       if not registration:
                           raise RuntimeError("aidl_interface source evidence missing")
                       print("AIDL_INTERFACE_SOURCE_CANDIDATES=" + str(sorted(registration)), flush=True)
+              if path == "system/tools/xsdc":
+                  import re
+                  registration = []
+                  for source in dest.rglob("*.go"):
+                      if source.is_file() and not source.is_symlink():
+                          if re.search(r'RegisterModuleType\(\s*"xsd_config"', source.read_text()):
+                              registration.append(str(source.relative_to(dest)))
+                  if not registration:
+                      raise RuntimeError("xsd_config upstream registration missing")
+                  print("XSD_CONFIG_REGISTRATION=" + str(sorted(registration)), flush=True)
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_VINTF_OWNER_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_XSDC_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -269,6 +285,7 @@ jobs:
           echo 'INTERFACE_GENERATOR_SOURCE_CHECKOUT=PASS'
           echo 'DEFAULTS_OWNER_SOURCE_CHECKOUT=PASS'
           echo 'VINTF_OWNER_SOURCE_CHECKOUT=PASS'
+          echo 'XSDC_SOURCE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
