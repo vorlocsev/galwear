@@ -8,6 +8,8 @@ on:
       - 'tools/wear51/prepare_init_parser_smoke.py'
       - 'tools/wear51/init_parser_smoke_candidate.cpp'
       - 'tools/wear51/test_prepare_init_parser_smoke.py'
+      - 'tools/wear51/audit_init_host_manifest.py'
+      - 'tools/wear51/test_audit_init_host_manifest.py'
       - '.github/workflows/r800-wear51-init-staging.yml'
   workflow_dispatch:
 
@@ -26,7 +28,11 @@ jobs:
         run: python3 -m py_compile tools/wear51/prepare_init_parser_smoke.py tools/wear51/test_prepare_init_parser_smoke.py
       - name: Run synthetic Git staging tests
         run: python3 -m unittest discover -s tools/wear51 -p test_prepare_init_parser_smoke.py -v
+      - name: Run synthetic manifest inventory tests
+        run: |
+          python3 -m py_compile tools/wear51/audit_init_host_manifest.py tools/wear51/test_audit_init_host_manifest.py
+          python3 -m unittest discover -s tools/wear51 -p test_audit_init_host_manifest.py -v
       - name: Evidence boundary
         run: |
-          echo 'Synthetic Git fixtures only; no AOSP build, C++ test execution, factory parse, device run or flash readiness.'
+          echo 'Synthetic Git and XML fixtures only; no AOSP build, C++ test execution, factory parse, device run or flash readiness.'
           echo 'safe_to_flash=false'
