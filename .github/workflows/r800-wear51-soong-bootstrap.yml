@@ -1,0 +1,115 @@
+name: SM-R800 Wear 5.1 Soong bootstrap (NON-RELEASE)
+
+on:
+  push:
+    branches:
+      - development/r800-integration-20261127
+    paths:
+      - '.github/workflows/r800-wear51-soong-bootstrap.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bootstrap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch and compile original Soong UI only
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+          GIT_CONFIG_NOSYSTEM: '1'
+          GIT_CONFIG_GLOBAL: /dev/null
+          GOPROXY: 'off'
+          GOSUMDB: 'off'
+          GOTOOLCHAIN: local
+        run: |
+          set -eo pipefail
+          root="$(mktemp -d "$RUNNER_TEMP/galwear-soong.XXXXXX")"
+          trap 'rm -rf -- "$root"' EXIT
+          python3 - "$root" <<'PY'
+          import base64
+          import hashlib
+          import json
+          import shutil
+          import subprocess
+          import sys
+          import urllib.request
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          sys.path.insert(0, "tools/wear51")
+          import audit_init_host_manifest as audit
+
+          root = Path(sys.argv[1])
+          tag = "refs/tags/" + audit.BASELINE_TAG
+          base = "https://android.googlesource.com/"
+          url = base + "platform/manifest/+/" + audit.BASELINE_MANIFEST_COMMIT + "/default.xml?format=TEXT"
+          with urllib.request.urlopen(url, timeout=45) as response:
+              raw = base64.b64decode(response.read())
+          if hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest() != audit.BASELINE_DEFAULT_XML_BLOB:
+              raise RuntimeError("manifest blob mismatch")
+          manifest = ET.fromstring(raw)
+          if manifest.find("default").get("revision") != tag:
+              raise RuntimeError("manifest tag mismatch")
+          projects = {e.get("path", e.get("name")): e for e in manifest.findall("project")}
+          targets = [
+              "build/make", "build/soong", "build/blueprint", "build/release",
+              "prebuilts/go/linux-x86", "external/golang-protobuf",
+              "external/starlark-go", "prebuilts/bazel/common",
+          ]
+          rows = []
+          for path in targets:
+              if shutil.disk_usage(root).free < 3 * 1024**3:
+                  raise RuntimeError("insufficient scratch disk")
+              project = projects[path]
+              if any(k in project.attrib for k in ("remote", "revision", "upstream")):
+                  raise RuntimeError("unexpected project override: " + path)
+              dest = root / path
+              dest.mkdir(parents=True)
+              def git(*args):
+                  return subprocess.check_output(
+                      ["git", "-C", str(dest), "-c", "http.followRedirects=false", *args],
+                      text=True, timeout=240).strip()
+              git("init", "-q")
+              git("fetch", "--depth=1", "--no-tags", base + project.get("name"), tag)
+              sha = git("rev-parse", "FETCH_HEAD^{commit}")
+              expected = audit.ALL_PROJECT_PINS.get(path)
+              if expected and sha != expected:
+                  raise RuntimeError("pinned commit mismatch: " + path)
+              git("checkout", "--detach", sha)
+              rows.append({"path": path, "commit": sha,
+                           "status": "PIN_MATCH" if expected else "NEW_TAG_OBSERVATION"})
+              print(json.dumps(rows[-1]), flush=True)
+          # Restore only official linkfile directives for fetched projects.
+          for path in targets:
+              for link in projects[path].findall("linkfile"):
+                  src = root / path / link.get("src")
+                  dst = root / link.get("dest")
+                  if not src.exists() or dst.exists() or dst.is_symlink():
+                      raise RuntimeError("invalid linkfile: " + str(dst))
+                  dst.parent.mkdir(parents=True, exist_ok=True)
+                  dst.symlink_to(src)
+          print(json.dumps({"fetched": rows, "full_repo_sync": False,
+                            "build_lock_ready": False, "safe_to_flash": False}), flush=True)
+          PY
+          export TOP="$root"
+          export OUT_DIR="$root/out"
+          cd "$TOP"
+          test -f build/soong/scripts/microfactory.bash
+          test -x prebuilts/go/linux-x86/bin/go
+          prebuilts/go/linux-x86/bin/go version
+          # Use upstream bootstrap implementation without patching dependencies.
+          source build/soong/scripts/microfactory.bash
+          soong_build_go soong_ui android/soong/cmd/soong_ui
+          test -x "$OUT_DIR/soong_ui"
+          file "$OUT_DIR/soong_ui"
+          sha256sum "$OUT_DIR/soong_ui"
+          echo 'SOONG_UI_BOOTSTRAP=PASS'
+          echo 'dependency_closure_verified=false'
+          echo 'libinit_host_built=false'
+          echo 'safe_to_flash=false'
