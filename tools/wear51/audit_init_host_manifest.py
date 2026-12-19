@@ -26,14 +26,25 @@ SEEDS = {
     "system/core/libcutils": ["libcutils", "libcutils_sockets", "libcutils_headers"],
     "system/core/libprocessgroup": ["libprocessgroup", "libprocessgroup_headers"],
     "system/core/libprocessgroup/util": ["libprocessgroup_util"],
-    # Both processgroup libraries declare libjsoncpp. Its exact r22
-    # definition and project owner have not yet been fetched.
-    "external/jsoncpp": ["libjsoncpp (candidate owner)"],
-    "system/libbase": ["libbase"],
+    # External source definitions inspected at android-platform-15.0.0_r22
+    # (Google Gitiles) unless noted otherwise. These are source-level
+    # declarations, not a resolved Soong graph or manifest provenance.
+    # external/jsoncpp/Android.bp: b8207b927764a5faa5d1cdc5e3d1c7a99236b586
+    "external/jsoncpp": ["libjsoncpp"],
+    # system/libbase/Android.bp: 6663bd9fc01c9c76573962c9b04e639efd8f78dc
+    # external/fmtlib/Android.bp: e1fb5cb55fd1febde9431499a4b886b9bfde5efa
+    "system/libbase": ["libbase", "libbase_headers"],
+    "external/fmtlib": ["fmtlib", "fmtlib_headers"],
     "system/logging": ["liblog"],
-    "external/selinux": ["libselinux"],
-    "external/libcap": ["libcap"],
-    "external/protobuf": ["libprotobuf-cpp-lite", "protoc"],
+    # external/selinux/libselinux/Android.bp: eaefc974a6c1259f6a393faeb9e54b491cd706ad
+    "external/selinux/libselinux": ["libselinux"],
+    "external/pcre": ["libpcre2 (candidate owner)"],
+    # external/libcap/Android.bp: b247e95daaf4f07c972299e8f729a9ce2c645001
+    "external/libcap": ["libcap", "cap_names.h", "cap_names.list.h", "_makenames"],
+    # external/protobuf/Android.bp at android-15.0.0_r22:
+    # e194951b0570a770ea39e2bb82beb709b950adfa
+    "external/protobuf": ["libprotobuf-cpp-lite", "aprotoc", "libprotoc"],
+    "external/zlib": ["libz (candidate owner for aprotoc)"],
     "system/core/property_service/libpropertyinfoserializer": ["libpropertyinfoserializer"],
     "system/core/property_service/libpropertyinfoparser": ["libpropertyinfoparser"],
     "external/googletest": ["GoogleTest"],
