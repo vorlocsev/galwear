@@ -14,12 +14,12 @@ permissions:
 jobs:
   bootstrap:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Fetch and compile original Soong UI and graph generator
+      - name: Compile Soong and attempt native graph configuration
         env:
           GIT_TERMINAL_PROMPT: '0'
           GIT_CONFIG_NOSYSTEM: '1'
@@ -62,6 +62,7 @@ jobs:
               "build/make", "build/soong", "build/blueprint", "build/release",
               "prebuilts/go/linux-x86", "external/golang-protobuf",
               "external/starlark-go", "prebuilts/bazel/common",
+              "prebuilts/build-tools", "prebuilts/jdk/jdk21", "system/core",
           ]
           # Verified checkouts from bootstrap run 50544755485.
           bootstrap_pins = {
@@ -141,7 +142,34 @@ jobs:
           file "$OUT_DIR/soong_build"
           sha256sum "$OUT_DIR/soong_build"
           echo 'SOONG_BUILD_BOOTSTRAP=PASS'
-          echo 'ninja_graph_generated=false'
+          # First configuration probe, using unmodified product definitions.
+          # A reduced tree is expected to expose missing configuration inputs.
+          # No missing-dependency bypass, no target images, no flash.
+          export TARGET_PRODUCT=aosp_arm64
+          export TARGET_RELEASE=aosp_current
+          export TARGET_BUILD_VARIANT=userdebug
+          export TARGET_BUILD_TYPE=release
+          export ALLOW_MISSING_DEPENDENCIES=false
+          test -x build/soong/soong_ui.bash
+          echo 'SOONG_GRAPH_PROBE=START'
+          set +e
+          timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          echo "SOONG_GRAPH_PROBE_EXIT=$rc"
+          if [ "$rc" -ne 0 ]; then
+            echo 'SOONG_GRAPH_PROBE=BLOCKED'
+            echo 'ninja_graph_generated=false'
+            echo 'libinit_host_built=false'
+            echo 'safe_to_flash=false'
+            exit "$rc"
+          fi
+          # A successful process alone is insufficient: require actual graph.
+          graph="$(find "$OUT_DIR/soong" -maxdepth 1 -type f -name 'build*.ninja' -size +0c -print -quit)"
+          test -n "$graph"
+          sha256sum "$graph"
+          echo 'SOONG_GRAPH_PROBE=PASS'
+          echo 'ninja_graph_generated=true'
           echo 'dependency_closure_verified=false'
           echo 'libinit_host_built=false'
           echo 'safe_to_flash=false'
