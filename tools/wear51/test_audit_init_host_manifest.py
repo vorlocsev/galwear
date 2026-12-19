@@ -72,6 +72,31 @@ class ManifestAuditTests(unittest.TestCase):
             result = audit.audit('<manifest><project name="system/core" revision="' + SHA.upper() + '"/></manifest>')
         self.assertEqual(SHA, result["seed_paths"][0]["project"]["revision"])
 
+    def test_verified_25q1_pins_match_without_claiming_lock_ready(self):
+        root = ET.fromstring(manifest("system/core", "external/protobuf"))
+        for project in root.findall("project"):
+            project.set("revision", audit.VERIFIED_PROJECT_PINS[project.get("path")])
+        result = audit.audit(ET.tostring(root))
+        self.assertEqual([], result["known_25q1_pin_mismatches"])
+        self.assertFalse(result["build_lock_ready"])
+        self.assertEqual("android-15.0.0_r22", result["baseline_tag"])
+        self.assertTrue(any(row["revision_status"] == "MATCH" for row in result["seed_paths"]))
+
+    def test_24q3_core_revision_is_blocked(self):
+        root = ET.fromstring(manifest("system/core"))
+        root.find("project").set("revision", "8a6fdb1054ceed4b7f55e225b56d6d46110a776f")
+        result = audit.audit(ET.tostring(root))
+        self.assertEqual("BLOCKED_PIN_MISMATCH", result["status"])
+        self.assertEqual(["system/core"], result["known_25q1_pin_mismatches"])
+        self.assertFalse(result["build_lock_ready"])
+
+    def test_unverified_project_never_claims_match(self):
+        result = audit.audit(manifest("external/jsoncpp"))
+        row = next(r for r in result["seed_paths"] if r["candidate_path"] == "external/jsoncpp")
+        self.assertEqual("UNVERIFIED", row["revision_status"])
+        self.assertIsNone(row["expected_25q1_revision"])
+        self.assertIn("external/jsoncpp", result["unverified_project_paths"])
+
     def test_bad_xml(self):
         with self.assertRaises(ET.ParseError):
             audit.audit("<manifest")
