@@ -11,6 +11,17 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 
+# Engineering baseline only; not a proven match to factory Wear OS.
+BASELINE_TAG = "android-15.0.0_r22"
+BASELINE_MANIFEST_COMMIT = "5cf1dd6e4bc2717e9101c076b55039835f6e33c6"
+BASELINE_DEFAULT_XML_BLOB = "6d78327a7e330fb8084a095637f87952afd9ec26"
+# Exact 25Q1 project commits retrieved by tag from AOSP GitHub mirror.
+# Never add a 24Q3 observation to these pins.
+VERIFIED_PROJECT_PINS = {
+    "system/core": "00c7fec1bb09f3284aad6a6f96d2f63dfc3650ad",
+    "external/protobuf": "1b3f573f81763fcece89efc2b6a5209149e44ab8",
+}
+
 # Candidate owners to confirm against the pinned manifest. Direct library
 # names are evidenced by system/core/init/Android.bp at android-15.0.0_r22;
 # exact transitive owners and build-tool closure are not yet verified.
@@ -26,9 +37,9 @@ SEEDS = {
     "system/core/libcutils": ["libcutils", "libcutils_sockets", "libcutils_headers"],
     "system/core/libprocessgroup": ["libprocessgroup", "libprocessgroup_headers"],
     "system/core/libprocessgroup/util": ["libprocessgroup_util"],
-    # External source definitions inspected at android-platform-15.0.0_r22
-    # (Google Gitiles) unless noted otherwise. These are source-level
-    # declarations, not a resolved Soong graph or manifest provenance.
+    # HISTORICAL 24Q3 source observations, not 25Q1 pins.
+    # These paths are candidate hints only, pending 25Q1 verification.
+    # Never use the historical blob hashes as 25Q1 build inputs.
     # external/jsoncpp/Android.bp: b8207b927764a5faa5d1cdc5e3d1c7a99236b586
     "external/jsoncpp": ["libjsoncpp"],
     # system/libbase/Android.bp: 6663bd9fc01c9c76573962c9b04e639efd8f78dc
@@ -57,6 +68,8 @@ SEEDS = {
     "build/make": ["build configuration"],
     "build/soong": ["Soong"],
     "build/blueprint": ["Blueprint"],
+    "build/release": ["release configuration"],
+    "prebuilts/jdk/jdk21": ["JDK 21"],
     "prebuilts/clang/host/linux-x86": ["Clang"],
     "prebuilts/build-tools": ["host tools"],
     "prebuilts/go/linux-x86": ["Go toolchain"],
@@ -91,12 +104,28 @@ def audit(xml):
     for seed, roles in sorted(SEEDS.items()):
         candidates = [p for p in projects if seed == p or seed.startswith(p + "/")]
         owner = max(candidates, key=len) if candidates else None
+        pin = VERIFIED_PROJECT_PINS.get(owner)
+        revision = projects[owner]["revision"] if owner else None
+        pin_status = ("MISSING" if owner is None else
+                      "UNVERIFIED" if pin is None else
+                      "MATCH" if revision == pin else "MISMATCH")
         rows.append({
             "candidate_path": seed, "roles": roles, "owner": owner,
             "project": projects.get(owner), "path_found": owner is not None,
+            "expected_25q1_revision": pin, "revision_status": pin_status,
         })
+    # Check exact known project paths even when a nested project owns a seed.
+    mismatches = sorted(p for p, pin in VERIFIED_PROJECT_PINS.items()
+                        if p in projects and projects[p]["revision"] != pin)
+    unverified = sorted({r["owner"] for r in rows if r["revision_status"] == "UNVERIFIED"})
     return {
-        "status": "CANDIDATE_PATH_INVENTORY_ONLY",
+        "status": "BLOCKED_PIN_MISMATCH" if mismatches else "CANDIDATE_PATH_INVENTORY_ONLY",
+        "baseline_tag": BASELINE_TAG,
+        "baseline_manifest_commit": BASELINE_MANIFEST_COMMIT,
+        "baseline_default_xml_blob": BASELINE_DEFAULT_XML_BLOB,
+        "known_25q1_pin_mismatches": mismatches,
+        "unverified_project_paths": unverified,
+        "build_lock_ready": False,
         "manifest_projects": len(projects),
         "seed_paths": rows,
         "missing_seed_paths": [r["candidate_path"] for r in rows if not r["path_found"]],
@@ -121,6 +150,8 @@ def main():
                           "safe_to_flash": False}), file=sys.stderr)
         return 1
     print(json.dumps(result, indent=2, sort_keys=True))
+    if result["known_25q1_pin_mismatches"]:
+        return 3
     return 2 if result["missing_seed_paths"] else 0
 
 if __name__ == "__main__":
