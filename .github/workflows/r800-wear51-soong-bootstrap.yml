@@ -71,6 +71,10 @@ jobs:
               "system/tools/aidl", "system/tools/hidl", "system/tools/sysprop",
               # Candidate owners of missing defaults from run 50552398423.
               "hardware/interfaces", "bionic", "frameworks/native", "system/apex",
+              # VINTF compatibility matrix plugin dependencies, run 50553746411.
+              "kernel/configs", "system/sepolicy",
+              # Related candidate owners; their full closure is not established.
+              "system/libvintf", "packages/modules/common",
               "prebuilts/build-tools", "prebuilts/jdk/jdk21", "system/core",
               # aosp_arm64 inherits gsi_release.mk: PRODUCT_EXTRA_VNDK_VERSIONS 30–34.
               # Fetch original snapshots, not placeholder Android.bp files.
@@ -107,10 +111,16 @@ jobs:
               "system/tools/aidl": "f75a6047c41184db82dc79d2476cad6c8c9bef71",
               "system/tools/hidl": "7082569b7f3b031364f8d947aff1e5ccd02380e6",
               "system/tools/sysprop": "21f1e9da8f56185ca9ff24f498d39f56c785cb8f",
+              # Verified detached checkouts in run 50553746411, job 155988421718.
+              "hardware/interfaces": "4d7e907c777eeecc4c5bd7cf640a754fac206ff7",
+              "bionic": "8d67ca893c1523eb926b9080dbe4e2ffd2a27ba1",
+              "frameworks/native": "38e8c45f13ce32b0dcecb25141ffecaf386fa17f",
+              "system/apex": "33f3758387333dbd2962d7edbd98681940d895da",
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"hardware/interfaces", "bionic", "frameworks/native", "system/apex"}
+          new_candidates = {"kernel/configs", "system/sepolicy",
+                            "system/libvintf", "packages/modules/common"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -187,7 +197,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_DEFAULTS_OWNER_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_VINTF_OWNER_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -198,6 +208,7 @@ jobs:
               "hidl_defaults", "keymint_use_latest_hal_aidl_ndk_shared",
               "bug_24465209_workaround", "service_fuzzer_defaults",
               "apex-lowest-min-sdk-version",
+              "kernel-config-soong-rules", "soong-selinux",
           }
           found_defaults = {name: [] for name in sorted(required_defaults)}
           for path in targets:
@@ -257,6 +268,7 @@ jobs:
           echo 'SPDX_SOURCE_CHECKOUT=PASS'
           echo 'INTERFACE_GENERATOR_SOURCE_CHECKOUT=PASS'
           echo 'DEFAULTS_OWNER_SOURCE_CHECKOUT=PASS'
+          echo 'VINTF_OWNER_SOURCE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
