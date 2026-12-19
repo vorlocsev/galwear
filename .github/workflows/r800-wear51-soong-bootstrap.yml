@@ -14,7 +14,7 @@ permissions:
 jobs:
   bootstrap:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -67,6 +67,14 @@ jobs:
               # Fetch original snapshots, not placeholder Android.bp files.
               "prebuilts/vndk/v30", "prebuilts/vndk/v31", "prebuilts/vndk/v32",
               "prebuilts/vndk/v33", "prebuilts/vndk/v34",
+              # Required by original build/make/core/soong_config.mk.
+              "toolchain/pgo-profiles",
+              # Fetch the remaining already pinned host-init seed projects
+              # in this attempt rather than chasing each missing library.
+              "system/libbase", "system/logging", "external/selinux",
+              "external/libcap", "external/pcre", "external/jsoncpp",
+              "external/fmtlib", "external/protobuf", "external/zlib",
+              "external/googletest", "prebuilts/clang/host/linux-x86",
           ]
           # Verified checkouts from bootstrap run 50544755485.
           bootstrap_pins = {
@@ -74,8 +82,19 @@ jobs:
               "external/golang-protobuf": "1c12ee1efe575feb122dbf939ff15148a3b3e8f2",
               "external/starlark-go": "4947cdc739c985f6d86941e22894f5cefe7c9e9a",
               "prebuilts/bazel/common": "e24e8ba7c6deed0e2e9c36ad6f255437acd98e0d",
+              # Verified detached checkouts, run 50546762169, job 155966572027.
+              "prebuilts/vndk/v30": "5f9884aa352825291757dfd6694b874ad8c1805e",
+              "prebuilts/vndk/v31": "1a059a5a203352d3e0c2fd3ccff5719cc37fc340",
+              "prebuilts/vndk/v32": "e1ba8043f8368220b412c18ee8392850ab009aae",
+              "prebuilts/vndk/v33": "d79ad875113d34c9665a65b8a33dcf7a4fb7dcf1",
+              "prebuilts/vndk/v34": "c8a125b446f5bb1e6a1ef0816f429f95508d74db",
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
+          new_candidates = {"toolchain/pgo-profiles"}
+          if len(targets) != len(set(targets)):
+              raise RuntimeError("duplicate checkout path")
+          if set(audit.ALL_PROJECT_PINS) - set(targets):
+              raise RuntimeError("host-init seed project omitted")
           rows = []
           for path in targets:
               if shutil.disk_usage(root).free < 3 * 1024**3:
@@ -88,7 +107,7 @@ jobs:
               def git(*args):
                   return subprocess.check_output(
                       ["git", "-C", str(dest), "-c", "http.followRedirects=false", *args],
-                      text=True, timeout=240).strip()
+                      text=True, timeout=600 if path in {"prebuilts/clang/host/linux-x86", "toolchain/pgo-profiles"} else 240).strip()
               git("init", "-q")
               # Retry network transfers only; never retry a pin mismatch.
               for attempt in range(1, 4):
@@ -109,17 +128,19 @@ jobs:
                       git("init", "-q")
               sha = git("rev-parse", "FETCH_HEAD^{commit}")
               expected = bootstrap_pins.get(path)
-              if expected is None and path not in vndk_candidates:
+              if expected is None and path not in new_candidates:
                   raise RuntimeError("unapproved unpinned project: " + path)
               if expected is not None and sha != expected:
                   raise RuntimeError("pinned commit mismatch: " + path)
               git("checkout", "--detach", sha)
               if path in vndk_candidates and not any(dest.glob("*/Android.bp")):
                   raise RuntimeError("original snapshot is missing required Android.bp: " + path)
+              if path in new_candidates and not (dest / "sampling/afdo_profiles.mk").is_file():
+                  raise RuntimeError("original AFDO profile definition missing")
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_VNDK_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_PGO_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Restore only official linkfile directives for fetched projects.
@@ -164,6 +185,8 @@ jobs:
           export ALLOW_MISSING_DEPENDENCIES=false
           test -x build/soong/soong_ui.bash
           echo 'VNDK_30_TO_34_SOURCE_CHECKOUT=PASS'
+          echo 'HOST_INIT_SEED_CHECKOUT=PASS'
+          echo 'AFDO_PROFILE_SOURCE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
