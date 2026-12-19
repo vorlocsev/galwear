@@ -85,3 +85,28 @@ The exact r22 `init/Android.bp` (blob `ed19b4b865d0a61fabafe5257c155d5ed5744c1e`
 The `ActionManager` API in the pinned r22 source exposes queue and execution operations. The harness must use it only as a storage/registration owner: no `Queue*` method, no `ExecuteOneCommand`, and no event loop. The service list is likewise inspected after parsing only; no service start/control method is permitted.
 
 This is now the preferred implementation candidate, not an implementation result. The exact `noop_builtins.cpp` source body, the allowed-package harness integration, host test wiring, and complete transitive Soong dependency closure still need source-level verification before code is written. No harness has been built or run.
+
+
+## Verified r22 noop-map and action dispatch boundary
+
+Source inspection (2026-12-19), exact tag `android-15.0.0_r22` in https://android.googlesource.com/platform/system/core/:
+
+| Source path | Git blob SHA |
+| --- | --- |
+| init/noop_builtins.cpp | c4e140be3aa3163cac091d0eb05085d0070e3ed5 |
+| init/host_builtin_map.py | 41c86ac8a2630d7aab87586b76508e99de2f507c |
+| init/builtins.cpp | 38aed9c64c52737c2375e62dca99e6b33029fc42 |
+| init/action.cpp | 18f636042737c60ad070565b05d8346c2f71058a |
+
+- The noop implementation defines only a successful stub and includes the generated map. The upstream Python generator extracts the marked builtin table, substitutes named check handlers if present, and otherwise substitutes the stub. In this build candidate, use the noop source as its check-handler input, never check_builtins.cpp.
+- The builtin table carries the command name, minimum and maximum argument counts, and subcontext flag. Preserve those fields. Generation is not execution, and the source of the runtime table is a generator input rather than a runtime builtins.cpp compilation unit.
+- Action::AddCommand resolves the map entry and stores a command. It does not invoke its function. Action::CheckAllCommands calls Command::CheckCommand, which does invoke the stored callback; it is therefore excluded from the strict parser-only phase even when the callback is a noop. Action execution APIs and subcontext execution remain forbidden.
+- A successful noop callback alone cannot establish that no dispatch occurred. Require a separate instrumented test variant with a valid registered keyword and arity whose callback increments a counter; the parser-only fixture must leave the count at zero. A test-only direct invocation may establish the sentinel's effectiveness in isolation, not in the factory parse run. An invalid keyword is a separate negative parser control, not an execution sentinel.
+
+Required build-time checks (proposed, NOT RUN):
+1. Verify the pinned input blobs and reproduce the generated header with the upstream generator; reject unmapped runtime handlers and compare all keyword/arity/subcontext metadata against the original table.
+2. Verify the selected host target's compiled source list excludes runtime builtins.cpp and check_builtins.cpp; confirm the generated noop header is used.
+3. Build the production-equivalent host parser target and instrumented host-only sentinel variant, then run positive syntax, invalid keyword/arity, missing import and duplicate/override fixtures separately.
+4. Record the generated header SHA-256, exact build graph and command, parser diagnostics, and sentinel counter with test provenance. Do not mark the factory parse complete until actual factory fixtures and import provenance are available.
+
+Remaining blocker: exact r22 system/apex/tools/Android.bp and host_apex_verifier.cc could not be retrieved during this inspection. Non-pinned APEX build definitions are not acceptable substitutes. Host target placement, test linkage and full transitive dependency closure remain unverified. No harness implementation, build, factory parse or device run is claimed. safe_to_flash=false.
