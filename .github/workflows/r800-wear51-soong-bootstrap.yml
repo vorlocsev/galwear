@@ -63,6 +63,10 @@ jobs:
               "prebuilts/go/linux-x86", "external/golang-protobuf",
               "external/starlark-go", "prebuilts/bazel/common",
               "prebuilts/build-tools", "prebuilts/jdk/jdk21", "system/core",
+              # aosp_arm64 inherits gsi_release.mk: PRODUCT_EXTRA_VNDK_VERSIONS 30–34.
+              # Fetch original snapshots, not placeholder Android.bp files.
+              "prebuilts/vndk/v30", "prebuilts/vndk/v31", "prebuilts/vndk/v32",
+              "prebuilts/vndk/v33", "prebuilts/vndk/v34",
           ]
           # Verified checkouts from bootstrap run 50544755485.
           bootstrap_pins = {
@@ -71,6 +75,7 @@ jobs:
               "external/starlark-go": "4947cdc739c985f6d86941e22894f5cefe7c9e9a",
               "prebuilts/bazel/common": "e24e8ba7c6deed0e2e9c36ad6f255437acd98e0d",
           }
+          vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           rows = []
           for path in targets:
               if shutil.disk_usage(root).free < 3 * 1024**3:
@@ -103,12 +108,19 @@ jobs:
                       dest.mkdir(parents=True)
                       git("init", "-q")
               sha = git("rev-parse", "FETCH_HEAD^{commit}")
-              expected = bootstrap_pins[path]
-              if sha != expected:
+              expected = bootstrap_pins.get(path)
+              if expected is None and path not in vndk_candidates:
+                  raise RuntimeError("unapproved unpinned project: " + path)
+              if expected is not None and sha != expected:
                   raise RuntimeError("pinned commit mismatch: " + path)
               git("checkout", "--detach", sha)
+              if path in vndk_candidates and not any(dest.glob("*/Android.bp")):
+                  raise RuntimeError("original snapshot is missing required Android.bp: " + path)
+              if shutil.disk_usage(root).free < 3 * 1024**3:
+                  raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH"})
+                           "status": "PIN_MATCH" if expected else "NEW_VNDK_TAG_OBSERVATION",
+                           "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Restore only official linkfile directives for fetched projects.
           for path in targets:
@@ -151,6 +163,7 @@ jobs:
           export TARGET_BUILD_TYPE=release
           export ALLOW_MISSING_DEPENDENCIES=false
           test -x build/soong/soong_ui.bash
+          echo 'VNDK_30_TO_34_SOURCE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
