@@ -1,0 +1,115 @@
+name: SM-R800 Wear 5.1 AOSP tag inventory (NON-RELEASE)
+
+on:
+  push:
+    branches:
+      - development/r800-integration-20261127
+    paths:
+      - '.github/workflows/r800-wear51-aosp-tag-inventory.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  resolve-tag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Resolve exact official AOSP tag without checkout
+        env:
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          python3 - <<'PY'
+          import concurrent.futures
+          import json
+          import re
+          import subprocess
+          import sys
+
+          TAG = "android-15.0.0_r22"
+          REF = "refs/tags/" + TAG
+          BASE = "https://android.googlesource.com/"
+          # Candidate project names from the exact 25Q1 default.xml.
+          # This is not a complete Soong graph.
+          projects = {
+              "manifest": "platform/manifest",
+              "system/core": "platform/system/core",
+              "system/libbase": "platform/system/libbase",
+              "system/logging": "platform/system/logging",
+              "external/protobuf": "platform/external/protobuf",
+              "external/selinux": "platform/external/selinux",
+              "external/libcap": "platform/external/libcap",
+              "external/pcre": "platform/external/pcre",
+              "external/jsoncpp": "platform/external/jsoncpp",
+              "external/fmtlib": "platform/external/fmtlib",
+              "external/zlib": "platform/external/zlib",
+              "external/googletest": "platform/external/googletest",
+              "build/make": "platform/build",
+              "build/soong": "platform/build/soong",
+              "build/blueprint": "platform/build/blueprint",
+              "build/release": "platform/build/release",
+              "prebuilts/build-tools": "platform/prebuilts/build-tools",
+              "prebuilts/clang/host/linux-x86": "platform/prebuilts/clang/host/linux-x86",
+              "prebuilts/go/linux-x86": "platform/prebuilts/go/linux-x86",
+              "prebuilts/jdk/jdk21": "platform/prebuilts/jdk/jdk21",
+          }
+          expected = {
+              "manifest": "5cf1dd6e4bc2717e9101c076b55039835f6e33c6",
+              "system/core": "00c7fec1bb09f3284aad6a6f96d2f63dfc3650ad",
+              "external/protobuf": "1b3f573f81763fcece89efc2b6a5209149e44ab8",
+              "external/selinux": "2d543d20722ada2425b5bdab9d0d1d29470e7bba",
+              "external/libcap": "2810ac1b38eead2603277920c78344c84ddf3aff",
+              "external/pcre": "22dc650d8ae982c6770746019a6f94af92b0f024",
+          }
+
+          def resolve(item):
+              path, project = item
+              row = {"path": path, "project": project, "expected": expected.get(path)}
+              try:
+                  p = subprocess.run(
+                      ["git", "-c", "http.followRedirects=false", "ls-remote",
+                       "--exit-code", BASE + project, REF, REF + "^{}"],
+                      text=True, capture_output=True, timeout=35,
+                  )
+                  if p.returncode:
+                      row.update(status="UNAVAILABLE", exit_code=p.returncode,
+                                 error=p.stderr[:500])
+                      return row
+                  refs = {}
+                  for line in p.stdout.splitlines():
+                      sha, name = line.split()
+                      if name not in (REF, REF + "^{}") or name in refs or not re.fullmatch(r"[0-9a-f]{40}", sha):
+                          raise ValueError("unexpected or ambiguous ref response")
+                      refs[name] = sha
+                  if REF not in refs:
+                      raise ValueError("missing exact tag")
+                  # Peeled annotated tag or unpeeled lightweight ref.
+                  # ls-remote does not independently verify the object type.
+                  commit = refs.get(REF + "^{}", refs[REF])
+                  row.update(tag_object=refs[REF], target_sha=commit,
+                             peeled=REF + "^{}" in refs,
+                             status=("MISMATCH" if row["expected"] and row["expected"] != commit
+                                     else "MATCH" if row["expected"] else "OBSERVED"))
+              except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                  row.update(status="UNAVAILABLE", error=str(exc)[:500])
+              return row
+
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+              rows = list(pool.map(resolve, sorted(projects.items())))
+          report = {
+              "tag": TAG,
+              "source": BASE,
+              "rows": rows,
+              "all_tags_observed": all(r["status"] in ("MATCH", "OBSERVED") for r in rows),
+              "manifest_project_revisions_verified": False,
+              "object_types_verified": False,
+              "dependency_closure_verified": False,
+              "build_lock_ready": False,
+              "build_executed": False,
+              "safe_to_flash": False,
+          }
+          print(json.dumps(report, indent=2, sort_keys=True))
+          # Missing/mismatched tags are actionable failures, not green CI.
+          sys.exit(0 if report["all_tags_observed"] else 1)
+          PY
