@@ -66,6 +66,9 @@ jobs:
               "external/go-cmp",
               # Original SBOM generator dependencies from build/make/tools/compliance/Android.bp.
               "external/spdx-tools",
+              # AIDL is required by the actual graph failure in run 50549968159.
+              # HIDL and Sysprop are additional interface-generator candidates.
+              "system/tools/aidl", "system/tools/hidl", "system/tools/sysprop",
               "prebuilts/build-tools", "prebuilts/jdk/jdk21", "system/core",
               # aosp_arm64 inherits gsi_release.mk: PRODUCT_EXTRA_VNDK_VERSIONS 30–34.
               # Fetch original snapshots, not placeholder Android.bp files.
@@ -96,9 +99,11 @@ jobs:
               "toolchain/pgo-profiles": "9cb1bd80a1c19d9e545b00c0767d354ba81e1676",
               # Verified checkout in run 50548688699, job 155972591733.
               "external/go-cmp": "88d15eac089d7f20c739ff1001d56b91872b21a1",
+              # Verified detached checkout in run 50549968159, job 155976648871.
+              "external/spdx-tools": "ba677afa8f67bb56cbc794f4d0e378e0da058e16",
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
-          new_candidates = {"external/spdx-tools"}
+          new_candidates = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -160,10 +165,22 @@ jobs:
                   if missing:
                       raise RuntimeError("SPDX upstream module definitions missing: " + str(missing))
                   print("SPDX_REQUIRED_MODULE_DEFINITIONS=" + str(sorted(required)), flush=True)
+              if path in new_candidates:
+                  if not any(bp.is_file() for bp in dest.rglob("Android.bp")):
+                      raise RuntimeError("interface generator build definitions missing: " + path)
+                  if path == "system/tools/aidl":
+                      registration = []
+                      for source in dest.rglob("*.go"):
+                          if source.is_file() and not source.is_symlink():
+                              if '"aidl_interface"' in source.read_text():
+                                  registration.append(str(source.relative_to(dest)))
+                      if not registration:
+                          raise RuntimeError("aidl_interface source evidence missing")
+                      print("AIDL_INTERFACE_SOURCE_CANDIDATES=" + str(sorted(registration)), flush=True)
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_SPDX_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_INTERFACE_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Restore only official linkfile directives for fetched projects.
@@ -212,6 +229,7 @@ jobs:
           echo 'AFDO_PROFILE_SOURCE_CHECKOUT=PASS'
           echo 'GO_CMP_SOURCE_CHECKOUT=PASS'
           echo 'SPDX_SOURCE_CHECKOUT=PASS'
+          echo 'INTERFACE_GENERATOR_SOURCE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
