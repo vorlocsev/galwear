@@ -38,6 +38,7 @@ jobs:
           import shutil
           import subprocess
           import sys
+          import time
           import urllib.request
           import xml.etree.ElementTree as ET
           from pathlib import Path
@@ -83,7 +84,23 @@ jobs:
                       ["git", "-C", str(dest), "-c", "http.followRedirects=false", *args],
                       text=True, timeout=240).strip()
               git("init", "-q")
-              git("fetch", "--depth=1", "--no-tags", base + project.get("name"), tag)
+              # Retry network transfers only; never retry a pin mismatch.
+              for attempt in range(1, 4):
+                  try:
+                      git("-c", "http.version=HTTP/1.1", "fetch",
+                          "--depth=1", "--no-tags", base + project.get("name"), tag)
+                      break
+                  except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                      if attempt == 3:
+                          raise
+                      print(f"FETCH_RETRY path={path} attempt={attempt} error={exc}",
+                            flush=True)
+                      time.sleep(3 * attempt)
+                      # Start each retry with an empty repository to discard
+                      # partial pack files. The directory is inside scratch.
+                      shutil.rmtree(dest)
+                      dest.mkdir(parents=True)
+                      git("init", "-q")
               sha = git("rev-parse", "FETCH_HEAD^{commit}")
               expected = bootstrap_pins[path]
               if sha != expected:
