@@ -42,7 +42,7 @@ def audit(xml):
     root = ET.fromstring(xml)
     if root.tag != "manifest":
         raise ValueError("Expected repo manifest")
-    if any(root.iter("include")) or any(root.iter("submanifest")):
+    if next(root.iter("include"), None) is not None or next(root.iter("submanifest"), None) is not None:
         raise ValueError("Use flattened resolved manifest; includes/submanifests unsupported")
     projects = {}
     for item in root.findall("project"):
