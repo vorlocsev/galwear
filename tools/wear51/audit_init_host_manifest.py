@@ -35,16 +35,22 @@ SEEDS = {
     # external/fmtlib/Android.bp: e1fb5cb55fd1febde9431499a4b886b9bfde5efa
     "system/libbase": ["libbase", "libbase_headers"],
     "external/fmtlib": ["fmtlib", "fmtlib_headers"],
-    "system/logging": ["liblog"],
+    # android-platform-15.0.0_r22, project 54d3fa266d2123c0b076c646fae60d049311052a
+    # system/logging/liblog/Android.bp: f253edaea0bbfd28a6c7015b86b7ecf75152e333
+    "system/logging/liblog": ["liblog", "liblog_headers"],
     # external/selinux/libselinux/Android.bp: eaefc974a6c1259f6a393faeb9e54b491cd706ad
     "external/selinux/libselinux": ["libselinux"],
-    "external/pcre": ["libpcre2 (candidate owner)"],
+    # android-platform-15.0.0_r22, project 8a8f7153df8d9582b9ce930eb9beacef4840a19e
+    # external/pcre/Android.bp: 49413e2db9c7d6279a032211b195eb7f6f51fc56
+    "external/pcre": ["libpcre2"],
     # external/libcap/Android.bp: b247e95daaf4f07c972299e8f729a9ce2c645001
     "external/libcap": ["libcap", "cap_names.h", "cap_names.list.h", "_makenames"],
     # external/protobuf/Android.bp at android-15.0.0_r22:
     # e194951b0570a770ea39e2bb82beb709b950adfa
     "external/protobuf": ["libprotobuf-cpp-lite", "aprotoc", "libprotoc"],
-    "external/zlib": ["libz (candidate owner for aprotoc)"],
+    # android-platform-15.0.0_r22, project 86056a43326ceb4d9f5c3ca2410e51dcdcb4517d
+    # external/zlib/Android.bp: 56676ff53c49dd2d6e15325586007e2528ca4ce7
+    "external/zlib": ["libz", "libz_static"],
     "system/core/property_service/libpropertyinfoserializer": ["libpropertyinfoserializer"],
     "system/core/property_service/libpropertyinfoparser": ["libpropertyinfoparser"],
     "external/googletest": ["GoogleTest"],
