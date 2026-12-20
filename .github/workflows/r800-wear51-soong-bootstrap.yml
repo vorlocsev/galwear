@@ -96,6 +96,8 @@ jobs:
               "device/google/cuttlefish", "packages/apps/DocumentsUI", "packages/modules/Virtualization",
               # Imported namespace required by Cuttlefish multihal, run 50567680673.
               "device/generic/goldfish",
+              # Imported by the Goldfish namespace, run 50569469524.
+              "device/generic/goldfish-opengl",
               "prebuilts/build-tools", "prebuilts/jdk/jdk21", "system/core",
               # aosp_arm64 inherits gsi_release.mk: PRODUCT_EXTRA_VNDK_VERSIONS 30–34.
               # Fetch original snapshots, not placeholder Android.bp files.
@@ -175,10 +177,12 @@ jobs:
               "device/google/cuttlefish": "6b140b74d9ec0b55ce230ff11994c627768d7419",
               "packages/apps/DocumentsUI": "7708fc82ad2bf1670604eecb2307f89870310974",
               "packages/modules/Virtualization": "342fd86e60b29efdc28703697342e4d6376afce3",
+              # Verified detached checkout in run 50569469524, job 156037783048.
+              "device/generic/goldfish": "d9d060482a6d8a0f572ba5a931ca13d58935291a",
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"device/generic/goldfish"}
+          new_candidates = {"device/generic/goldfish-opengl"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -271,7 +275,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_GOLDFISH_NAMESPACE_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_GOLDFISH_OPENGL_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -385,6 +389,7 @@ jobs:
           test "$(git -C "$TOP/system/core" hash-object "$serializer/include/property_info_serializer/property_info_serializer.h")" = dfb1d11794c296d9ddee7dc6463a1a4e7d54bb9b
           cat > "$smoke/roundtrip.cpp" <<'CPP'
           #include <cstring>
+          #include <fstream>
           #include <string>
           #include <vector>
           #include "property_info_parser/property_info_parser.h"
@@ -394,7 +399,8 @@ jobs:
           using android::properties::PropertyInfoArea;
           using android::properties::PropertyInfoEntry;
 
-          int main() {
+          int main(int argc, char** argv) {
+              if (argc != 2) return 14;
               std::vector<PropertyInfoEntry> entries;
               std::vector<std::string> errors;
               using android::properties::ParsePropertyInfoFile;
@@ -456,6 +462,11 @@ jobs:
               error.clear();
               if (BuildTrie(partial_duplicate, "u:object_r:default_prop:s0", "string", &rejected, &error) ||
                   error.find("Duplicate prefix") == std::string::npos) return 13;
+              // Export only the synthetic, successfully validated trie.
+              std::ofstream out(argv[1], std::ios::binary | std::ios::trunc);
+              out.write(blob.data(), static_cast<std::streamsize>(blob.size()));
+              out.close();
+              if (!out) return 15;
               return 0;
           }
           CPP
@@ -472,7 +483,7 @@ jobs:
              clang++ -std=c++20 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L -I"$TOP/system/libbase/include" -c "$TOP/system/libbase/posix_strerror_r.cpp" -o "$smoke/posix_strerror_r.o" &&
              clang++ -std=c++20 -Wall -Wextra -Werror -I"$TOP/system/libbase/include" -c "$TOP/system/libbase/stringprintf.cpp" -o "$smoke/stringprintf.o" &&
              clang++ -std=c++20 -Wall -Wextra -Werror -include algorithm -include string.h -I"$parser/include" -I"$serializer/include" -I"$TOP/system/libbase/include" -I"$TOP/external/fmtlib/include" "$smoke/roundtrip.cpp" "$serializer/property_info_file.cpp" "$serializer/property_info_serializer.cpp" "$serializer/trie_builder.cpp" "$serializer/trie_serializer.cpp" "$TOP/system/libbase/strings.cpp" "$smoke/posix_strerror_r.o" "$smoke/stringprintf.o" "$smoke/libpropertyinfoparser.a" -o "$smoke/roundtrip" &&
-             "$smoke/roundtrip"; then
+             "$smoke/roundtrip" "$smoke/generated.property_info"; then
             file "$smoke/roundtrip"
             sha256sum "$smoke/roundtrip"
             echo 'PROPERTY_INFO_SERIALIZER_ROUNDTRIP=PASS'
@@ -485,6 +496,68 @@ jobs:
             echo 'PROPERTY_INFO_SERIALIZER_ROUNDTRIP=FAIL'
           fi
           echo 'property_serializer_built_by_soong=false'
+          # Exercise the original read-only file loader as a non-root process.
+          # Root ownership is required by LoadPath. Only install synthetic
+          # files in this job's disposable scratch directory using sudo.
+          cat > "$smoke/file_loader.cpp" <<'CPP'
+          #include <cstring>
+          #include "property_info_parser/property_info_parser.h"
+          int main(int argc, char** argv) {
+              if (argc != 7) return 1;
+              android::properties::PropertyInfoAreaFile area;
+              if (!area.LoadPath(argv[1]) || !area) return 2;
+              const char* context = nullptr;
+              const char* type = nullptr;
+              area->GetPropertyInfo("persist.galwear.enabled", &context, &type);
+              if (!context || !type ||
+                  std::strcmp(context, "u:object_r:galwear_enabled_prop:s0") != 0 ||
+                  std::strcmp(type, "bool") != 0) return 3;
+              area.Reset();
+              if (area) return 4;
+              for (int i = 2; i < argc; ++i) {
+                  if (area.LoadPath(argv[i]) || area) return 10 + i;
+              }
+              return 0;
+          }
+          CPP
+          host_file_loader_rc=1
+          if [ "$host_serializer_rc" -eq 0 ]; then
+            # AOSP PropertyInfoAreaHeader contains six uint32_t fields.
+            # Only mutate the size/version of a validated synthetic fixture.
+            python3 - "$smoke" <<'PY'
+          import pathlib
+          import struct
+          import sys
+          root = pathlib.Path(sys.argv[1])
+          blob = (root / "generated.property_info").read_bytes()
+          assert len(blob) >= 24
+          assert struct.unpack_from("<I", blob, 8)[0] == len(blob)
+          (root / "truncated.input").write_bytes(blob[:8])
+          bad_size = bytearray(blob)
+          struct.pack_into("<I", bad_size, 8, len(blob) + 1)
+          (root / "bad_size.input").write_bytes(bad_size)
+          bad_version = bytearray(blob)
+          struct.pack_into("<I", bad_version, 4, 2)
+          (root / "bad_version.input").write_bytes(bad_version)
+          PY
+            if [ "$(id -u)" -ne 0 ] &&
+               sudo -n install -o 0 -g 0 -m 0644 "$smoke/generated.property_info" "$smoke/valid.fixture" &&
+               sudo -n install -o 0 -g 0 -m 0664 "$smoke/generated.property_info" "$smoke/writable.fixture" &&
+               sudo -n install -o 0 -g 0 -m 0644 "$smoke/truncated.input" "$smoke/truncated.fixture" &&
+               sudo -n install -o 0 -g 0 -m 0644 "$smoke/bad_size.input" "$smoke/bad_size.fixture" &&
+               sudo -n install -o 0 -g 0 -m 0644 "$smoke/bad_version.input" "$smoke/bad_version.fixture" &&
+               ln -s valid.fixture "$smoke/symlink.fixture" &&
+               clang++ -std=c++17 -Wall -Wextra -Werror -I"$parser/include" "$smoke/file_loader.cpp" "$smoke/libpropertyinfoparser.a" -o "$smoke/file_loader" &&
+               "$smoke/file_loader" "$smoke/valid.fixture" "$smoke/writable.fixture" "$smoke/symlink.fixture" "$smoke/truncated.fixture" "$smoke/bad_size.fixture" "$smoke/bad_version.fixture"; then
+              host_file_loader_rc=0
+              echo 'PROPERTY_INFO_FILE_LOADER=PASS'
+              echo 'PROPERTY_INFO_FILE_LOADER_CASES=6'
+            else
+              echo 'PROPERTY_INFO_FILE_LOADER=FAIL'
+            fi
+          else
+            echo 'PROPERTY_INFO_FILE_LOADER=NOT_RUN'
+          fi
           # First configuration probe, using unmodified product definitions.
           # A reduced tree is expected to expose missing configuration inputs.
           # No missing-dependency bypass, no target images, no flash.
@@ -511,6 +584,7 @@ jobs:
           echo 'CTS_NETWORK_TEST_SOURCE_CHECKOUT=PASS'
           echo 'AVF_DEVICE_TEST_SOURCE_CHECKOUT=PASS'
           echo 'GOLDFISH_SOURCE_CHECKOUT=PASS'
+          echo 'GOLDFISH_OPENGL_SOURCE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
@@ -532,6 +606,7 @@ jobs:
           echo 'ninja_graph_generated=true'
           test "$host_parser_rc" -eq 0
           test "$host_serializer_rc" -eq 0
+          test "$host_file_loader_rc" -eq 0
           echo 'dependency_closure_verified=false'
           echo 'libinit_host_built=false'
           echo 'safe_to_flash=false'
