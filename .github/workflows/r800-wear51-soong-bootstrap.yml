@@ -89,6 +89,9 @@ jobs:
               "packages/modules/Wifi", "frameworks/libs/modules-utils",
               # Candidate owners of netd_defaults, bpf_cc_defaults and resolv_test_defaults.
               "system/netd", "system/bpf", "packages/modules/DnsResolver",
+              # Candidate owners of CTS and Connectivity test defaults from run 50564649566.
+              "test/suite_harness", "platform_testing", "external/skia",
+              "packages/services/Car", "system/extras", "packages/modules/NetworkStack",
               "prebuilts/build-tools", "prebuilts/jdk/jdk21", "system/core",
               # aosp_arm64 inherits gsi_release.mk: PRODUCT_EXTRA_VNDK_VERSIONS 30–34.
               # Fetch original snapshots, not placeholder Android.bp files.
@@ -153,10 +156,15 @@ jobs:
               "packages/modules/Connectivity": "64cd443febd3ee0fd5c90b47089d82b96850c1e9",
               "packages/modules/Wifi": "d903337d93ddbbf979d7e7a28241392233d79aca",
               "frameworks/libs/modules-utils": "e43902f3132a6c60d4fb2bb3ef687db506371cec",
+              # Verified detached checkouts in run 50564649566, job 156022777268.
+              "system/netd": "8542734a0dd1db395a4d42aae09c37f3c3c3e7a1",
+              "system/bpf": "55039e042b8390f50b0bdd70c11a2419f6d8fd50",
+              "packages/modules/DnsResolver": "1f9421eb0f173da2f359a19de142e4334ea99050",
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"system/netd", "system/bpf", "packages/modules/DnsResolver"}
+          new_candidates = {"test/suite_harness", "platform_testing", "external/skia",
+                            "packages/services/Car", "system/extras", "packages/modules/NetworkStack"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -173,7 +181,7 @@ jobs:
               def git(*args):
                   return subprocess.check_output(
                       ["git", "-C", str(dest), "-c", "http.followRedirects=false", *args],
-                      text=True, timeout=600 if path in {"prebuilts/clang/host/linux-x86", "toolchain/pgo-profiles", "frameworks/base", "cts"} else 240).strip()
+                      text=True, timeout=600 if path in {"prebuilts/clang/host/linux-x86", "toolchain/pgo-profiles", "frameworks/base", "cts", "external/skia", "platform_testing", "packages/services/Car"} else 240).strip()
               git("init", "-q")
               # Retry network transfers only; never retry a pin mismatch.
               for attempt in range(1, 4):
@@ -243,7 +251,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_NETWORK_DEFAULTS_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_CTS_NETWORK_TEST_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -266,6 +274,8 @@ jobs:
               "framework-wifi-test-defaults", "modules-utils-testable-device-config-defaults",
               "modules-utils-extended-mockito-rule-defaults",
               "netd_defaults", "bpf_cc_defaults", "resolv_test_defaults",
+              "sts_defaults", "skia_deps", "car-framework-aconfig-libraries",
+              "simpleperf_static_libs", "libnetworkstackutilsjni_deps",
           }
           found_defaults = {name: [] for name in sorted(required_defaults)}
           for path in targets:
@@ -393,10 +403,11 @@ jobs:
           host_serializer_rc=0
           # posix_strerror_r.cpp undefines _GNU_SOURCE before string.h.
           # Compile it separately, without the forced serializer headers.
+          # Explicitly expose the XSI/POSIX strerror_r declaration on glibc.
           if [ "$host_parser_rc" -eq 0 ] &&
              test -f "$TOP/system/libbase/posix_strerror_r.cpp" &&
              test -f "$TOP/system/libbase/stringprintf.cpp" &&
-             clang++ -std=c++20 -Wall -Wextra -Werror -I"$TOP/system/libbase/include" -c "$TOP/system/libbase/posix_strerror_r.cpp" -o "$smoke/posix_strerror_r.o" &&
+             clang++ -std=c++20 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L -I"$TOP/system/libbase/include" -c "$TOP/system/libbase/posix_strerror_r.cpp" -o "$smoke/posix_strerror_r.o" &&
              clang++ -std=c++20 -Wall -Wextra -Werror -I"$TOP/system/libbase/include" -c "$TOP/system/libbase/stringprintf.cpp" -o "$smoke/stringprintf.o" &&
              clang++ -std=c++20 -Wall -Wextra -Werror -include algorithm -include string.h -I"$parser/include" -I"$serializer/include" -I"$TOP/system/libbase/include" -I"$TOP/external/fmtlib/include" "$smoke/roundtrip.cpp" "$serializer/property_info_file.cpp" "$serializer/property_info_serializer.cpp" "$serializer/trie_builder.cpp" "$serializer/trie_serializer.cpp" "$TOP/system/libbase/strings.cpp" "$smoke/posix_strerror_r.o" "$smoke/stringprintf.o" "$smoke/libpropertyinfoparser.a" -o "$smoke/roundtrip" &&
              "$smoke/roundtrip"; then
@@ -432,6 +443,7 @@ jobs:
           echo 'CSUITE_MEDIA_SOURCE_CHECKOUT=PASS'
           echo 'MEDIA_TEST_DEFAULTS_SOURCE_CHECKOUT=PASS'
           echo 'NETWORK_DEFAULTS_SOURCE_CHECKOUT=PASS'
+          echo 'CTS_NETWORK_TEST_SOURCE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
