@@ -260,6 +260,8 @@ jobs:
               "system/libhidl": "8222fbe171c3d6fadfe95119c180cf3010c392a8",
               # Verified detached checkout in run 50643621705, job 156269154294.
               "system/libhwbinder": "77b80299c8bdfeca3ae6d0ce27ae1ad3db289be3",
+              # Verified detached checkout in run 50647472689, job 156281223680.
+              "external/hamcrest": "13e4719e1a36da4ffe406e4545ee2b1694a8da4f",
               # Verified detached checkouts in run 50636908342, job 156248084080.
               "tools/tradefederation/core": "d3b7896ca40f4b5813b645eb868d918974d4a7a7",
               "external/junit": "cf4566a71d1ceff9434d496a1a618cf8c03b0ae3",
@@ -277,7 +279,7 @@ jobs:
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"external/hamcrest"}
+          new_candidates = set()
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -370,7 +372,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_HAMCREST_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -1111,13 +1113,32 @@ jobs:
           # The object-only probe cannot register or start services.
           host_service_parser_rc=1
           protobuf="$TOP/external/protobuf"
-          test "$(git -C "$protobuf" hash-object "$protobuf/CMakeLists.txt")" = 04cb3303ac6a5f1e79945edbe30c88f1a8659e7d
-          test "$(git -C "$TOP/system/core" hash-object "$init/subcontext.proto")" = 068c7ce479d5e9e0e96ec1d62e5ea247ddbab322
-          test "$(git -C "$TOP/system/core" hash-object "$init/service_parser.cpp")" = ec3b176d427ff435343bacff879e50920d0296d4d
-          test "$(git -C "$TOP/system/core" hash-object "$init/service_parser.h")" = f06cfc47d9f5f12e7e8c68423b570bdf695f8034
-          test "$(git -C "$TOP/system/core" hash-object "$init/service.h")" = ae75553d3213ad0d5c8e960b384d1d644d432c7d
-          test "$(git -C "$TOP/system/core" hash-object "$init/service_list.h")" = fd7fc05cdebaa05b3d62dff4cd668d8b384cd196
+          # Fail with a useful diagnostic instead of a silent shell test.
+          verify_service_blob() {
+            local project="$1" source="$2" expected="$3" actual
+            if ! [[ "$expected" =~ ^[0-9a-f]{40}$ ]]; then
+              printf 'SERVICE_SOURCE_PIN_INVALID path=%s expected=%s\n' "$source" "$expected" >&2
+              return 1
+            fi
+            if ! actual="$(git -C "$project" hash-object "$source")"; then
+              printf 'SERVICE_SOURCE_HASH_FAILED path=%s\n' "$source" >&2
+              return 1
+            fi
+            if [ "$actual" != "$expected" ]; then
+              printf 'SERVICE_SOURCE_PIN_MISMATCH path=%s expected=%s actual=%s\n' "$source" "$expected" "$actual" >&2
+              return 1
+            fi
+            printf 'SERVICE_SOURCE_PIN_MATCH path=%s sha=%s\n' "$source" "$actual"
+          }
+          verify_service_blob "$protobuf" "$protobuf/CMakeLists.txt" 04cb3303ac6a5f1e79945edbe30c88f1a8659e7d
+          verify_service_blob "$TOP/system/core" "$init/subcontext.proto" 068c7ce479d5e9e0e96ec1d62e5ea247ddbab322
+          verify_service_blob "$TOP/system/core" "$init/service_parser.cpp" ec3b176d427ff435343bacff879e50920d0296d4
+          verify_service_blob "$TOP/system/core" "$init/service_parser.h" f06cfc47d9f5f12e7e8c68423b570bdf695f8034
+          verify_service_blob "$TOP/system/core" "$init/service.h" ae75553d3213ad0d5c8e960b384d1d644d432c7d
+          verify_service_blob "$TOP/system/core" "$init/service_list.h" fd7fc05cdebaa05b3d62dff4cd668d8b384cd196
+          echo 'INIT_SERVICE_SOURCE_PINS=PASS'
           mkdir -p "$smoke/generated"
+          echo 'INIT_PROTOBUF_HOST_BUILD=START'
           if timeout 120 cmake -S "$protobuf" -B "$smoke/protobuf-build" -G Ninja \
                -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
                -Dprotobuf_BUILD_TESTS=OFF -Dprotobuf_BUILD_SHARED_LIBS=OFF \
