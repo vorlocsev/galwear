@@ -107,6 +107,8 @@ jobs:
               # Candidate owners of API stubs and car service module, run 50575845969.
               "art", "libcore", "prebuilts/module_sdk/art", "prebuilts/sdk",
               "frameworks/opt/car/services",
+              # Candidate provider of elfutils_transitive_defaults, run 50622998339.
+              "external/elfutils",
               "prebuilts/build-tools", "prebuilts/jdk/jdk21", "system/core",
               # aosp_arm64 inherits gsi_release.mk: PRODUCT_EXTRA_VNDK_VERSIONS 30–34.
               # Fetch original snapshots, not placeholder Android.bp files.
@@ -199,11 +201,16 @@ jobs:
               # Verified detached checkouts in run 50575845969, job 156057961632.
               "external/wayland": "84e872a0dc482bffdb63672969dd03a827d67c73",
               "external/wayland-protocols": "6c119a463dd5c45dd05bbe67429293292dde15ee",
+              # Verified detached checkouts in run 50622998339, job 156204634195.
+              "art": "795d594fd825385562da6b089ea9b2033f3abf5a",
+              "libcore": "89a6322812dc8573315e60046e7959c50dad91d4",
+              "prebuilts/module_sdk/art": "c3a3f8110c7425991db548da68e390a07e623c8f",
+              "prebuilts/sdk": "344a7f5ef16c479e7a7f54ee6567a9d112f9e72b",
+              "frameworks/opt/car/services": "3fe80c1563bcaceefaedd74f907104ca7c74870a",
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"art", "libcore", "prebuilts/module_sdk/art", "prebuilts/sdk",
-                            "frameworks/opt/car/services"}
+          new_candidates = {"external/elfutils"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -296,7 +303,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_ART_SDK_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_ELFUTILS_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -329,7 +336,7 @@ jobs:
               "art.module.public.api.stubs.module_lib", "art.module.intra.core.api.stubs",
               "art-module-intra-core-api-stubs-system-modules-lib", "art.module.public.api.stubs",
               "core-lambda-stubs-for-system-modules", "art.module.api.annotations.for.system.modules",
-              "car-frameworks-service-module",
+              "car-frameworks-service-module", "elfutils_transitive_defaults",
           }
           found_defaults = {name: [] for name in sorted(required_defaults)}
           for path in targets:
@@ -735,6 +742,17 @@ jobs:
           printf '%s\n' 'unknown_section' > "$smoke/invalid.rc"
           test ! -e "$smoke/invalid.rc.missing"
           host_init_parser_runtime_rc=1
+          # Verify the original liblog inputs at the already pinned AOSP revision.
+          logsrc="$TOP/system/logging/liblog"
+          test "$(git -C "$TOP/system/logging" hash-object "$logsrc/Android.bp")" = 49a26f8c32c9de59bf964baa632d159647095ebb
+          test "$(git -C "$TOP/system/logging" hash-object "$logsrc/logger_write.cpp")" = 2ed4887b54f59edba99387eba42bb543589b8537
+          test "$(git -C "$TOP/system/logging" hash-object "$logsrc/properties.cpp")" = 8a8b4439ce2472f76c6f556d63b275b1510da898
+          test "$(git -C "$TOP/system/logging" hash-object "$logsrc/logger_name.cpp")" = afab5e3f9a21edf418239134adf5c5cb6d1629d6
+          test "$(git -C "$TOP/bionic" hash-object "$TOP/bionic/libc/include/android/set_abort_message.h")" = 6ad567862feed0ba4f6c1715a0eb2f2acbc19a94
+          # Expose only this genuine Bionic header, not its libc headers, to
+          # the glibc host compiler. Android-only branches remain disabled.
+          mkdir -p "$smoke/liblog-host-include/android"
+          ln -s "$TOP/bionic/libc/include/android/set_abort_message.h" "$smoke/liblog-host-include/android/set_abort_message.h"
           # Run 50575845969 exposed two Clang extensions in upstream libbase.
           # Keep the warnings visible; relax their fatality only for logging.cpp.
           if [ "$host_init_parser_rc" -eq 0 ] &&
@@ -750,6 +768,9 @@ jobs:
                -I"$TOP/external/fmtlib/include" \
                "$smoke/parser_smoke.cpp" "$init/parser.cpp" "$init/tokenizer.cpp" \
                "$TOP/system/libbase/file.cpp" "$smoke/libbase_logging.o" \
+               -I"$smoke/liblog-host-include" -I"$TOP/system/core/libcutils/include" \
+               -DLIBLOG_LOG_TAG=1006 -DSNET_EVENT_LOG_TAG=1397638484 -DANDROID_DEBUGGABLE=0 \
+               "$logsrc/logger_write.cpp" "$logsrc/properties.cpp" "$logsrc/logger_name.cpp" \
                "$TOP/system/libbase/threads.cpp" "$TOP/system/libbase/strings.cpp" \
                "$smoke/posix_strerror_r.o" "$smoke/stringprintf.o" \
                -Wl,--gc-sections -Wl,--no-undefined -o "$smoke/parser_smoke" &&
@@ -759,6 +780,7 @@ jobs:
             sha256sum "$smoke/parser_smoke"
             echo 'INIT_PARSER_INSECURE_ENTRY_HOST_SMOKE=PASS'
             echo 'INIT_PARSER_RECORDING_CASES=5'
+            echo 'INIT_PARSER_ORIGINAL_LIBLOG_SUBSET_LINK=PASS'
           else
             echo 'INIT_PARSER_INSECURE_ENTRY_HOST_SMOKE=FAIL'
           fi
@@ -796,6 +818,7 @@ jobs:
           echo 'VIRTUAL_GRAPHICS_SOURCE_CHECKOUT=PASS'
           echo 'WAYLAND_SOURCE_CHECKOUT=PASS'
           echo 'ART_SDK_SOURCE_CHECKOUT=PASS'
+          echo 'ELFUTILS_SOURCE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
