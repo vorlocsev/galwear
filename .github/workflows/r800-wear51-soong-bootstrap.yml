@@ -120,6 +120,8 @@ jobs:
               "external/ot-br-posix", "external/erofs-utils",
               # Hardware, linker and HIDL dependency candidates, run 50636908342.
               "hardware/libhardware", "system/linkerconfig", "system/libhidl",
+              # Candidate provider of libhwbinder-impl-shared-libs, run 50639958170.
+              "system/libhwbinder",
               # Candidate owners of language and test dependencies, run 50634570650.
               "tools/tradefederation/core",
               "external/junit",
@@ -250,6 +252,10 @@ jobs:
               # Verified detached checkouts in run 50634570650, job 156240788086.
               "external/ot-br-posix": "4a64e381480ef79f0532b2421e44e6ee336b8e0d",
               "external/erofs-utils": "33b1fccf6a0fada2c2875d400ed01119b7676ee5",
+              # Verified detached checkouts in run 50639958170, job 156257683711.
+              "hardware/libhardware": "e01b6f769022e40d0923dee176e8dc7cd1d52984",
+              "system/linkerconfig": "e5eeaa8e05bc25a862c0c861bda7c8a6bfb42dad",
+              "system/libhidl": "8222fbe171c3d6fadfe95119c180cf3010c392a8",
               # Verified detached checkouts in run 50636908342, job 156248084080.
               "tools/tradefederation/core": "d3b7896ca40f4b5813b645eb868d918974d4a7a7",
               "external/junit": "cf4566a71d1ceff9434d496a1a618cf8c03b0ae3",
@@ -267,7 +273,7 @@ jobs:
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"hardware/libhardware", "system/linkerconfig", "system/libhidl"}
+          new_candidates = {"system/libhwbinder"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -360,7 +366,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_HARDWARE_LINKER_HIDL_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_HWBINDER_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -401,6 +407,7 @@ jobs:
               "kotlin-annotations", "kotlinx_coroutines", "libproc_macro2", "libquote", "libsyn",
               "auto_value_annotations", "guava", "apache-commons-math3", "gson", "args4j-2.0.28", "auto_value_plugin",
               "libhardware_headers", "linkerconfig", "android.hidl.base@1.0_interface", "android.hidl.base@1.0",
+              "libhwbinder-impl-shared-libs",
           }
           # Inventory explicit fuzzer lists from the pinned upstream SELinux map.
           # This is a diagnostic literal-name scan, not a replacement for Soong.
@@ -885,6 +892,36 @@ jobs:
           test "$(git -C "$TOP/system/core" hash-object "$init/import_parser.cpp")" = e4b25ca410a4ae706eb2e2f930b2bbcf5f9528e9
           test "$(git -C "$TOP/system/core" hash-object "$init/import_parser.h")" = 5bf9c6c66692557e1412a73480232d536d5f85cb
           test "$(git -C "$TOP/system/libbase" hash-object "$TOP/system/libbase/properties.cpp")" = e217c9ed4e86153172434c8fab73f28edf148173
+          # Original 25Q1 host property comparator is not const-invocable.
+          # GCC 14 libstdc++ rejects it; adapt only a disposable source copy.
+          # Preserve the upstream checkout and disclose the changed translation unit.
+          python3 - "$TOP/system/libbase/properties.cpp" "$smoke/libbase_properties_host.cpp" <<'PY'
+          import sys
+          from pathlib import Path
+          original = Path(sys.argv[1]).read_text()
+          patched = original
+          signatures = [
+              "bool operator()(const prop_info& lhs, const prop_info& rhs)",
+              "bool operator()(std::string_view lhs, const prop_info& rhs)",
+              "bool operator()(const prop_info& lhs, std::string_view rhs)",
+          ]
+          for sig in signatures:
+              old = sig + " {"
+              new = sig + " const {"
+              if patched.count(old) != 1:
+                  raise RuntimeError("unexpected upstream comparator signature: " + sig)
+              patched = patched.replace(old, new)
+          restored = patched
+          for sig in signatures:
+              restored = restored.replace(sig + " const {", sig + " {")
+          if restored != original:
+              raise RuntimeError("host compatibility patch changed unexpected content")
+          Path(sys.argv[2]).write_text(patched)
+          print("LIBBASE_HOST_COMPARATOR_CONST_PATCH=3")
+          PY
+          test "$(git -C "$TOP/system/libbase" hash-object "$TOP/system/libbase/properties.cpp")" = e217c9ed4e86153172434c8fab73f28edf148173
+          sha256sum "$smoke/libbase_properties_host.cpp"
+          echo 'libbase_host_properties_source_adapted=true'
           cat > "$smoke/secure_parser_smoke.cpp" <<'CPP'
           #include <functional>
           #include <memory>
@@ -1039,7 +1076,7 @@ jobs:
                -DLIBLOG_LOG_TAG=1006 -DSNET_EVENT_LOG_TAG=1397638484 -DANDROID_DEBUGGABLE=0 \
                "$smoke/secure_parser_smoke.cpp" "$init/parser.cpp" "$init/tokenizer.cpp" "$smoke/init_util.o" \
                "$init/host_import_parser.cpp" "$init/import_parser.cpp" \
-               "$TOP/system/libbase/properties.cpp" \
+               "$smoke/libbase_properties_host.cpp" \
                "$TOP/system/libbase/file.cpp" "$TOP/system/libbase/chrono_utils.cpp" "$smoke/libbase_logging.o" \
                "$logsrc/logger_write.cpp" "$logsrc/properties.cpp" "$smoke/liblog_logger_name.o" \
                "$TOP/system/libbase/threads.cpp" "$TOP/system/libbase/strings.cpp" \
@@ -1059,6 +1096,7 @@ jobs:
             echo 'INIT_RECURSIVE_IMPORT_CASES=4'
             echo 'INIT_RECURSIVE_IMPORT=PASS'
             echo 'init_recursive_import_tested=true'
+            echo 'init_recursive_import_uses_host_compat_properties=true'
             echo 'init_parser_secure_readfile_tested=true'
           else
             echo 'INIT_PARSER_SECURE_ENTRY_HOST_SMOKE=FAIL'
@@ -1104,6 +1142,7 @@ jobs:
           echo 'OT_EROFS_CANDIDATE_CHECKOUT=PASS'
           echo 'LANGUAGE_TEST_SOURCE_CANDIDATE_CHECKOUT=PASS'
           echo 'HARDWARE_LINKER_HIDL_CANDIDATE_CHECKOUT=PASS'
+          echo 'HWBINDER_CANDIDATE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
