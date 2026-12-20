@@ -139,6 +139,9 @@ jobs:
               # Large tools/layoutlib prebuilts deliberately deferred for disk review.
               "external/ow2-asm", "external/javassist", "external/grpc-grpc-java",
               "external/mockito", "external/objenesis", "external/opencensus-java",
+              # Bounded source candidates from run 50686052458, no large prebuilts.
+              "external/apache-commons-bcel", "external/jcommander", "external/perfmark",
+              "external/libusb", "external/jemalloc_new", "system/keymint", "external/escapevelocity",
               # Candidate owners of language and test dependencies, run 50634570650.
               "tools/tradefederation/core",
               "external/junit",
@@ -301,6 +304,13 @@ jobs:
               "prebuilts/cmake/linux-x86": "e57c88d59d7d8408a32b16425158fd2aa64e2b3e",
               "external/libchrome-gestures": "aed3e5085e770be5b69ce25295ecf6ddf906af95",
               "external/error_prone": "b74d98a7c41acf48a623a553cea15f54b99b91e1",
+              # Verified detached checkouts in run 50686052458, job 156402288221.
+              "external/ow2-asm": "2835e6bb194a25e32dae2cc0628d8f988b82bfc0",
+              "external/javassist": "f1fbf3c2ab775ce834e0af96b7a85bdc7a0eac65",
+              "external/grpc-grpc-java": "e07d83d3ffcef9ecfc9f7f475418ec639ff0e5fe",
+              "external/mockito": "ceffa222020788e9b81e120db61d5f29c922f983",
+              "external/objenesis": "7181e2660d4ca83872eb23293fdced5fc95e6a42",
+              "external/opencensus-java": "a24ffb47c3166327784aa05b149974e82e8f71b8",
               # Verified detached checkouts in run 50636908342, job 156248084080.
               "tools/tradefederation/core": "d3b7896ca40f4b5813b645eb868d918974d4a7a7",
               "external/junit": "cf4566a71d1ceff9434d496a1a618cf8c03b0ae3",
@@ -318,8 +328,8 @@ jobs:
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"external/ow2-asm", "external/javassist", "external/grpc-grpc-java",
-                            "external/mockito", "external/objenesis", "external/opencensus-java"}
+          new_candidates = {"external/apache-commons-bcel", "external/jcommander", "external/perfmark",
+                            "external/libusb", "external/jemalloc_new", "system/keymint", "external/escapevelocity"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -412,7 +422,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_JAVA_GRAPH_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_NATIVE_JAVA_GRAPH_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -465,6 +475,8 @@ jobs:
               "javax-annotation-api-prebuilt-host-jar", "javax_annotation-api_1.3.2",
               "mockito", "objenesis", "opencensus-java-api", "opencensus-java-contrib-grpc-metrics",
               "metalava-tools-common-m2-deps", "metalava-gradle-plugin-deps", "layoutlib", "trove-prebuilt",
+              "apache-bcel", "jcommander", "perfmark", "perfmark-api-lib", "libusb", "libusb_platform",
+              "libjemalloc5_je_prefixed", "libkmr_common", "libkmr_crypto_boring", "libkmr_ta", "libkmr_wire", "escapevelocity",
           }
           # Inventory explicit fuzzer lists from the pinned upstream SELinux map.
           # This is a diagnostic literal-name scan, not a replacement for Soong.
@@ -1490,10 +1502,119 @@ jobs:
             echo 'init_action_parser_runtime_tested=false'
           fi
           echo 'init_action_parser_uses_test_command_map=true'
-          echo 'init_service_parser_linked=false'
-          echo 'init_service_parser_runtime_tested=false'
+          # Real Service and ServiceList registration. No service starts, command
+          # execution, privilege transitions or descriptor creation.
+          verify_service_blob "$TOP/system/core" "$init/interprocess_fifo.cpp" 6e0d03186a487aa5a93216e87cd53e3e22cf4399
+          verify_service_blob "$TOP/system/core" "$init/interprocess_fifo.h" cdaac86b506d787fa845b7640ac04759c24c5f62
+          cat > "$smoke/service_registration_smoke.cpp" <<'CPP'
+          #include <algorithm>
+          #include <functional>
+          #include <memory>
+          #include <set>
+          #include <string>
+          #include <vector>
+          #include "service_parser.h"
+
+          int main(int argc, char** argv) {
+            if (argc != 2) return 1;
+            using namespace android::init;
+            unsigned invoked = 0;
+            const BuiltinFunctionMap map{
+                {"sentinel", {1, 1, {false, [&invoked](const BuiltinArguments&) -> Result<void> {
+                  ++invoked;
+                  return Error() << "sentinel must not execute";
+                }}}}
+            };
+            Action::set_function_map(&map);
+            struct Case { const char* file; unsigned errors; size_t count; const char* program; };
+            const std::vector<Case> cases = {
+                {"valid.rc", 0, 1, "/system/bin/galwear_fixture"},
+                {"missing_program.rc", 1, 0, ""},
+                {"invalid_name.rc", 1, 0, ""},
+                {"duplicate.rc", 1, 1, "/system/bin/galwear_fixture"},
+                {"override.rc", 0, 1, "/system/bin/galwear_replacement"},
+                {"conflicting_flags.rc", 1, 0, ""},
+                {"unknown_option.rc", 1, 1, "/system/bin/galwear_fixture"},
+            };
+            for (size_t i = 0; i < cases.size(); ++i) {
+              ServiceList services;
+              Parser parser;
+              parser.AddSectionParser("service", std::make_unique<ServiceParser>(&services, nullptr));
+              const auto& c = cases[i];
+              if (!parser.ParseConfigFile(std::string(argv[1]) + "/" + c.file).ok() ||
+                  parser.parse_error_count() != c.errors || services.size() != c.count ||
+                  invoked != 0) return 10 + i;
+              if (c.count) {
+                auto* service = services.FindService(std::string("galwear_fixture"));
+                if (!service || service->IsRunning() || service->pid() != 0 ||
+                    service->start_order() != 0 || service->uid() != 12345 ||
+                    service->args().empty() || service->args()[0] != c.program) return 30 + i;
+                if (i == 0 && (service->args() != std::vector<std::string>{c.program, "argument"} ||
+                    service->classnames() != std::set<std::string>{"core", "galwear"} ||
+                    service->IsEnabled() || !(service->flags() & SVC_ONESHOT) ||
+                    service->gid() != 12346)) return 50;
+                if (i == 4 && !service->is_override()) return 51;
+              }
+            }
+            Action::set_function_map(nullptr);
+            return invoked == 0 ? 0 : 60;
+          }
+          CPP
+          mkdir -p "$smoke/service_fixtures"
+          printf '%s\n' 'service galwear_fixture /system/bin/galwear_fixture argument' \
+            '    user 12345' '    group 12346' '    class core galwear' '    disabled' \
+            '    oneshot' '    onrestart sentinel token' > "$smoke/service_fixtures/valid.rc"
+          printf '%s\n' 'service galwear_fixture' > "$smoke/service_fixtures/missing_program.rc"
+          printf '%s\n' 'service invalid/name /system/bin/galwear_fixture' > "$smoke/service_fixtures/invalid_name.rc"
+          printf '%s\n' 'service galwear_fixture /system/bin/galwear_fixture' '    user 12345' \
+            'service galwear_fixture /system/bin/galwear_replacement' '    user 12345' > "$smoke/service_fixtures/duplicate.rc"
+          cp "$smoke/service_fixtures/duplicate.rc" "$smoke/service_fixtures/override.rc"
+          printf '%s\n' '    override' >> "$smoke/service_fixtures/override.rc"
+          printf '%s\n' 'service galwear_fixture /system/bin/galwear_fixture' '    user 12345' \
+            '    critical' '    oneshot' > "$smoke/service_fixtures/conflicting_flags.rc"
+          printf '%s\n' 'service galwear_fixture /system/bin/galwear_fixture' '    user 12345' \
+            '    galwear_unknown_option' > "$smoke/service_fixtures/unknown_option.rc"
+          chmod 0644 "$smoke/service_fixtures/"*.rc
+          host_service_registration_rc=1
+          if [ "$host_action_parser_rc" -eq 0 ] &&
+             clang++ -std=c++20 -Wall -Wextra -Werror -include algorithm -include functional \
+               -ffunction-sections -fdata-sections -pthread \
+               -I"$init" -I"$smoke/generated" -isystem "$protobuf/src" \
+               -I"$TOP/system/libbase/include" -I"$TOP/system/logging/liblog/include" \
+               -I"$TOP/external/fmtlib/include" -I"$smoke/liblog-host-include" \
+               -I"$TOP/system/core/libcutils/include" -I"$TOP/external/libcap/libcap/include" \
+               -DLIBLOG_LOG_TAG=1006 -DSNET_EVENT_LOG_TAG=1397638484 -DANDROID_DEBUGGABLE=0 \
+               "$smoke/service_registration_smoke.cpp" "$init/parser.cpp" "$init/tokenizer.cpp" \
+               "$smoke/service_parser.o" "$smoke/service.o" "$smoke/service_list.o" \
+               "$smoke/action.o" "$smoke/subcontext.o" "$smoke/capabilities.o" \
+               "$smoke/rlimit_parser.o" "$smoke/init_util.o" "$init/interprocess_fifo.cpp" "$smoke/fmt_format.o" \
+               "$smoke/libbase_properties_host.cpp" "$TOP/system/libbase/parsebool.cpp" \
+               "$TOP/system/libbase/file.cpp" "$TOP/system/libbase/chrono_utils.cpp" "$smoke/libbase_logging.o" \
+               "$logsrc/logger_write.cpp" "$logsrc/properties.cpp" "$smoke/liblog_logger_name.o" \
+               "$TOP/system/libbase/threads.cpp" "$TOP/system/libbase/strings.cpp" \
+               "$smoke/posix_strerror_r.o" "$smoke/stringprintf.o" \
+               -Wl,--gc-sections -Wl,--no-undefined -o "$smoke/service_registration_smoke"; then
+            echo 'init_service_parser_linked=true'
+            if ( rc=0; "$smoke/service_registration_smoke" "$smoke/service_fixtures" || rc=$?;
+                 echo "INIT_SERVICE_REGISTRATION_EXEC_EXIT=$rc"; exit "$rc" ); then
+              host_service_registration_rc=0
+              sha256sum "$smoke/service_registration_smoke"
+              echo 'INIT_SERVICE_PARSER_REGISTRATION_HOST_SMOKE=PASS'
+              echo 'INIT_SERVICE_PARSER_REGISTRATION_CASES=7'
+              echo 'init_service_parser_runtime_tested=true'
+              echo 'init_service_parser_sentinel_invocations=0'
+              echo 'init_parser_real_service_action_parsers_tested=true'
+            fi
+          else
+            echo 'init_service_parser_linked=false'
+          fi
+          if [ "$host_service_registration_rc" -ne 0 ]; then
+            echo 'INIT_SERVICE_PARSER_REGISTRATION_HOST_SMOKE=FAIL'
+            echo 'init_service_parser_runtime_tested=false'
+            echo 'init_parser_real_service_action_parsers_tested=false'
+          fi
           echo 'init_service_parser_built_by_soong=false'
-          echo 'init_parser_real_service_action_parsers_tested=false'
+          echo 'init_service_start_tested=false'
           echo 'init_parser_commands_executed=false'
           # First configuration probe, using unmodified product definitions.
           # A reduced tree is expected to expose missing configuration inputs.
@@ -1541,6 +1662,7 @@ jobs:
           echo 'CHROME_ANNOTATION_CANDIDATE_CHECKOUT=PASS'
           echo 'CMAKE_GESTURES_ANNOTATION_CANDIDATE_CHECKOUT=PASS'
           echo 'JAVA_GRAPH_CANDIDATE_CHECKOUT=PASS'
+          echo 'NATIVE_JAVA_GRAPH_CANDIDATE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
@@ -1573,6 +1695,7 @@ jobs:
           test "$host_init_partial_link_rc" -eq 0
           test "$host_capability_rc" -eq 0
           test "$host_action_parser_rc" -eq 0
+          test "$host_service_registration_rc" -eq 0
           echo 'dependency_closure_verified=false'
           echo 'libinit_host_built=false'
           echo 'safe_to_flash=false'
