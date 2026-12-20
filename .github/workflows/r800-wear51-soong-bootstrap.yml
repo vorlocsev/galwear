@@ -135,6 +135,10 @@ jobs:
               "external/libchrome", "external/javapoet", "tools/metalava",
               # Candidate owners of four undefined modules in run 50678817562.
               "prebuilts/cmake/linux-x86", "external/libchrome-gestures", "external/error_prone",
+              # First bounded batch of Java dependency candidates, run 50682536878.
+              # Large tools/layoutlib prebuilts deliberately deferred for disk review.
+              "external/ow2-asm", "external/javassist", "external/grpc-grpc-java",
+              "external/mockito", "external/objenesis", "external/opencensus-java",
               # Candidate owners of language and test dependencies, run 50634570650.
               "tools/tradefederation/core",
               "external/junit",
@@ -293,6 +297,10 @@ jobs:
               "external/libchrome": "635a864187cb8b6c713ff48b7e790a6b21769273",
               "external/javapoet": "53ff1f6b77a38363a61ff037dc7178de5baa7db4",
               "tools/metalava": "115816f9299ab6ddd6b9673b81f34e707f6bacab",
+              # Verified detached checkouts in run 50682536878, job 156391171551.
+              "prebuilts/cmake/linux-x86": "e57c88d59d7d8408a32b16425158fd2aa64e2b3e",
+              "external/libchrome-gestures": "aed3e5085e770be5b69ce25295ecf6ddf906af95",
+              "external/error_prone": "b74d98a7c41acf48a623a553cea15f54b99b91e1",
               # Verified detached checkouts in run 50636908342, job 156248084080.
               "tools/tradefederation/core": "d3b7896ca40f4b5813b645eb868d918974d4a7a7",
               "external/junit": "cf4566a71d1ceff9434d496a1a618cf8c03b0ae3",
@@ -310,7 +318,8 @@ jobs:
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"prebuilts/cmake/linux-x86", "external/libchrome-gestures", "external/error_prone"}
+          new_candidates = {"external/ow2-asm", "external/javassist", "external/grpc-grpc-java",
+                            "external/mockito", "external/objenesis", "external/opencensus-java"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -403,7 +412,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_CMAKE_GESTURES_ANNOTATION_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_JAVA_GRAPH_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -451,6 +460,11 @@ jobs:
               "libsqlite", "conscrypt-for-host", "javaparser", "truth", "jsr305", "d8", "android-smali",
               "libchrome", "javapoet", "stub-annotations",
               "cmake", "ctest", "libchrome-gestures_headers", "error_prone_annotations",
+              "ow2-asm", "ow2-asm-analysis", "ow2-asm-commons", "ow2-asm-tree", "ow2-asm-util",
+              "javassist", "grpc-java", "grpc-java-okhttp-client-lite", "protoc-gen-grpc-java-plugin",
+              "javax-annotation-api-prebuilt-host-jar", "javax_annotation-api_1.3.2",
+              "mockito", "objenesis", "opencensus-java-api", "opencensus-java-contrib-grpc-metrics",
+              "metalava-tools-common-m2-deps", "metalava-gradle-plugin-deps", "layoutlib", "trove-prebuilt",
           }
           # Inventory explicit fuzzer lists from the pinned upstream SELinux map.
           # This is a diagnostic literal-name scan, not a replacement for Soong.
@@ -1433,8 +1447,12 @@ jobs:
           printf '%s\n' 'on boot' '    unknown token' > "$smoke/action_fixtures/unknown_command.rc"
           printf '%s\n' 'on bad.event' > "$smoke/action_fixtures/bad_event.rc"
           chmod 0644 "$smoke/action_fixtures/"*.rc
+          verify_service_blob "$TOP/external/fmtlib" "$TOP/external/fmtlib/src/format.cc" 3ccd8068483cc73f543654cb19f0fd3a4d508a51
           host_action_parser_rc=1
           if [ "$host_init_partial_link_rc" -eq 0 ] &&
+             clang++ -std=c++20 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+               -I"$TOP/external/fmtlib/include" -c "$TOP/external/fmtlib/src/format.cc" \
+               -o "$smoke/fmt_format.o" &&
              clang++ -std=c++20 -Wall -Wextra -Werror -Wno-unused-parameter \
                -include algorithm -include functional -ffunction-sections -fdata-sections -pthread \
                -I"$init" -I"$smoke/generated" -isystem "$protobuf/src" \
@@ -1449,6 +1467,7 @@ jobs:
                -I"$TOP/system/core/libcutils/include" \
                -DLIBLOG_LOG_TAG=1006 -DSNET_EVENT_LOG_TAG=1397638484 -DANDROID_DEBUGGABLE=0 \
                "$smoke/action_parser_smoke.cpp" "$init/parser.cpp" "$init/tokenizer.cpp" \
+               "$smoke/fmt_format.o" \
                "$smoke/action_parser.o" "$smoke/action_manager.o" "$smoke/action.o" \
                "$smoke/subcontext.o" "$smoke/init_util.o" \
                "$smoke/libbase_properties_host.cpp" "$TOP/system/libbase/parsebool.cpp" \
@@ -1457,9 +1476,11 @@ jobs:
                "$TOP/system/libbase/threads.cpp" "$TOP/system/libbase/strings.cpp" \
                "$smoke/posix_strerror_r.o" "$smoke/stringprintf.o" \
                -Wl,--gc-sections -Wl,--no-undefined -o "$smoke/action_parser_smoke" &&
-             "$smoke/action_parser_smoke" "$smoke/action_fixtures"; then
+             ( rc=0; "$smoke/action_parser_smoke" "$smoke/action_fixtures" || rc=$?; \
+               echo "INIT_ACTION_PARSER_EXEC_EXIT=$rc"; exit "$rc" ); then
             host_action_parser_rc=0
-            sha256sum "$smoke/action_parser_smoke"
+            sha256sum "$smoke/action_parser_smoke" "$smoke/fmt_format.o"
+            echo 'INIT_ACTION_PARSER_ORIGINAL_FMT_LINK=PASS'
             echo 'INIT_ACTION_PARSER_REGISTRATION_HOST_SMOKE=PASS'
             echo 'INIT_ACTION_PARSER_REGISTRATION_CASES=9'
             echo 'init_action_parser_runtime_tested=true'
@@ -1519,6 +1540,7 @@ jobs:
           echo 'SQLITE_JAVA_TOOLCHAIN_CANDIDATE_CHECKOUT=PASS'
           echo 'CHROME_ANNOTATION_CANDIDATE_CHECKOUT=PASS'
           echo 'CMAKE_GESTURES_ANNOTATION_CANDIDATE_CHECKOUT=PASS'
+          echo 'JAVA_GRAPH_CANDIDATE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
