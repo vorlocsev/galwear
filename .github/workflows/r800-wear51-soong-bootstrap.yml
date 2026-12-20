@@ -77,6 +77,9 @@ jobs:
               "system/libvintf", "packages/modules/common",
               # xsd_config registration required by run 50555020321.
               "system/tools/xsdc",
+              # Candidate owners of three missing NN and media defaults in run 50556298772.
+              "packages/modules/NeuralNetworks", "frameworks/av",
+              "packages/modules/Media",
               "prebuilts/build-tools", "prebuilts/jdk/jdk21", "system/core",
               # aosp_arm64 inherits gsi_release.mk: PRODUCT_EXTRA_VNDK_VERSIONS 30–34.
               # Fetch original snapshots, not placeholder Android.bp files.
@@ -123,10 +126,13 @@ jobs:
               "system/sepolicy": "e4a36f4174b17bbab9dc043f4a65dc8d87377290",
               "system/libvintf": "70a7ec852fcefd15a4fb57f8f183a8b1c3aacb08",
               "packages/modules/common": "aa44413f98c183239d17366bcd8b803f90acd946",
+              # Verified detached checkout in run 50556298772, job 155996346368.
+              "system/tools/xsdc": "b4b44c75510153c7183ec6ed444e8c52d5ddf977",
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"system/tools/xsdc"}
+          new_candidates = {"packages/modules/NeuralNetworks", "frameworks/av",
+                            "packages/modules/Media"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -213,7 +219,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_XSDC_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_MEDIA_NN_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -225,6 +231,9 @@ jobs:
               "bug_24465209_workaround", "service_fuzzer_defaults",
               "apex-lowest-min-sdk-version",
               "kernel-config-soong-rules", "soong-selinux",
+              "neuralnetworks_utils_defaults",
+              "latest_android_media_soundtrigger_types_import_interface",
+              "latest_android_media_audio_common_types_import_interface",
           }
           found_defaults = {name: [] for name in sorted(required_defaults)}
           for path in targets:
@@ -286,6 +295,7 @@ jobs:
           echo 'DEFAULTS_OWNER_SOURCE_CHECKOUT=PASS'
           echo 'VINTF_OWNER_SOURCE_CHECKOUT=PASS'
           echo 'XSDC_SOURCE_CHECKOUT=PASS'
+          echo 'MEDIA_NN_SOURCE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
