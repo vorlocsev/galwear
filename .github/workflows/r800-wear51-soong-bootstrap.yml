@@ -84,6 +84,9 @@ jobs:
               "frameworks/base", "system/media",
               # CSuite module type and candidate media AIDL defaults owner.
               "test/app_compat/csuite", "frameworks/hardware/interfaces",
+              # Media AIDL definitions and test defaults from run 50560539692.
+              "system/hardware/interfaces", "cts", "packages/modules/Connectivity",
+              "packages/modules/Wifi", "frameworks/libs/modules-utils",
               "prebuilts/build-tools", "prebuilts/jdk/jdk21", "system/core",
               # aosp_arm64 inherits gsi_release.mk: PRODUCT_EXTRA_VNDK_VERSIONS 30–34.
               # Fetch original snapshots, not placeholder Android.bp files.
@@ -139,10 +142,14 @@ jobs:
               # Verified detached checkouts in run 50558998200, job 156004970597.
               "frameworks/base": "074fbb7d6da4b79338a06b33b8191d2fcf7f4167",
               "system/media": "b9df5ad1c9ac98a7fefaac271a55f7ae3db05414",
+              # Verified detached checkouts in run 50560539692, job 156009858725.
+              "test/app_compat/csuite": "b799cd6d6d049de68d5e0a41697f31c478843a1e",
+              "frameworks/hardware/interfaces": "686b56a9107312142308ee0693344b6e0c87c5cd",
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"test/app_compat/csuite", "frameworks/hardware/interfaces"}
+          new_candidates = {"system/hardware/interfaces", "cts", "packages/modules/Connectivity",
+                            "packages/modules/Wifi", "frameworks/libs/modules-utils"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -159,7 +166,7 @@ jobs:
               def git(*args):
                   return subprocess.check_output(
                       ["git", "-C", str(dest), "-c", "http.followRedirects=false", *args],
-                      text=True, timeout=600 if path in {"prebuilts/clang/host/linux-x86", "toolchain/pgo-profiles", "frameworks/base"} else 240).strip()
+                      text=True, timeout=600 if path in {"prebuilts/clang/host/linux-x86", "toolchain/pgo-profiles", "frameworks/base", "cts"} else 240).strip()
               git("init", "-q")
               # Retry network transfers only; never retry a pin mismatch.
               for attempt in range(1, 4):
@@ -229,7 +236,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_CSUITE_MEDIA_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_MEDIA_TEST_DEFAULTS_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -248,6 +255,9 @@ jobs:
               "latest_android_media_audio_common_types_cpp_export_static",
               "framework-minus-apex-aconfig-java-defaults",
               "framework-non-updatable-unbundled-defaults",
+              "cts_defaults", "framework-connectivity-test-defaults",
+              "framework-wifi-test-defaults", "modules-utils-testable-device-config-defaults",
+              "modules-utils-extended-mockito-rule-defaults",
           }
           found_defaults = {name: [] for name in sorted(required_defaults)}
           for path in targets:
@@ -369,9 +379,12 @@ jobs:
               return 0;
           }
           CPP
+          # Host libstdc++ does not supply these transitive includes used by
+          # the pinned AOSP serializer. Force explicit headers in this direct
+          # smoke only; do not edit the upstream checkout or claim Soong equivalence.
           host_serializer_rc=0
           if [ "$host_parser_rc" -eq 0 ] &&
-             clang++ -std=c++20 -Wall -Wextra -Werror -I"$parser/include" -I"$serializer/include" -I"$TOP/system/libbase/include" -I"$TOP/external/fmtlib/include" "$smoke/roundtrip.cpp" "$serializer/property_info_file.cpp" "$serializer/property_info_serializer.cpp" "$serializer/trie_builder.cpp" "$serializer/trie_serializer.cpp" "$TOP/system/libbase/strings.cpp" "$smoke/libpropertyinfoparser.a" -o "$smoke/roundtrip" &&
+             clang++ -std=c++20 -Wall -Wextra -Werror -include algorithm -include string.h -I"$parser/include" -I"$serializer/include" -I"$TOP/system/libbase/include" -I"$TOP/external/fmtlib/include" "$smoke/roundtrip.cpp" "$serializer/property_info_file.cpp" "$serializer/property_info_serializer.cpp" "$serializer/trie_builder.cpp" "$serializer/trie_serializer.cpp" "$TOP/system/libbase/strings.cpp" "$smoke/libpropertyinfoparser.a" -o "$smoke/roundtrip" &&
              "$smoke/roundtrip"; then
             file "$smoke/roundtrip"
             sha256sum "$smoke/roundtrip"
@@ -403,6 +416,7 @@ jobs:
           echo 'MEDIA_NN_SOURCE_CHECKOUT=PASS'
           echo 'FRAMEWORK_MEDIA_SOURCE_CHECKOUT=PASS'
           echo 'CSUITE_MEDIA_SOURCE_CHECKOUT=PASS'
+          echo 'MEDIA_TEST_DEFAULTS_SOURCE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
