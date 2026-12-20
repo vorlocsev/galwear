@@ -80,6 +80,8 @@ jobs:
               # Candidate owners of three missing NN and media defaults in run 50556298772.
               "packages/modules/NeuralNetworks", "frameworks/av",
               "packages/modules/Media",
+              # Candidate owners of the framework and media AIDL defaults in run 50557578372.
+              "frameworks/base", "system/media",
               "prebuilts/build-tools", "prebuilts/jdk/jdk21", "system/core",
               # aosp_arm64 inherits gsi_release.mk: PRODUCT_EXTRA_VNDK_VERSIONS 30–34.
               # Fetch original snapshots, not placeholder Android.bp files.
@@ -128,11 +130,14 @@ jobs:
               "packages/modules/common": "aa44413f98c183239d17366bcd8b803f90acd946",
               # Verified detached checkout in run 50556298772, job 155996346368.
               "system/tools/xsdc": "b4b44c75510153c7183ec6ed444e8c52d5ddf977",
+              # Verified detached checkouts in run 50557578372, job 156000394129.
+              "packages/modules/NeuralNetworks": "12611c3a9a5254f8383ed2c00829cfffaca7319a",
+              "frameworks/av": "ec779b8e0859a360c3d303172224686826e6e0e1",
+              "packages/modules/Media": "67a6716fa66f5bfa44f98e7c3c0e29cfce8c975c",
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"packages/modules/NeuralNetworks", "frameworks/av",
-                            "packages/modules/Media"}
+          new_candidates = {"frameworks/base", "system/media"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -149,7 +154,7 @@ jobs:
               def git(*args):
                   return subprocess.check_output(
                       ["git", "-C", str(dest), "-c", "http.followRedirects=false", *args],
-                      text=True, timeout=600 if path in {"prebuilts/clang/host/linux-x86", "toolchain/pgo-profiles"} else 240).strip()
+                      text=True, timeout=600 if path in {"prebuilts/clang/host/linux-x86", "toolchain/pgo-profiles", "frameworks/base"} else 240).strip()
               git("init", "-q")
               # Retry network transfers only; never retry a pin mismatch.
               for attempt in range(1, 4):
@@ -219,7 +224,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_MEDIA_NN_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_FRAMEWORK_MEDIA_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -234,6 +239,10 @@ jobs:
               "neuralnetworks_utils_defaults",
               "latest_android_media_soundtrigger_types_import_interface",
               "latest_android_media_audio_common_types_import_interface",
+              "latest_android_media_audio_common_types_cpp_export_shared",
+              "latest_android_media_audio_common_types_cpp_export_static",
+              "framework-minus-apex-aconfig-java-defaults",
+              "framework-non-updatable-unbundled-defaults",
           }
           found_defaults = {name: [] for name in sorted(required_defaults)}
           for path in targets:
@@ -277,6 +286,41 @@ jobs:
           file "$OUT_DIR/soong_build"
           sha256sum "$OUT_DIR/soong_build"
           echo 'SOONG_BUILD_BOOTSTRAP=PASS'
+          # Independent native host smoke for one original libinit_host dependency.
+          # This is deliberately not a Soong-built module or an Android target binary.
+          parser="$TOP/system/core/property_service/libpropertyinfoparser"
+          test "$(git -C "$TOP/system/core" hash-object "$parser/property_info_parser.cpp")" = 489d81a67cf47a0394f095857d47787bf3b4f318
+          test "$(git -C "$TOP/system/core" hash-object "$parser/include/property_info_parser/property_info_parser.h")" = 65705accbc78ce10f8635ea250621f05951c1e56
+          smoke="$OUT_DIR/galwear-property-parser-host"
+          mkdir -p "$smoke"
+          cat > "$smoke/smoke.cpp" <<'CPP'
+          #include "property_info_parser/property_info_parser.h"
+          int main(int argc, char** argv) {
+              if (argc != 2) return 1;
+              android::properties::PropertyInfoAreaFile area;
+              if (area) return 2;
+              if (area.LoadPath(argv[1]) || area) return 3;
+              area.Reset();
+              if (area) return 4;
+              return 0;
+          }
+          CPP
+          test ! -e "$smoke/nonexistent"
+          host_parser_rc=0
+          if command -v clang++ >/dev/null &&
+             clang++ --version &&
+             clang++ -std=c++17 -Wall -Wextra -Werror -I"$parser/include" -c "$parser/property_info_parser.cpp" -o "$smoke/property_info_parser.o" &&
+             ar rcsD "$smoke/libpropertyinfoparser.a" "$smoke/property_info_parser.o" &&
+             clang++ -std=c++17 -Wall -Wextra -Werror -I"$parser/include" "$smoke/smoke.cpp" "$smoke/libpropertyinfoparser.a" -o "$smoke/smoke" &&
+             "$smoke/smoke" "$smoke/nonexistent"; then
+            file "$smoke/smoke"
+            sha256sum "$smoke/libpropertyinfoparser.a" "$smoke/smoke"
+            echo 'PROPERTY_INFO_PARSER_DIRECT_HOST_SMOKE=PASS'
+          else
+            host_parser_rc=1
+            echo 'PROPERTY_INFO_PARSER_DIRECT_HOST_SMOKE=FAIL'
+          fi
+          echo 'property_parser_built_by_soong=false'
           # First configuration probe, using unmodified product definitions.
           # A reduced tree is expected to expose missing configuration inputs.
           # No missing-dependency bypass, no target images, no flash.
@@ -296,6 +340,7 @@ jobs:
           echo 'VINTF_OWNER_SOURCE_CHECKOUT=PASS'
           echo 'XSDC_SOURCE_CHECKOUT=PASS'
           echo 'MEDIA_NN_SOURCE_CHECKOUT=PASS'
+          echo 'FRAMEWORK_MEDIA_SOURCE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
@@ -315,6 +360,7 @@ jobs:
           sha256sum "$graph"
           echo 'SOONG_GRAPH_PROBE=PASS'
           echo 'ninja_graph_generated=true'
+          test "$host_parser_rc" -eq 0
           echo 'dependency_closure_verified=false'
           echo 'libinit_host_built=false'
           echo 'safe_to_flash=false'
