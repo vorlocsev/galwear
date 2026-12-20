@@ -142,6 +142,9 @@ jobs:
               # Bounded source candidates from run 50686052458, no large prebuilts.
               "external/apache-commons-bcel", "external/jcommander", "external/perfmark",
               "external/libusb", "external/jemalloc_new", "system/keymint", "external/escapevelocity",
+              # Google APIs candidate from run 50689566962.
+              # Full prebuilts/tools checkout deferred pending scratch disk assessment.
+              "external/googleapis",
               # Candidate owners of language and test dependencies, run 50634570650.
               "tools/tradefederation/core",
               "external/junit",
@@ -311,6 +314,14 @@ jobs:
               "external/mockito": "ceffa222020788e9b81e120db61d5f29c922f983",
               "external/objenesis": "7181e2660d4ca83872eb23293fdced5fc95e6a42",
               "external/opencensus-java": "a24ffb47c3166327784aa05b149974e82e8f71b8",
+              # Verified detached checkouts in run 50689566962, job 156413433005.
+              "external/apache-commons-bcel": "0c56280ab0842982c46a149f7b9eaa497e31e292",
+              "external/jcommander": "a08d2110a8b64131f653e339ce254e7787650edd",
+              "external/perfmark": "27e8546d0ef5f99cf83d5252272c7dd38d18d29a",
+              "external/libusb": "86b64dcb59b3a0b37502ecd56e119234366a6f7e",
+              "external/jemalloc_new": "1208bc7e437ced7eb82efac44ba17e3beba411da",
+              "system/keymint": "9860b7637a5f185913c70aa0caabe3ecb78441e4",
+              "external/escapevelocity": "d396a58ff57b0a501fa89b1f08ee8f4bb5aa1e48",
               # Verified detached checkouts in run 50636908342, job 156248084080.
               "tools/tradefederation/core": "d3b7896ca40f4b5813b645eb868d918974d4a7a7",
               "external/junit": "cf4566a71d1ceff9434d496a1a618cf8c03b0ae3",
@@ -328,8 +339,7 @@ jobs:
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"external/apache-commons-bcel", "external/jcommander", "external/perfmark",
-                            "external/libusb", "external/jemalloc_new", "system/keymint", "external/escapevelocity"}
+          new_candidates = {"external/googleapis"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -422,7 +432,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_NATIVE_JAVA_GRAPH_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_GOOGLEAPIS_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -477,6 +487,7 @@ jobs:
               "metalava-tools-common-m2-deps", "metalava-gradle-plugin-deps", "layoutlib", "trove-prebuilt",
               "apache-bcel", "jcommander", "perfmark", "perfmark-api-lib", "libusb", "libusb_platform",
               "libjemalloc5_je_prefixed", "libkmr_common", "libkmr_crypto_boring", "libkmr_ta", "libkmr_wire", "escapevelocity",
+              "googleapis-field-behavior-java-proto", "byte-buddy-prebuilt-jar", "grpc-netty-shaded-1.56.0-jar",
           }
           # Inventory explicit fuzzer lists from the pinned upstream SELinux map.
           # This is a diagnostic literal-name scan, not a replacement for Soong.
@@ -1514,9 +1525,12 @@ jobs:
           #include <string>
           #include <vector>
           #include "service_parser.h"
+          #include "action_parser.h"
+          #include "import_parser.h"
+          #include <android-base/properties.h>
 
           int main(int argc, char** argv) {
-            if (argc != 2) return 1;
+            if (argc != 2 && argc != 3) return 1;
             using namespace android::init;
             unsigned invoked = 0;
             const BuiltinFunctionMap map{
@@ -1526,6 +1540,48 @@ jobs:
                 }}}}
             };
             Action::set_function_map(&map);
+            // Exercise shared parser and registries in an independent invocation.
+            if (argc == 3) {
+              if (std::string(argv[2]) != "mixed") return 2;
+              if (!android::base::SetProperty("galwear.test.mixed_import", "mixed_child.rc")) return 3;
+              struct MixedCase {
+                const char* file; unsigned errors; size_t services; size_t actions;
+                const char* program; const char* source;
+              };
+              const std::vector<MixedCase> mixed = {
+                  {"mixed_nested.rc", 0, 2, 2, "/system/bin/galwear_fixture", "mixed_nested.rc"},
+                  {"mixed_override.rc", 0, 1, 1, "/system/bin/galwear_replacement", "mixed_override_child.rc"},
+                  {"mixed_duplicate.rc", 1, 1, 1, "/system/bin/galwear_fixture", "mixed_duplicate.rc"},
+                  {"mixed_isolation.rc", 2, 1, 1, "/system/bin/galwear_fixture", "mixed_isolation.rc"},
+              };
+              const std::string root = argv[1];
+              for (size_t i = 0; i < mixed.size(); ++i) {
+                ServiceList services;
+                ActionManager manager;
+                Parser parser;
+                parser.AddSectionParser("service", std::make_unique<ServiceParser>(&services, nullptr));
+                parser.AddSectionParser("on", std::make_unique<ActionParser>(&manager, nullptr));
+                parser.AddSectionParser("import", std::make_unique<ImportParser>(&parser));
+                const auto& c = mixed[i];
+                if (!parser.ParseConfigFile(root + "/" + c.file).ok() ||
+                    parser.parse_error_count() != c.errors || services.size() != c.services ||
+                    manager.size() != c.actions || manager.HasMoreCommands() || invoked != 0) return 70 + i;
+                auto* service = services.FindService(std::string("galwear_fixture"));
+                if (!service || service->args().empty() || service->args()[0] != c.program ||
+                    service->filename() != root + "/" + c.source) return 80 + i;
+                for (const auto& entry : services) {
+                  if (entry->IsRunning() || entry->pid() != 0 || entry->start_order() != 0 ||
+                      entry->uid() != 12345) return 90 + i;
+                }
+                if (i == 0) {
+                  auto* nested = services.FindService(std::string("galwear_nested"));
+                  if (!nested || nested->filename() != root + "/mixed_grandchild.rc") return 100;
+                }
+                if (i == 1 && !service->is_override()) return 101;
+              }
+              Action::set_function_map(nullptr);
+              return invoked == 0 ? 0 : 102;
+            }
             struct Case { const char* file; unsigned errors; size_t count; const char* program; };
             const std::vector<Case> cases = {
                 {"valid.rc", 0, 1, "/system/bin/galwear_fixture"},
@@ -1574,6 +1630,24 @@ jobs:
             '    critical' '    oneshot' > "$smoke/service_fixtures/conflicting_flags.rc"
           printf '%s\n' 'service galwear_fixture /system/bin/galwear_fixture' '    user 12345' \
             '    galwear_unknown_option' > "$smoke/service_fixtures/unknown_option.rc"
+          # Mixed fixtures are synthetic and use nonexistent executable paths.
+          fixture="$smoke/service_fixtures"
+          printf '%s\n' 'service galwear_fixture /system/bin/galwear_fixture' '    user 12345' > "$fixture/mixed_nested.rc"
+          printf 'import %s/${galwear.test.mixed_import}\n' "$fixture" >> "$fixture/mixed_nested.rc"
+          printf '%s\n' 'on boot' '    sentinel token' > "$fixture/mixed_child.rc"
+          printf 'import %s/mixed_grandchild.rc\n' "$fixture" >> "$fixture/mixed_child.rc"
+          printf '%s\n' 'service galwear_nested /system/bin/galwear_nested' '    user 12345' \
+            'on property:galwear.test.ready=1' '    sentinel nested' > "$fixture/mixed_grandchild.rc"
+          printf '%s\n' 'service galwear_fixture /system/bin/galwear_fixture' '    user 12345' > "$fixture/mixed_override.rc"
+          printf 'import %s/mixed_override_child.rc\n' "$fixture" >> "$fixture/mixed_override.rc"
+          printf '%s\n' 'service galwear_fixture /system/bin/galwear_replacement' '    user 12345' \
+            '    override' 'on boot' '    sentinel token' > "$fixture/mixed_override_child.rc"
+          printf '%s\n' 'service galwear_fixture /system/bin/galwear_fixture' '    user 12345' > "$fixture/mixed_duplicate.rc"
+          printf 'import %s/mixed_duplicate_child.rc\n' "$fixture" >> "$fixture/mixed_duplicate.rc"
+          printf '%s\n' 'service galwear_fixture /system/bin/galwear_replacement' '    user 12345' \
+            'on boot' '    sentinel token' > "$fixture/mixed_duplicate_child.rc"
+          printf '%s\n' 'on bad.event' 'service galwear_fixture /system/bin/galwear_fixture' \
+            '    user 12345' 'on boot' '    sentinel token' 'service incomplete' > "$fixture/mixed_isolation.rc"
           chmod 0644 "$smoke/service_fixtures/"*.rc
           host_service_registration_rc=1
           if [ "$host_action_parser_rc" -eq 0 ] &&
@@ -1586,6 +1660,7 @@ jobs:
                -DLIBLOG_LOG_TAG=1006 -DSNET_EVENT_LOG_TAG=1397638484 -DANDROID_DEBUGGABLE=0 \
                "$smoke/service_registration_smoke.cpp" "$init/parser.cpp" "$init/tokenizer.cpp" \
                "$smoke/service_parser.o" "$smoke/service.o" "$smoke/service_list.o" \
+               "$smoke/action_parser.o" "$smoke/action_manager.o" "$init/import_parser.cpp" \
                "$smoke/action.o" "$smoke/subcontext.o" "$smoke/capabilities.o" \
                "$smoke/rlimit_parser.o" "$smoke/init_util.o" "$init/interprocess_fifo.cpp" "$smoke/fmt_format.o" \
                "$smoke/libbase_properties_host.cpp" "$TOP/system/libbase/parsebool.cpp" \
@@ -1612,6 +1687,19 @@ jobs:
             echo 'INIT_SERVICE_PARSER_REGISTRATION_HOST_SMOKE=FAIL'
             echo 'init_service_parser_runtime_tested=false'
             echo 'init_parser_real_service_action_parsers_tested=false'
+          fi
+          host_mixed_registration_rc=1
+          if [ "$host_service_registration_rc" -eq 0 ] &&
+             ( rc=0; "$smoke/service_registration_smoke" "$smoke/service_fixtures" mixed || rc=$?;
+               echo "INIT_MIXED_REGISTRATION_EXEC_EXIT=$rc"; exit "$rc" ); then
+            host_mixed_registration_rc=0
+            echo 'INIT_MIXED_RC_REGISTRATION=PASS'
+            echo 'INIT_MIXED_RC_REGISTRATION_CASES=4'
+            echo 'init_mixed_rc_real_parsers_tested=true'
+            echo 'init_mixed_rc_sentinel_invocations=0'
+          else
+            echo 'INIT_MIXED_RC_REGISTRATION=FAIL'
+            echo 'init_mixed_rc_real_parsers_tested=false'
           fi
           echo 'init_service_parser_built_by_soong=false'
           echo 'init_service_start_tested=false'
@@ -1663,6 +1751,8 @@ jobs:
           echo 'CMAKE_GESTURES_ANNOTATION_CANDIDATE_CHECKOUT=PASS'
           echo 'JAVA_GRAPH_CANDIDATE_CHECKOUT=PASS'
           echo 'NATIVE_JAVA_GRAPH_CANDIDATE_CHECKOUT=PASS'
+          echo 'GOOGLEAPIS_CANDIDATE_CHECKOUT=PASS'
+          echo 'prebuilts_tools_full_checkout_deferred=true'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
@@ -1696,6 +1786,7 @@ jobs:
           test "$host_capability_rc" -eq 0
           test "$host_action_parser_rc" -eq 0
           test "$host_service_registration_rc" -eq 0
+          test "$host_mixed_registration_rc" -eq 0
           echo 'dependency_closure_verified=false'
           echo 'libinit_host_built=false'
           echo 'safe_to_flash=false'
