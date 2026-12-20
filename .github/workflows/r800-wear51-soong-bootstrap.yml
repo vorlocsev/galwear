@@ -102,6 +102,8 @@ jobs:
               "external/wpa_supplicant_8", "system/security",
               # Candidate owners of crosvm and Mesa virtgpu defaults, run 50572674862.
               "external/crosvm", "external/mesa3d",
+              # Candidate provider of wayland_protocol_codegen, run 50574095650.
+              "external/wayland", "external/wayland-protocols",
               "prebuilts/build-tools", "prebuilts/jdk/jdk21", "system/core",
               # aosp_arm64 inherits gsi_release.mk: PRODUCT_EXTRA_VNDK_VERSIONS 30–34.
               # Fetch original snapshots, not placeholder Android.bp files.
@@ -188,10 +190,13 @@ jobs:
               # Verified detached checkouts in run 50572674862, job 156047984075.
               "external/wpa_supplicant_8": "03f9172ca588f91df233974f4258bab95191f931",
               "system/security": "e1997b9af69e3155ead6e072d106a0077849ffba",
+              # Verified detached checkouts in run 50574095650, job 156052449125.
+              "external/crosvm": "bb4ee6a4ae7042d18b07a98463b9c8b875e44b39",
+              "external/mesa3d": "6104692788411f58d303aa86923a9ff6ecaded22",
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"external/crosvm", "external/mesa3d"}
+          new_candidates = {"external/wayland", "external/wayland-protocols"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -284,7 +289,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_VIRTUAL_GRAPHICS_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_WAYLAND_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -648,6 +653,98 @@ jobs:
           echo 'init_parser_linked=false'
           echo 'init_parser_runtime_tested=false'
           echo 'init_parser_built_by_soong=false'
+          # Narrow parser-only runtime probe. Use the genuine host verifier
+          # ParseConfigFileInsecure entry point on our own temporary fixtures.
+          # The secure Init Utils ReadFile path and directory importer are
+          # deliberately not linked; dead functions are removed by the linker.
+          # No fake ReadFile, logging, or is_dir implementations.
+          cat > "$smoke/parser_smoke.cpp" <<'CPP'
+          #include <functional>
+          #include <memory>
+          #include <string>
+          #include <vector>
+          #include "parser.h"
+
+          using android::init::Parser;
+          using android::init::SectionParser;
+          using Tokens = std::vector<std::string>;
+
+          struct Observations {
+              std::vector<Tokens> headers;
+              std::vector<Tokens> lines;
+              int end_sections = 0;
+              int end_files = 0;
+          };
+
+          class Recorder final : public SectionParser {
+            public:
+              explicit Recorder(Observations& observations) : observations_(observations) {}
+              Result<void> ParseSection(Tokens&& args, const std::string&, int) override {
+                  observations_.headers.push_back(std::move(args));
+                  return {};
+              }
+              Result<void> ParseLineSection(Tokens&& args, int) override {
+                  observations_.lines.push_back(std::move(args));
+                  return {};
+              }
+              Result<void> EndSection() override {
+                  ++observations_.end_sections;
+                  return {};
+              }
+              void EndFile() override { ++observations_.end_files; }
+            private:
+              Observations& observations_;
+          };
+
+          int main(int argc, char** argv) {
+              if (argc != 3) return 1;
+              Observations obs;
+              Parser parser;
+              parser.AddSectionParser("service", std::make_unique<Recorder>(obs));
+              parser.AddSectionParser("on", std::make_unique<Recorder>(obs));
+              if (!parser.ParseConfigFileInsecure(argv[1], false)) return 2;
+              if (parser.parse_error_count() != 0) return 3;
+              if (obs.headers != std::vector<Tokens>{{"service", "demo", "/system/bin/demo"}, {"on", "boot"}}) return 4;
+              if (obs.lines != std::vector<Tokens>{{"class", "core"}, {"setprop", "test.galwear", "two words"}}) return 5;
+              if (obs.end_sections != 2 || obs.end_files != 2) return 6;
+              if (!parser.ParseConfigFileInsecure(argv[2], false)) return 7;
+              if (parser.parse_error_count() != 1) return 8;
+              if (parser.ParseConfigFileInsecure(std::string(argv[2]) + ".missing", false)) return 9;
+              return 0;
+          }
+          CPP
+          cat > "$smoke/valid.rc" <<'RC'
+          # synthetic data, not executed
+          service demo /system/bin/demo
+              class core
+          on boot
+              setprop test.galwear "two words"
+          RC
+          printf '%s\n' 'unknown_section' > "$smoke/invalid.rc"
+          test ! -e "$smoke/invalid.rc.missing"
+          host_init_parser_runtime_rc=1
+          if [ "$host_init_parser_rc" -eq 0 ] &&
+             clang++ -std=c++20 -Wall -Wextra -Werror -include algorithm -include functional \
+               -ffunction-sections -fdata-sections -pthread \
+               -I"$init" -I"$TOP/system/libbase/include" -I"$TOP/system/logging/liblog/include" \
+               -I"$TOP/external/fmtlib/include" \
+               "$smoke/parser_smoke.cpp" "$init/parser.cpp" "$init/tokenizer.cpp" \
+               "$TOP/system/libbase/file.cpp" "$TOP/system/libbase/logging.cpp" \
+               "$TOP/system/libbase/threads.cpp" "$TOP/system/libbase/strings.cpp" \
+               "$smoke/posix_strerror_r.o" "$smoke/stringprintf.o" \
+               -Wl,--gc-sections -Wl,--no-undefined -o "$smoke/parser_smoke" &&
+             "$smoke/parser_smoke" "$smoke/valid.rc" "$smoke/invalid.rc"; then
+            host_init_parser_runtime_rc=0
+            file "$smoke/parser_smoke"
+            sha256sum "$smoke/parser_smoke"
+            echo 'INIT_PARSER_INSECURE_ENTRY_HOST_SMOKE=PASS'
+            echo 'INIT_PARSER_RECORDING_CASES=5'
+          else
+            echo 'INIT_PARSER_INSECURE_ENTRY_HOST_SMOKE=FAIL'
+          fi
+          echo 'init_parser_secure_readfile_tested=false'
+          echo 'init_parser_real_service_action_parsers_tested=false'
+          echo 'init_parser_commands_executed=false'
           # First configuration probe, using unmodified product definitions.
           # A reduced tree is expected to expose missing configuration inputs.
           # No missing-dependency bypass, no target images, no flash.
@@ -677,6 +774,7 @@ jobs:
           echo 'GOLDFISH_OPENGL_SOURCE_CHECKOUT=PASS'
           echo 'WIFI_KEYSTORE_SOURCE_CHECKOUT=PASS'
           echo 'VIRTUAL_GRAPHICS_SOURCE_CHECKOUT=PASS'
+          echo 'WAYLAND_SOURCE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
@@ -701,6 +799,7 @@ jobs:
           test "$host_file_loader_rc" -eq 0
           test "$host_tokenizer_rc" -eq 0
           test "$host_init_parser_rc" -eq 0
+          test "$host_init_parser_runtime_rc" -eq 0
           echo 'dependency_closure_verified=false'
           echo 'libinit_host_built=false'
           echo 'safe_to_flash=false'
