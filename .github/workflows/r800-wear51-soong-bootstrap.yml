@@ -122,6 +122,8 @@ jobs:
               "hardware/libhardware", "system/linkerconfig", "system/libhidl",
               # Candidate provider of libhwbinder-impl-shared-libs, run 50639958170.
               "system/libhwbinder",
+              # JUnit dependency from run 50643621705.
+              "external/hamcrest",
               # Candidate owners of language and test dependencies, run 50634570650.
               "tools/tradefederation/core",
               "external/junit",
@@ -256,6 +258,8 @@ jobs:
               "hardware/libhardware": "e01b6f769022e40d0923dee176e8dc7cd1d52984",
               "system/linkerconfig": "e5eeaa8e05bc25a862c0c861bda7c8a6bfb42dad",
               "system/libhidl": "8222fbe171c3d6fadfe95119c180cf3010c392a8",
+              # Verified detached checkout in run 50643621705, job 156269154294.
+              "system/libhwbinder": "77b80299c8bdfeca3ae6d0ce27ae1ad3db289be3",
               # Verified detached checkouts in run 50636908342, job 156248084080.
               "tools/tradefederation/core": "d3b7896ca40f4b5813b645eb868d918974d4a7a7",
               "external/junit": "cf4566a71d1ceff9434d496a1a618cf8c03b0ae3",
@@ -273,7 +277,7 @@ jobs:
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"system/libhwbinder"}
+          new_candidates = {"external/hamcrest"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -366,7 +370,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_HWBINDER_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_HAMCREST_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -407,7 +411,7 @@ jobs:
               "kotlin-annotations", "kotlinx_coroutines", "libproc_macro2", "libquote", "libsyn",
               "auto_value_annotations", "guava", "apache-commons-math3", "gson", "args4j-2.0.28", "auto_value_plugin",
               "libhardware_headers", "linkerconfig", "android.hidl.base@1.0_interface", "android.hidl.base@1.0",
-              "libhwbinder-impl-shared-libs",
+              "libhwbinder-impl-shared-libs", "hamcrest",
           }
           # Inventory explicit fuzzer lists from the pinned upstream SELinux map.
           # This is a diagnostic literal-name scan, not a replacement for Soong.
@@ -1102,6 +1106,62 @@ jobs:
             echo 'INIT_PARSER_SECURE_ENTRY_HOST_SMOKE=FAIL'
             echo 'init_parser_secure_readfile_tested=false'
           fi
+          # ServiceParser requires actual generated subcontext protobuf headers.
+          # Build the pinned upstream host protoc separately from the Soong graph.
+          # The object-only probe cannot register or start services.
+          host_service_parser_rc=1
+          protobuf="$TOP/external/protobuf"
+          test "$(git -C "$protobuf" hash-object "$protobuf/CMakeLists.txt")" = 04cb3303ac6a5f1e79945edbe30c88f1a8659e7d
+          test "$(git -C "$TOP/system/core" hash-object "$init/subcontext.proto")" = 068c7ce479d5e9e0e96ec1d62e5ea247ddbab322
+          test "$(git -C "$TOP/system/core" hash-object "$init/service_parser.cpp")" = ec3b176d427ff435343bacff879e50920d0296d4d
+          test "$(git -C "$TOP/system/core" hash-object "$init/service_parser.h")" = f06cfc47d9f5f12e7e8c68423b570bdf695f8034
+          test "$(git -C "$TOP/system/core" hash-object "$init/service.h")" = ae75553d3213ad0d5c8e960b384d1d644d432c7d
+          test "$(git -C "$TOP/system/core" hash-object "$init/service_list.h")" = fd7fc05cdebaa05b3d62dff4cd668d8b384cd196
+          mkdir -p "$smoke/generated"
+          if timeout 120 cmake -S "$protobuf" -B "$smoke/protobuf-build" -G Ninja \
+               -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+               -Dprotobuf_BUILD_TESTS=OFF -Dprotobuf_BUILD_SHARED_LIBS=OFF \
+               -Dprotobuf_WITH_ZLIB=OFF -Dprotobuf_BUILD_PROTOC_BINARIES=ON \
+               -Dprotobuf_INSTALL=OFF &&
+             timeout 720 cmake --build "$smoke/protobuf-build" --target protoc --parallel 2 &&
+             "$smoke/protobuf-build/protoc" --version &&
+             "$smoke/protobuf-build/protoc" -I"$TOP" --cpp_out="$smoke/generated" \
+               "$init/subcontext.proto" &&
+             test -s "$smoke/generated/system/core/init/subcontext.pb.h" &&
+             test -s "$smoke/generated/system/core/init/subcontext.pb.cc"; then
+            echo 'INIT_SUBCONTEXT_PROTO_GENERATION=PASS'
+            sha256sum "$smoke/protobuf-build/protoc" \
+              "$smoke/generated/system/core/init/subcontext.pb.h" \
+              "$smoke/generated/system/core/init/subcontext.pb.cc"
+            if clang++ -std=c++20 -Wall -Wextra -Werror -Wno-unused-parameter \
+                 -include algorithm -include functional -ffunction-sections -fdata-sections -pthread \
+                 -I"$init" -I"$smoke/generated" -isystem "$protobuf/src" \
+                 -I"$TOP/system/libbase/include" -I"$TOP/system/logging/liblog/include" \
+                 -I"$TOP/system/core/libcutils/include" -I"$TOP/system/core/libsystem/include" \
+                 -I"$TOP/system/core/libprocessgroup/include" \
+                 -I"$TOP/external/libcap/libcap/include" -I"$TOP/external/fmtlib/include" \
+                 -c "$init/service_parser.cpp" -o "$smoke/service_parser.o"; then
+              file "$smoke/service_parser.o"
+              sha256sum "$smoke/service_parser.o"
+              readelf -h "$smoke/service_parser.o"
+              nm -C --defined-only "$smoke/service_parser.o" > "$smoke/service_parser.defined"
+              nm -C --undefined-only "$smoke/service_parser.o" > "$smoke/service_parser.undefined"
+              cat "$smoke/service_parser.undefined"
+              if grep -F 'android::init::ServiceParser::ParseSection(' "$smoke/service_parser.defined" &&
+                 grep -F 'android::init::ServiceParser::EndSection()' "$smoke/service_parser.defined"; then
+                host_service_parser_rc=0
+                echo 'INIT_SERVICE_PARSER_DIRECT_HOST_OBJECT=PASS'
+              fi
+            fi
+          else
+            echo 'INIT_SUBCONTEXT_PROTO_GENERATION=FAIL'
+          fi
+          if [ "$host_service_parser_rc" -ne 0 ]; then
+            echo 'INIT_SERVICE_PARSER_DIRECT_HOST_OBJECT=FAIL'
+          fi
+          echo 'init_service_parser_linked=false'
+          echo 'init_service_parser_runtime_tested=false'
+          echo 'init_service_parser_built_by_soong=false'
           echo 'init_parser_real_service_action_parsers_tested=false'
           echo 'init_parser_commands_executed=false'
           # First configuration probe, using unmodified product definitions.
@@ -1143,6 +1203,7 @@ jobs:
           echo 'LANGUAGE_TEST_SOURCE_CANDIDATE_CHECKOUT=PASS'
           echo 'HARDWARE_LINKER_HIDL_CANDIDATE_CHECKOUT=PASS'
           echo 'HWBINDER_CANDIDATE_CHECKOUT=PASS'
+          echo 'HAMCREST_CANDIDATE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
@@ -1169,6 +1230,7 @@ jobs:
           test "$host_init_parser_rc" -eq 0
           test "$host_init_parser_runtime_rc" -eq 0
           test "$host_init_secure_rc" -eq 0
+          test "$host_service_parser_rc" -eq 0
           echo 'dependency_closure_verified=false'
           echo 'libinit_host_built=false'
           echo 'safe_to_flash=false'
