@@ -94,6 +94,8 @@ jobs:
               "packages/services/Car", "system/extras", "packages/modules/NetworkStack",
               # Candidate owners of cuttlefish_base, documentsui_defaults and avf_build_flags_cc.
               "device/google/cuttlefish", "packages/apps/DocumentsUI", "packages/modules/Virtualization",
+              # Imported namespace required by Cuttlefish multihal, run 50567680673.
+              "device/generic/goldfish",
               "prebuilts/build-tools", "prebuilts/jdk/jdk21", "system/core",
               # aosp_arm64 inherits gsi_release.mk: PRODUCT_EXTRA_VNDK_VERSIONS 30–34.
               # Fetch original snapshots, not placeholder Android.bp files.
@@ -169,11 +171,14 @@ jobs:
               "packages/services/Car": "33010b871f146ac7148a1d0ae983b061668ec44d",
               "system/extras": "288bf5226967eb3dac5cce6c939ccc2a7f2b4fe5",
               "packages/modules/NetworkStack": "1ffa4fc11b61815c6563c8d03b3d02d493fea233",
+              # Verified detached checkouts in run 50567680673, job 156032149451.
+              "device/google/cuttlefish": "6b140b74d9ec0b55ce230ff11994c627768d7419",
+              "packages/apps/DocumentsUI": "7708fc82ad2bf1670604eecb2307f89870310974",
+              "packages/modules/Virtualization": "342fd86e60b29efdc28703697342e4d6376afce3",
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"device/google/cuttlefish", "packages/apps/DocumentsUI",
-                            "packages/modules/Virtualization"}
+          new_candidates = {"device/generic/goldfish"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -257,10 +262,16 @@ jobs:
                   if not registration:
                       raise RuntimeError("xsd_config upstream registration missing")
                   print("XSD_CONFIG_REGISTRATION=" + str(sorted(registration)), flush=True)
+              if path == "device/generic/goldfish":
+                  import re
+                  bp = dest / "Android.bp"
+                  if not bp.is_file() or not re.search(r'\bsoong_namespace\s*\{', bp.read_text()):
+                      raise RuntimeError("original Goldfish root namespace missing")
+                  print("GOLDFISH_NAMESPACE_SOURCE=PASS", flush=True)
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_AVF_DEVICE_TEST_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_GOLDFISH_NAMESPACE_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -422,6 +433,29 @@ jobs:
               if (!matches("persist.galwear.other", "u:object_r:galwear_prop:s0", "string")) return 5;
               if (!matches("persist.other", "u:object_r:default_prop:s0", "string")) return 6;
               if (!matches("persist.galwear.enabled_extra", "u:object_r:galwear_prop:s0", "string")) return 7;
+              // Equal inputs must produce equal serialized bytes.
+              std::string repeated;
+              error.clear();
+              if (!BuildTrie(entries, "u:object_r:default_prop:s0", "string", &repeated, &error) ||
+                  repeated != blob) return 10;
+              // Exact and dotted-prefix duplicates must fail with a diagnostic.
+              for (size_t i = 0; i < entries.size(); ++i) {
+                  auto duplicate = entries;
+                  duplicate.push_back(entries[i]);
+                  std::string rejected;
+                  error.clear();
+                  if (BuildTrie(duplicate, "u:object_r:default_prop:s0", "string", &rejected, &error) ||
+                      error.find("Duplicate") == std::string::npos) return 11 + static_cast<int>(i);
+              }
+              // A prefix not ending in a dot must also reject duplicate definitions.
+              const std::vector<PropertyInfoEntry> partial_duplicate = {
+                  {"persist.galwear.flag", "u:object_r:galwear_prop:s0", "string", false},
+                  {"persist.galwear.flag", "u:object_r:galwear_enabled_prop:s0", "bool", false},
+              };
+              std::string rejected;
+              error.clear();
+              if (BuildTrie(partial_duplicate, "u:object_r:default_prop:s0", "string", &rejected, &error) ||
+                  error.find("Duplicate prefix") == std::string::npos) return 13;
               return 0;
           }
           CPP
@@ -444,6 +478,8 @@ jobs:
             echo 'PROPERTY_INFO_SERIALIZER_ROUNDTRIP=PASS'
             echo 'PROPERTY_INFO_ROUNDTRIP_CASES=4'
             echo 'PROPERTY_CONTEXTS_TEXT_CASES=4'
+            echo 'PROPERTY_TRIE_DUPLICATE_CASES=3'
+            echo 'PROPERTY_TRIE_REPEATABILITY_CASES=1'
           else
             host_serializer_rc=1
             echo 'PROPERTY_INFO_SERIALIZER_ROUNDTRIP=FAIL'
@@ -474,6 +510,7 @@ jobs:
           echo 'NETWORK_DEFAULTS_SOURCE_CHECKOUT=PASS'
           echo 'CTS_NETWORK_TEST_SOURCE_CHECKOUT=PASS'
           echo 'AVF_DEVICE_TEST_SOURCE_CHECKOUT=PASS'
+          echo 'GOLDFISH_SOURCE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
