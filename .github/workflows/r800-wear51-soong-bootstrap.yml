@@ -87,6 +87,8 @@ jobs:
               # Media AIDL definitions and test defaults from run 50560539692.
               "system/hardware/interfaces", "cts", "packages/modules/Connectivity",
               "packages/modules/Wifi", "frameworks/libs/modules-utils",
+              # Candidate owners of netd_defaults, bpf_cc_defaults and resolv_test_defaults.
+              "system/netd", "system/bpf", "packages/modules/DnsResolver",
               "prebuilts/build-tools", "prebuilts/jdk/jdk21", "system/core",
               # aosp_arm64 inherits gsi_release.mk: PRODUCT_EXTRA_VNDK_VERSIONS 30–34.
               # Fetch original snapshots, not placeholder Android.bp files.
@@ -145,11 +147,16 @@ jobs:
               # Verified detached checkouts in run 50560539692, job 156009858725.
               "test/app_compat/csuite": "b799cd6d6d049de68d5e0a41697f31c478843a1e",
               "frameworks/hardware/interfaces": "686b56a9107312142308ee0693344b6e0c87c5cd",
+              # Verified detached checkouts in run 50561961663, job 156014346925.
+              "system/hardware/interfaces": "6b5df51c3a48139fd3a00d648d2b28c79a96b551",
+              "cts": "fb4f6dfebc9ddcd442544386885f7a3173fdda0d",
+              "packages/modules/Connectivity": "64cd443febd3ee0fd5c90b47089d82b96850c1e9",
+              "packages/modules/Wifi": "d903337d93ddbbf979d7e7a28241392233d79aca",
+              "frameworks/libs/modules-utils": "e43902f3132a6c60d4fb2bb3ef687db506371cec",
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"system/hardware/interfaces", "cts", "packages/modules/Connectivity",
-                            "packages/modules/Wifi", "frameworks/libs/modules-utils"}
+          new_candidates = {"system/netd", "system/bpf", "packages/modules/DnsResolver"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -236,7 +243,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_MEDIA_TEST_DEFAULTS_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_NETWORK_DEFAULTS_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -258,6 +265,7 @@ jobs:
               "cts_defaults", "framework-connectivity-test-defaults",
               "framework-wifi-test-defaults", "modules-utils-testable-device-config-defaults",
               "modules-utils-extended-mockito-rule-defaults",
+              "netd_defaults", "bpf_cc_defaults", "resolv_test_defaults",
           }
           found_defaults = {name: [] for name in sorted(required_defaults)}
           for path in targets:
@@ -383,8 +391,14 @@ jobs:
           # the pinned AOSP serializer. Force explicit headers in this direct
           # smoke only; do not edit the upstream checkout or claim Soong equivalence.
           host_serializer_rc=0
+          # posix_strerror_r.cpp undefines _GNU_SOURCE before string.h.
+          # Compile it separately, without the forced serializer headers.
           if [ "$host_parser_rc" -eq 0 ] &&
-             clang++ -std=c++20 -Wall -Wextra -Werror -include algorithm -include string.h -I"$parser/include" -I"$serializer/include" -I"$TOP/system/libbase/include" -I"$TOP/external/fmtlib/include" "$smoke/roundtrip.cpp" "$serializer/property_info_file.cpp" "$serializer/property_info_serializer.cpp" "$serializer/trie_builder.cpp" "$serializer/trie_serializer.cpp" "$TOP/system/libbase/strings.cpp" "$smoke/libpropertyinfoparser.a" -o "$smoke/roundtrip" &&
+             test -f "$TOP/system/libbase/posix_strerror_r.cpp" &&
+             test -f "$TOP/system/libbase/stringprintf.cpp" &&
+             clang++ -std=c++20 -Wall -Wextra -Werror -I"$TOP/system/libbase/include" -c "$TOP/system/libbase/posix_strerror_r.cpp" -o "$smoke/posix_strerror_r.o" &&
+             clang++ -std=c++20 -Wall -Wextra -Werror -I"$TOP/system/libbase/include" -c "$TOP/system/libbase/stringprintf.cpp" -o "$smoke/stringprintf.o" &&
+             clang++ -std=c++20 -Wall -Wextra -Werror -include algorithm -include string.h -I"$parser/include" -I"$serializer/include" -I"$TOP/system/libbase/include" -I"$TOP/external/fmtlib/include" "$smoke/roundtrip.cpp" "$serializer/property_info_file.cpp" "$serializer/property_info_serializer.cpp" "$serializer/trie_builder.cpp" "$serializer/trie_serializer.cpp" "$TOP/system/libbase/strings.cpp" "$smoke/posix_strerror_r.o" "$smoke/stringprintf.o" "$smoke/libpropertyinfoparser.a" -o "$smoke/roundtrip" &&
              "$smoke/roundtrip"; then
             file "$smoke/roundtrip"
             sha256sum "$smoke/roundtrip"
@@ -417,6 +431,7 @@ jobs:
           echo 'FRAMEWORK_MEDIA_SOURCE_CHECKOUT=PASS'
           echo 'CSUITE_MEDIA_SOURCE_CHECKOUT=PASS'
           echo 'MEDIA_TEST_DEFAULTS_SOURCE_CHECKOUT=PASS'
+          echo 'NETWORK_DEFAULTS_SOURCE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
