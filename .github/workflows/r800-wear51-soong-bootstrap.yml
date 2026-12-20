@@ -131,6 +131,8 @@ jobs:
               # Candidate owners of the seven undefined modules in run 50659617513.
               "external/sqlite", "external/conscrypt", "external/javaparser", "external/truth",
               "external/jsr305", "prebuilts/r8", "external/google-smali",
+              # Candidate owners of remaining modules in run 50675661683.
+              "external/libchrome", "external/javapoet", "tools/metalava",
               # Candidate owners of language and test dependencies, run 50634570650.
               "tools/tradefederation/core",
               "external/junit",
@@ -277,6 +279,14 @@ jobs:
               "external/jazzer-api": "33edd6723662ea34453766bfdca85dbfdd5342b8",
               "external/minigbm": "d95af8df99a05bcb8679a54dc3ab8e5cd312b38e",
               "packages/modules/Bluetooth": "6003569aeed2d30c3efbd106519d5c72040137e5",
+              # Verified detached checkouts in run 50675661683, job 156369500805.
+              "external/sqlite": "a3141fd39888aecc864dfb08485df64ff6c387f9",
+              "external/conscrypt": "cd0cc2e34ba52cdf454361820a14d744e4bd531d",
+              "external/javaparser": "f0340d8e30c177f9125cc02e7b512609509b136e",
+              "external/truth": "b3996a89512f34bffd8f9a69f0bc726f1b19016a",
+              "external/jsr305": "b04680f1c99af11485d01a884cf292a99837b6c5",
+              "prebuilts/r8": "f1fd37cb3c4ec94650f99d456d82ac1dac2c58ba",
+              "external/google-smali": "37f5703ca959d1ce24046e7595880d209e15c133",
               # Verified detached checkouts in run 50636908342, job 156248084080.
               "tools/tradefederation/core": "d3b7896ca40f4b5813b645eb868d918974d4a7a7",
               "external/junit": "cf4566a71d1ceff9434d496a1a618cf8c03b0ae3",
@@ -294,8 +304,7 @@ jobs:
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"external/sqlite", "external/conscrypt", "external/javaparser", "external/truth",
-                            "external/jsr305", "prebuilts/r8", "external/google-smali"}
+          new_candidates = {"external/libchrome", "external/javapoet", "tools/metalava"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -388,7 +397,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_SQLITE_JAVA_TOOLCHAIN_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_CHROME_ANNOTATION_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -434,6 +443,7 @@ jobs:
               "jazzer", "android.hardware.graphics.allocator-service.minigbm",
               "android.hardware.bluetooth@1.1-service.sim", "android.hardware.bluetooth@1.1-impl-sim",
               "libsqlite", "conscrypt-for-host", "javaparser", "truth", "jsr305", "d8", "android-smali",
+              "libchrome", "javapoet", "stub-annotations",
           }
           # Inventory explicit fuzzer lists from the pinned upstream SELinux map.
           # This is a diagnostic literal-name scan, not a replacement for Soong.
@@ -1227,7 +1237,14 @@ jobs:
           dependency_objects_fail=0
           if [ "$host_service_parser_rc" -eq 0 ]; then
             for unit in service service_list action subcontext capabilities rlimit_parser action_parser; do
-              if clang++ -std=c++20 -Wall -Wextra -Werror -Wno-unused-parameter \
+              # Keep warnings visible, scope compatibility flags to affected units.
+              compat_flags=()
+              case "$unit" in
+                service|action) compat_flags+=(-Wno-error=missing-field-initializers) ;;
+                capabilities) compat_flags+=(-include memory) ;;
+              esac
+              printf 'INIT_DEPENDENCY_HOST_FLAGS unit=%s flags=%s\n' "$unit" "${compat_flags[*]}"
+              if clang++ -std=c++20 -Wall -Wextra -Werror -Wno-unused-parameter "${compat_flags[@]}" \
                    -DBUILD_SHIPPING_API_LEVEL=35 -include algorithm -include functional \
                    -ffunction-sections -fdata-sections -pthread \
                    -I"$init" -I"$smoke/generated" -isystem "$protobuf/src" \
@@ -1294,6 +1311,62 @@ jobs:
           else
             echo 'INIT_RLIMIT_PARSER_DIRECT_HOST_SMOKE=FAIL'
           fi
+          # Partial link only: resolve inter-object references without pretending
+          # that runtime dependencies, service startup or full init are available.
+          host_init_partial_link_rc=1
+          if [ "$dependency_objects_fail" -eq 0 ] &&
+             ld -r -o "$smoke/init_parser_combined.o" \
+               "$smoke/service_parser.o" "$smoke/service.o" "$smoke/service_list.o" \
+               "$smoke/action.o" "$smoke/subcontext.o" "$smoke/capabilities.o" \
+               "$smoke/rlimit_parser.o" "$smoke/action_parser.o" "$smoke/init_util.o"; then
+            nm -C --undefined-only "$smoke/init_parser_combined.o" > "$smoke/init_parser_combined.undefined"
+            nm -C --defined-only "$smoke/init_parser_combined.o" > "$smoke/init_parser_combined.defined"
+            cat "$smoke/init_parser_combined.undefined"
+            readelf -h "$smoke/init_parser_combined.o"
+            sha256sum "$smoke/init_parser_combined.o"
+            if grep -F 'android::init::ServiceParser::ParseSection(' "$smoke/init_parser_combined.defined" &&
+               grep -F 'android::init::ActionParser::ParseSection(' "$smoke/init_parser_combined.defined"; then
+              host_init_partial_link_rc=0
+              echo 'INIT_PARSER_PARTIAL_RELOCATABLE_LINK=PASS'
+            fi
+          fi
+          if [ "$host_init_partial_link_rc" -ne 0 ]; then
+            echo 'INIT_PARSER_PARTIAL_RELOCATABLE_LINK=FAIL'
+          fi
+
+          # Host-only capability name lookup. No cap_set_proc, cap_drop_bound,
+          # prctl, SetCapsForExec or DropInheritableCaps is called by the test.
+          verify_service_blob "$TOP/system/core" "$init/capabilities.h" fc80c9864f7a004ced6406e41d47052e4cc96b0d
+          cat > "$smoke/capability_smoke.cpp" <<'CPP'
+          #include <memory>
+          #include "capabilities.h"
+
+          int main() {
+            using android::init::LookupCap;
+            if (LookupCap("CHOWN") != CAP_CHOWN) return 1;
+            if (LookupCap("NET_ADMIN") != CAP_NET_ADMIN) return 2;
+            if (LookupCap("WAKE_ALARM") != CAP_WAKE_ALARM) return 3;
+            if (LookupCap("CHECKPOINT_RESTORE") != CAP_CHECKPOINT_RESTORE) return 4;
+            if (LookupCap("not_a_capability") != -1) return 5;
+            if (LookupCap("CAP_CHOWN") != -1) return 6;
+            return 0;
+          }
+          CPP
+          host_capability_rc=1
+          if [ -f "$smoke/capabilities.o" ] &&
+             clang++ -std=c++20 -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+               -I"$init" -I"$TOP/external/libcap/libcap/include" \
+               "$smoke/capability_smoke.cpp" "$smoke/capabilities.o" \
+               -Wl,--gc-sections -Wl,--no-undefined -o "$smoke/capability_smoke" &&
+             "$smoke/capability_smoke"; then
+            host_capability_rc=0
+            sha256sum "$smoke/capability_smoke"
+            echo 'INIT_CAPABILITY_LOOKUP_HOST_SMOKE=PASS'
+            echo 'INIT_CAPABILITY_LOOKUP_CASES=6'
+          else
+            echo 'INIT_CAPABILITY_LOOKUP_HOST_SMOKE=FAIL'
+          fi
+          echo 'init_capability_privilege_changes_tested=false'
           echo 'init_action_parser_runtime_tested=false'
           echo 'init_service_parser_linked=false'
           echo 'init_service_parser_runtime_tested=false'
@@ -1343,6 +1416,7 @@ jobs:
           echo 'API_COMPAT_CANDIDATE_CHECKOUT=PASS'
           echo 'JAZZER_GRALLOC_BT_CANDIDATE_CHECKOUT=PASS'
           echo 'SQLITE_JAVA_TOOLCHAIN_CANDIDATE_CHECKOUT=PASS'
+          echo 'CHROME_ANNOTATION_CANDIDATE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
@@ -1372,6 +1446,8 @@ jobs:
           test "$host_service_parser_rc" -eq 0
           test "$dependency_objects_fail" -eq 0
           test "$host_rlimit_rc" -eq 0
+          test "$host_init_partial_link_rc" -eq 0
+          test "$host_capability_rc" -eq 0
           echo 'dependency_closure_verified=false'
           echo 'libinit_host_built=false'
           echo 'safe_to_flash=false'
