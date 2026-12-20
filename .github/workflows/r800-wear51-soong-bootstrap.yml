@@ -133,6 +133,8 @@ jobs:
               "external/jsr305", "prebuilts/r8", "external/google-smali",
               # Candidate owners of remaining modules in run 50675661683.
               "external/libchrome", "external/javapoet", "tools/metalava",
+              # Candidate owners of four undefined modules in run 50678817562.
+              "prebuilts/cmake/linux-x86", "external/libchrome-gestures", "external/error_prone",
               # Candidate owners of language and test dependencies, run 50634570650.
               "tools/tradefederation/core",
               "external/junit",
@@ -287,6 +289,10 @@ jobs:
               "external/jsr305": "b04680f1c99af11485d01a884cf292a99837b6c5",
               "prebuilts/r8": "f1fd37cb3c4ec94650f99d456d82ac1dac2c58ba",
               "external/google-smali": "37f5703ca959d1ce24046e7595880d209e15c133",
+              # Verified detached checkouts in run 50678817562, job 156379493674.
+              "external/libchrome": "635a864187cb8b6c713ff48b7e790a6b21769273",
+              "external/javapoet": "53ff1f6b77a38363a61ff037dc7178de5baa7db4",
+              "tools/metalava": "115816f9299ab6ddd6b9673b81f34e707f6bacab",
               # Verified detached checkouts in run 50636908342, job 156248084080.
               "tools/tradefederation/core": "d3b7896ca40f4b5813b645eb868d918974d4a7a7",
               "external/junit": "cf4566a71d1ceff9434d496a1a618cf8c03b0ae3",
@@ -304,7 +310,7 @@ jobs:
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"external/libchrome", "external/javapoet", "tools/metalava"}
+          new_candidates = {"prebuilts/cmake/linux-x86", "external/libchrome-gestures", "external/error_prone"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -397,7 +403,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_CHROME_ANNOTATION_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_CMAKE_GESTURES_ANNOTATION_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -444,6 +450,7 @@ jobs:
               "android.hardware.bluetooth@1.1-service.sim", "android.hardware.bluetooth@1.1-impl-sim",
               "libsqlite", "conscrypt-for-host", "javaparser", "truth", "jsr305", "d8", "android-smali",
               "libchrome", "javapoet", "stub-annotations",
+              "cmake", "ctest", "libchrome-gestures_headers", "error_prone_annotations",
           }
           # Inventory explicit fuzzer lists from the pinned upstream SELinux map.
           # This is a diagnostic literal-name scan, not a replacement for Soong.
@@ -1367,7 +1374,101 @@ jobs:
             echo 'INIT_CAPABILITY_LOOKUP_HOST_SMOKE=FAIL'
           fi
           echo 'init_capability_privilege_changes_tested=false'
-          echo 'init_action_parser_runtime_tested=false'
+          # Real ActionParser and ActionManager registration, with a sentinel
+          # command map that cannot perform any device or system operation.
+          # Never queue an event, execute commands or call CheckAllCommands.
+          verify_service_blob "$TOP/system/core" "$init/action_manager.cpp" b45f5cd1871e112044387e9cfefeb7dc7deaee71
+          verify_service_blob "$TOP/system/core" "$init/action_manager.h" 68912a80d91e40bc996b9687ec82225f95befabd
+          verify_service_blob "$TOP/system/core" "$init/action_parser.h" 30001323e94e2d545cdf5ce2dfc2cda24e6db133
+          verify_service_blob "$TOP/system/core" "$init/action.h" eddc384cdee8ee250cfeea6230349adc7bf01e99
+          verify_service_blob "$TOP/system/libbase" "$TOP/system/libbase/parsebool.cpp" ff96fe9a9a02580b627d61e060fe35bf03fec1d8
+          cat > "$smoke/action_parser_smoke.cpp" <<'CPP'
+          #include <algorithm>
+          #include <functional>
+          #include <memory>
+          #include <string>
+          #include <vector>
+          #include "action_parser.h"
+
+          int main(int argc, char** argv) {
+            if (argc != 2) return 1;
+            using namespace android::init;
+            unsigned invoked = 0;
+            const BuiltinFunctionMap map{
+                {"sentinel", {1, 1, {false, [&invoked](const BuiltinArguments&) -> Result<void> {
+                  ++invoked;
+                  return Error() << "sentinel must not execute";
+                }}}}
+            };
+            Action::set_function_map(&map);
+            struct Case { const char* file; unsigned errors; size_t actions; };
+            const std::vector<Case> cases = {
+                {"valid_event.rc", 0, 1}, {"valid_property.rc", 0, 1},
+                {"empty_action.rc", 0, 0}, {"missing_trigger.rc", 1, 0},
+                {"duplicate_property.rc", 1, 0}, {"bad_join.rc", 1, 0},
+                {"bad_arity.rc", 1, 0}, {"unknown_command.rc", 1, 0},
+                {"bad_event.rc", 1, 0},
+            };
+            for (size_t i = 0; i < cases.size(); ++i) {
+              ActionManager manager;
+              Parser parser;
+              parser.AddSectionParser("on", std::make_unique<ActionParser>(&manager, nullptr));
+              const auto& c = cases[i];
+              if (!parser.ParseConfigFile(std::string(argv[1]) + "/" + c.file).ok() ||
+                  parser.parse_error_count() != c.errors || manager.size() != c.actions ||
+                  manager.HasMoreCommands() || invoked != 0) return 10 + i;
+            }
+            Action::set_function_map(nullptr);
+            return invoked == 0 ? 0 : 30;
+          }
+          CPP
+          mkdir -p "$smoke/action_fixtures"
+          printf '%s\n' 'on boot' '    sentinel token' > "$smoke/action_fixtures/valid_event.rc"
+          printf '%s\n' 'on property:galwear.test.a=1 && property:galwear.test.b=2' '    sentinel token' > "$smoke/action_fixtures/valid_property.rc"
+          printf '%s\n' 'on boot' > "$smoke/action_fixtures/empty_action.rc"
+          printf '%s\n' 'on' > "$smoke/action_fixtures/missing_trigger.rc"
+          printf '%s\n' 'on property:galwear.test.a=1 && property:galwear.test.a=2' > "$smoke/action_fixtures/duplicate_property.rc"
+          printf '%s\n' 'on boot || property:galwear.test.a=1' > "$smoke/action_fixtures/bad_join.rc"
+          printf '%s\n' 'on boot' '    sentinel' > "$smoke/action_fixtures/bad_arity.rc"
+          printf '%s\n' 'on boot' '    unknown token' > "$smoke/action_fixtures/unknown_command.rc"
+          printf '%s\n' 'on bad.event' > "$smoke/action_fixtures/bad_event.rc"
+          chmod 0644 "$smoke/action_fixtures/"*.rc
+          host_action_parser_rc=1
+          if [ "$host_init_partial_link_rc" -eq 0 ] &&
+             clang++ -std=c++20 -Wall -Wextra -Werror -Wno-unused-parameter \
+               -include algorithm -include functional -ffunction-sections -fdata-sections -pthread \
+               -I"$init" -I"$smoke/generated" -isystem "$protobuf/src" \
+               -I"$TOP/system/libbase/include" -I"$TOP/system/logging/liblog/include" \
+               -I"$TOP/external/fmtlib/include" \
+               -c "$init/action_manager.cpp" -o "$smoke/action_manager.o" &&
+             clang++ -std=c++20 -Wall -Wextra -Werror -include algorithm -include functional \
+               -ffunction-sections -fdata-sections -pthread \
+               -I"$init" -I"$smoke/generated" -isystem "$protobuf/src" \
+               -I"$TOP/system/libbase/include" -I"$TOP/system/logging/liblog/include" \
+               -I"$TOP/external/fmtlib/include" -I"$smoke/liblog-host-include" \
+               -I"$TOP/system/core/libcutils/include" \
+               -DLIBLOG_LOG_TAG=1006 -DSNET_EVENT_LOG_TAG=1397638484 -DANDROID_DEBUGGABLE=0 \
+               "$smoke/action_parser_smoke.cpp" "$init/parser.cpp" "$init/tokenizer.cpp" \
+               "$smoke/action_parser.o" "$smoke/action_manager.o" "$smoke/action.o" \
+               "$smoke/subcontext.o" "$smoke/init_util.o" \
+               "$smoke/libbase_properties_host.cpp" "$TOP/system/libbase/parsebool.cpp" \
+               "$TOP/system/libbase/file.cpp" "$TOP/system/libbase/chrono_utils.cpp" "$smoke/libbase_logging.o" \
+               "$logsrc/logger_write.cpp" "$logsrc/properties.cpp" "$smoke/liblog_logger_name.o" \
+               "$TOP/system/libbase/threads.cpp" "$TOP/system/libbase/strings.cpp" \
+               "$smoke/posix_strerror_r.o" "$smoke/stringprintf.o" \
+               -Wl,--gc-sections -Wl,--no-undefined -o "$smoke/action_parser_smoke" &&
+             "$smoke/action_parser_smoke" "$smoke/action_fixtures"; then
+            host_action_parser_rc=0
+            sha256sum "$smoke/action_parser_smoke"
+            echo 'INIT_ACTION_PARSER_REGISTRATION_HOST_SMOKE=PASS'
+            echo 'INIT_ACTION_PARSER_REGISTRATION_CASES=9'
+            echo 'init_action_parser_runtime_tested=true'
+            echo 'init_action_parser_sentinel_invocations=0'
+          else
+            echo 'INIT_ACTION_PARSER_REGISTRATION_HOST_SMOKE=FAIL'
+            echo 'init_action_parser_runtime_tested=false'
+          fi
+          echo 'init_action_parser_uses_test_command_map=true'
           echo 'init_service_parser_linked=false'
           echo 'init_service_parser_runtime_tested=false'
           echo 'init_service_parser_built_by_soong=false'
@@ -1417,6 +1518,7 @@ jobs:
           echo 'JAZZER_GRALLOC_BT_CANDIDATE_CHECKOUT=PASS'
           echo 'SQLITE_JAVA_TOOLCHAIN_CANDIDATE_CHECKOUT=PASS'
           echo 'CHROME_ANNOTATION_CANDIDATE_CHECKOUT=PASS'
+          echo 'CMAKE_GESTURES_ANNOTATION_CANDIDATE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
@@ -1448,6 +1550,7 @@ jobs:
           test "$host_rlimit_rc" -eq 0
           test "$host_init_partial_link_rc" -eq 0
           test "$host_capability_rc" -eq 0
+          test "$host_action_parser_rc" -eq 0
           echo 'dependency_closure_verified=false'
           echo 'libinit_host_built=false'
           echo 'safe_to_flash=false'
