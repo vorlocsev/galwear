@@ -126,6 +126,8 @@ jobs:
               "external/hamcrest",
               # Candidate owners of API-check and compatibility dependencies, run 50651634256.
               "external/doclava", "external/jsilver", "tools/platform-compat",
+              # Candidate owners of Java fuzzing, gralloc and Bluetooth simulation, run 50655260771.
+              "external/jazzer-api", "external/minigbm", "packages/modules/Bluetooth",
               # Candidate owners of language and test dependencies, run 50634570650.
               "tools/tradefederation/core",
               "external/junit",
@@ -264,6 +266,10 @@ jobs:
               "system/libhwbinder": "77b80299c8bdfeca3ae6d0ce27ae1ad3db289be3",
               # Verified detached checkout in run 50647472689, job 156281223680.
               "external/hamcrest": "13e4719e1a36da4ffe406e4545ee2b1694a8da4f",
+              # Verified detached checkouts in run 50655260771, job 156305660369.
+              "external/doclava": "feeed43c7c55e85932c547a3cefc559df175227c",
+              "external/jsilver": "650b9f7487be23191c9a5c1efcd9aa92af8ddcb8",
+              "tools/platform-compat": "b7bfe76a3376ed14ad4000514e7f5aa4f0ee949d",
               # Verified detached checkouts in run 50636908342, job 156248084080.
               "tools/tradefederation/core": "d3b7896ca40f4b5813b645eb868d918974d4a7a7",
               "external/junit": "cf4566a71d1ceff9434d496a1a618cf8c03b0ae3",
@@ -281,7 +287,7 @@ jobs:
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"external/doclava", "external/jsilver", "tools/platform-compat"}
+          new_candidates = {"external/jazzer-api", "external/minigbm", "packages/modules/Bluetooth"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -298,7 +304,7 @@ jobs:
               def git(*args):
                   return subprocess.check_output(
                       ["git", "-C", str(dest), "-c", "http.followRedirects=false", *args],
-                      text=True, timeout=600 if path in {"prebuilts/clang/host/linux-x86", "toolchain/pgo-profiles", "frameworks/base", "cts", "external/skia", "platform_testing", "packages/services/Car", "art", "libcore", "prebuilts/sdk", "prebuilts/module_sdk/art", "prebuilts/rust", "prebuilts/misc", "external/rust/android-crates-io", "external/kotlinc", "prebuilts/gcc/linux-x86/host/x86_64-w64-mingw32-4.8"} else 240).strip()
+                      text=True, timeout=600 if path in {"prebuilts/clang/host/linux-x86", "toolchain/pgo-profiles", "frameworks/base", "cts", "external/skia", "platform_testing", "packages/services/Car", "art", "libcore", "prebuilts/sdk", "prebuilts/module_sdk/art", "prebuilts/rust", "prebuilts/misc", "external/rust/android-crates-io", "external/kotlinc", "prebuilts/gcc/linux-x86/host/x86_64-w64-mingw32-4.8", "packages/modules/Bluetooth"} else 240).strip()
               git("init", "-q")
               # Retry network transfers only; never retry a pin mismatch.
               for attempt in range(1, 4):
@@ -374,7 +380,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_API_COMPAT_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_JAZZER_GRALLOC_BT_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -417,6 +423,8 @@ jobs:
               "libhardware_headers", "linkerconfig", "android.hidl.base@1.0_interface", "android.hidl.base@1.0",
               "libhwbinder-impl-shared-libs", "hamcrest",
               "doclava", "jsilver", "unsupportedappusage",
+              "jazzer", "android.hardware.graphics.allocator-service.minigbm",
+              "android.hardware.bluetooth@1.1-service.sim", "android.hardware.bluetooth@1.1-impl-sim",
           }
           # Inventory explicit fuzzer lists from the pinned upstream SELinux map.
           # This is a diagnostic literal-name scan, not a replacement for Soong.
@@ -1140,6 +1148,7 @@ jobs:
           verify_service_blob "$TOP/system/core" "$init/service.h" ae75553d3213ad0d5c8e960b384d1d644d432c7d
           verify_service_blob "$TOP/system/core" "$init/service_list.h" fd7fc05cdebaa05b3d62dff4cd668d8b384cd196
           verify_service_blob "$protobuf" "$protobuf/android/config.h" 79219e4cd58a5bb84685a68b5f4d4cdbd5a8ad52
+          verify_service_blob "$TOP/system/core" "$init/Android.bp" ed19b4b865d0a61fabafe5257c155d5ed5744c1e
           echo 'INIT_SERVICE_SOURCE_PINS=PASS'
           mkdir -p "$smoke/generated"
           # AOSP Android.bp uses android/ as the local include path.
@@ -1163,7 +1172,13 @@ jobs:
             sha256sum "$smoke/protobuf-build/protoc" \
               "$smoke/generated/system/core/init/subcontext.pb.h" \
               "$smoke/generated/system/core/init/subcontext.pb.cc"
+            # init_host_defaults passes BUILD_SHIPPING_API_LEVEL via Soong.
+            # API 35 is an explicit host experiment for Android 15, not a
+            # measured or asserted SM-R800 shipping API level.
+            echo 'init_service_parser_host_shipping_api_level=35'
+            echo 'sm_r800_shipping_api_level_verified=false'
             if clang++ -std=c++20 -Wall -Wextra -Werror -Wno-unused-parameter \
+                 -DBUILD_SHIPPING_API_LEVEL=35 \
                  -include algorithm -include functional -ffunction-sections -fdata-sections -pthread \
                  -I"$init" -I"$smoke/generated" -isystem "$protobuf/src" \
                  -I"$TOP/system/libbase/include" -I"$TOP/system/logging/liblog/include" \
@@ -1235,6 +1250,7 @@ jobs:
           echo 'HWBINDER_CANDIDATE_CHECKOUT=PASS'
           echo 'HAMCREST_CANDIDATE_CHECKOUT=PASS'
           echo 'API_COMPAT_CANDIDATE_CHECKOUT=PASS'
+          echo 'JAZZER_GRALLOC_BT_CANDIDATE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
