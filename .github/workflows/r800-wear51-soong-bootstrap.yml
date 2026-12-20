@@ -118,6 +118,20 @@ jobs:
               "system/update_engine", "system/vold", "system/connectivity/wificond",
               # Candidate owners of OT daemon and EROFS defaults, run 50632225149.
               "external/ot-br-posix", "external/erofs-utils",
+              # Candidate owners of language and test dependencies, run 50634570650.
+              "tools/tradefederation/core",
+              "external/junit",
+              "external/okio",
+              "prebuilts/rust",
+              "prebuilts/gcc/linux-x86/host/x86_64-w64-mingw32-4.8",
+              "external/kotlinc",
+              "external/kotlinx.coroutines",
+              "external/rust/android-crates-io",
+              "external/auto",
+              "external/guava",
+              "external/apache-commons-math",
+              "external/gson",
+              "prebuilts/misc",
               "prebuilts/build-tools", "prebuilts/jdk/jdk21", "system/core",
               # aosp_arm64 inherits gsi_release.mk: PRODUCT_EXTRA_VNDK_VERSIONS 30–34.
               # Fetch original snapshots, not placeholder Android.bp files.
@@ -231,10 +245,27 @@ jobs:
               "system/update_engine": "5a9231315b4521097b8dc3750bc806fcafe0c72f",
               "system/vold": "f40fafd4c6c2594924d919feffc1a1fd6e3b30f3",
               "system/connectivity/wificond": "4ca47f5e656fe90e5cd3e19ef3780181ba511a15",
+              # Verified detached checkouts in run 50634570650, job 156240788086.
+              "external/ot-br-posix": "4a64e381480ef79f0532b2421e44e6ee336b8e0d",
+              "external/erofs-utils": "33b1fccf6a0fada2c2875d400ed01119b7676ee5",
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"external/ot-br-posix", "external/erofs-utils"}
+          new_candidates = {
+              "tools/tradefederation/core",
+              "external/junit",
+              "external/okio",
+              "prebuilts/rust",
+              "prebuilts/gcc/linux-x86/host/x86_64-w64-mingw32-4.8",
+              "external/kotlinc",
+              "external/kotlinx.coroutines",
+              "external/rust/android-crates-io",
+              "external/auto",
+              "external/guava",
+              "external/apache-commons-math",
+              "external/gson",
+              "prebuilts/misc",
+          }
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -251,7 +282,7 @@ jobs:
               def git(*args):
                   return subprocess.check_output(
                       ["git", "-C", str(dest), "-c", "http.followRedirects=false", *args],
-                      text=True, timeout=600 if path in {"prebuilts/clang/host/linux-x86", "toolchain/pgo-profiles", "frameworks/base", "cts", "external/skia", "platform_testing", "packages/services/Car", "art", "libcore", "prebuilts/sdk", "prebuilts/module_sdk/art"} else 240).strip()
+                      text=True, timeout=600 if path in {"prebuilts/clang/host/linux-x86", "toolchain/pgo-profiles", "frameworks/base", "cts", "external/skia", "platform_testing", "packages/services/Car", "art", "libcore", "prebuilts/sdk", "prebuilts/module_sdk/art", "prebuilts/rust", "prebuilts/misc", "external/rust/android-crates-io", "external/kotlinc", "prebuilts/gcc/linux-x86/host/x86_64-w64-mingw32-4.8"} else 240).strip()
               git("init", "-q")
               # Retry network transfers only; never retry a pin mismatch.
               for attempt in range(1, 4):
@@ -327,7 +358,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_OT_EROFS_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_LANGUAGE_TEST_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -363,6 +394,10 @@ jobs:
               "car-frameworks-service-module", "elfutils_transitive_defaults",
               "okhttp", "bouncycastle", "apache-xml",
               "ot-daemon-debuggable-cc-defaults", "erofs-utils_export_defaults",
+              "tradefed", "junit", "okio-lib", "prebuilt_libstd", "libwinpthread",
+              "kotlin-reflect", "kotlin-stdlib", "kotlin-stdlib-jdk7", "kotlin-stdlib-jdk8",
+              "kotlin-annotations", "kotlinx_coroutines", "libproc_macro2", "libquote", "libsyn",
+              "auto_value_annotations", "guava", "apache-commons-math3", "gson", "args4j-2.0.28", "auto_value_plugin",
           }
           # Inventory explicit fuzzer lists from the pinned upstream SELinux map.
           # This is a diagnostic literal-name scan, not a replacement for Soong.
@@ -842,12 +877,15 @@ jobs:
           # Never register executable builtins or actual service parsers.
           test "$(git -C "$TOP/system/core" hash-object "$init/util.cpp")" = 375e905d50ed80693580045de1fe0fc433638dee
           test "$(git -C "$TOP/system/core" hash-object "$init/host_init_stubs.h")" = 2fef9d3498c9ce854b82842982b1da4b0c08c1b0
+          test "$(git -C "$TOP/system/core" hash-object "$init/host_import_parser.cpp")" = aa80199fc85a9484acaf7e9415e4e495bedcdb66
+          test "$(git -C "$TOP/system/core" hash-object "$init/host_import_parser.h")" = d6f7286b0a083fd3b3d8d1809c84dd5db2d4c56b
           cat > "$smoke/secure_parser_smoke.cpp" <<'CPP'
           #include <functional>
           #include <memory>
           #include <string>
           #include <vector>
           #include "parser.h"
+          #include "host_import_parser.h"
 
           struct Observations {
               unsigned headers = 0;
@@ -878,7 +916,7 @@ jobs:
               Observations& obs_;
           };
           int main(int argc, char** argv) {
-              if (argc != 7) return 1;
+              if (argc != 8) return 1;
               Observations obs;
               android::init::Parser parser;
               parser.AddSectionParser("service", std::make_unique<Recorder>(obs));
@@ -903,6 +941,21 @@ jobs:
                   directory_obs.ended != 2 || directory_obs.files != 2) return 32;
               if (directory_parser.ParseConfig(dir + "/missing.rc") ||
                   directory_obs.headers != 2 || directory_obs.files != 2) return 33;
+              // Actual upstream HostImportParser checks syntax only, never
+              // opens the imported path. Use independent Parser instances.
+              const std::string import_dir = argv[7];
+              const std::vector<std::pair<std::string, size_t>> import_cases = {
+                  {"valid.rc", 0}, {"no_argument.rc", 1},
+                  {"extra_argument.rc", 1}, {"unexpected_line.rc", 1},
+              };
+              for (size_t i = 0; i < import_cases.size(); ++i) {
+                  android::init::Parser import_parser;
+                  import_parser.AddSectionParser("import",
+                      std::make_unique<android::init::HostImportParser>());
+                  const auto& [name, errors] = import_cases[i];
+                  if (!import_parser.ParseConfigFile(import_dir + "/" + name).ok() ||
+                      import_parser.parse_error_count() != errors) return 40 + i;
+              }
               return 0;
           }
           CPP
@@ -922,6 +975,13 @@ jobs:
           chmod 0664 "$smoke/rc_directory/20-writable.rc"
           ln -s 10-first.rc "$smoke/rc_directory/30-symlink.rc"
           cp "$smoke/secure.rc" "$smoke/rc_directory/nested/40-nested.rc"
+          mkdir -p "$smoke/import_fixtures"
+          printf 'import %s\n' "$smoke/import_fixtures/does_not_exist.rc" > "$smoke/import_fixtures/valid.rc"
+          printf '%s\n' 'import' > "$smoke/import_fixtures/no_argument.rc"
+          printf '%s\n' 'import first.rc second.rc' > "$smoke/import_fixtures/extra_argument.rc"
+          printf '%s\n' 'import example.rc' '    unexpected' > "$smoke/import_fixtures/unexpected_line.rc"
+          chmod 0644 "$smoke/import_fixtures/"*.rc
+          test ! -e "$smoke/import_fixtures/does_not_exist.rc"
           host_init_secure_rc=1
           if [ "$host_init_parser_runtime_rc" -eq 0 ] &&
              clang++ -std=c++20 -Wall -Wextra -Werror -Wno-unused-parameter \
@@ -936,6 +996,7 @@ jobs:
                -I"$TOP/system/core/libcutils/include" \
                -DLIBLOG_LOG_TAG=1006 -DSNET_EVENT_LOG_TAG=1397638484 -DANDROID_DEBUGGABLE=0 \
                "$smoke/secure_parser_smoke.cpp" "$init/parser.cpp" "$init/tokenizer.cpp" "$smoke/init_util.o" \
+               "$init/host_import_parser.cpp" \
                "$TOP/system/libbase/file.cpp" "$TOP/system/libbase/chrono_utils.cpp" "$smoke/libbase_logging.o" \
                "$logsrc/logger_write.cpp" "$logsrc/properties.cpp" "$smoke/liblog_logger_name.o" \
                "$TOP/system/libbase/threads.cpp" "$TOP/system/libbase/strings.cpp" \
@@ -943,13 +1004,16 @@ jobs:
                -Wl,--gc-sections -Wl,--no-undefined -o "$smoke/secure_parser_smoke" &&
              "$smoke/secure_parser_smoke" "$smoke/secure.rc" "$smoke/group_writable.rc" \
                "$smoke/world_writable.rc" "$smoke/secure_symlink.rc" "$smoke/secure_missing.rc" \
-               "$smoke/rc_directory"; then
+               "$smoke/rc_directory" "$smoke/import_fixtures"; then
             host_init_secure_rc=0
             file "$smoke/secure_parser_smoke"
             sha256sum "$smoke/secure_parser_smoke"
             echo 'INIT_PARSER_SECURE_ENTRY_HOST_SMOKE=PASS'
             echo 'INIT_PARSER_SECURE_ENTRY_CASES=5'
             echo 'INIT_PARSER_DIRECTORY_CASES=3'
+            echo 'INIT_HOST_IMPORT_SYNTAX_CASES=4'
+            echo 'INIT_HOST_IMPORT_SYNTAX=PASS'
+            echo 'init_recursive_import_tested=false'
             echo 'init_parser_secure_readfile_tested=true'
           else
             echo 'INIT_PARSER_SECURE_ENTRY_HOST_SMOKE=FAIL'
@@ -993,6 +1057,7 @@ jobs:
           echo 'NFC_FUZZER_SOURCE_CHECKOUT=PASS'
           echo 'SELINUX_FUZZER_CANDIDATE_CHECKOUT=PASS'
           echo 'OT_EROFS_CANDIDATE_CHECKOUT=PASS'
+          echo 'LANGUAGE_TEST_SOURCE_CANDIDATE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
