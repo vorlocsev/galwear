@@ -116,6 +116,8 @@ jobs:
               # Candidate owners of the five missing fuzzer definitions, run 50630008128.
               "external/openthread", "packages/modules/ThreadNetwork", "packages/modules/StatsD",
               "system/update_engine", "system/vold", "system/connectivity/wificond",
+              # Candidate owners of OT daemon and EROFS defaults, run 50632225149.
+              "external/ot-br-posix", "external/erofs-utils",
               "prebuilts/build-tools", "prebuilts/jdk/jdk21", "system/core",
               # aosp_arm64 inherits gsi_release.mk: PRODUCT_EXTRA_VNDK_VERSIONS 30–34.
               # Fetch original snapshots, not placeholder Android.bp files.
@@ -222,11 +224,17 @@ jobs:
               "external/apache-xml": "1212f9a0ffdc28482b8821715d2222bf16dc14e2",
               # Verified detached checkout in run 50630008128, job 156226424037.
               "hardware/st/nfc": "3e3416b75f1dcc054232866db768371f72ea2d30",
+              # Verified detached checkouts in run 50632225149, job 156233401526.
+              "external/openthread": "cfb92d1480a9e65faed56933e9c12405f45898b4",
+              "packages/modules/ThreadNetwork": "6a500bc10eb6ab14d3536855e678ff37b09711e7",
+              "packages/modules/StatsD": "22e0c83690394e9a16114c3665c44f7752633b72",
+              "system/update_engine": "5a9231315b4521097b8dc3750bc806fcafe0c72f",
+              "system/vold": "f40fafd4c6c2594924d919feffc1a1fd6e3b30f3",
+              "system/connectivity/wificond": "4ca47f5e656fe90e5cd3e19ef3780181ba511a15",
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"external/openthread", "packages/modules/ThreadNetwork", "packages/modules/StatsD",
-                            "system/update_engine", "system/vold", "system/connectivity/wificond"}
+          new_candidates = {"external/ot-br-posix", "external/erofs-utils"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -319,7 +327,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_SELINUX_FUZZER_CLOSURE_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_OT_EROFS_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -354,6 +362,7 @@ jobs:
               "core-lambda-stubs-for-system-modules", "art.module.api.annotations.for.system.modules",
               "car-frameworks-service-module", "elfutils_transitive_defaults",
               "okhttp", "bouncycastle", "apache-xml",
+              "ot-daemon-debuggable-cc-defaults", "erofs-utils_export_defaults",
           }
           # Inventory explicit fuzzer lists from the pinned upstream SELinux map.
           # This is a diagnostic literal-name scan, not a replacement for Soong.
@@ -845,14 +854,16 @@ jobs:
               unsigned lines = 0;
               unsigned ended = 0;
               unsigned files = 0;
+              std::vector<std::string> paths;
           };
           class Recorder final : public android::init::SectionParser {
             public:
               explicit Recorder(Observations& obs) : obs_(obs) {}
-              Result<void> ParseSection(std::vector<std::string>&& args, const std::string&, int) override {
+              Result<void> ParseSection(std::vector<std::string>&& args, const std::string& filename, int) override {
                   if (args != std::vector<std::string>{"service", "demo", "/system/bin/demo"})
                       return Error() << "unexpected header";
                   ++obs_.headers;
+                  obs_.paths.push_back(filename);
                   return {};
               }
               Result<void> ParseLineSection(std::vector<std::string>&& args, int) override {
@@ -867,17 +878,31 @@ jobs:
               Observations& obs_;
           };
           int main(int argc, char** argv) {
-              if (argc != 6) return 1;
+              if (argc != 7) return 1;
               Observations obs;
               android::init::Parser parser;
               parser.AddSectionParser("service", std::make_unique<Recorder>(obs));
               if (!parser.ParseConfigFile(argv[1]).ok() || parser.parse_error_count() != 0 ||
                   obs.headers != 1 || obs.lines != 1 || obs.ended != 1 || obs.files != 1) return 2;
-              for (int i = 2; i < argc; ++i) {
+              for (int i = 2; i < 6; ++i) {
                   if (parser.ParseConfigFile(argv[i]).ok()) return 10 + i;
                   if (parser.parse_error_count() != 0 || obs.headers != 1 ||
                       obs.lines != 1 || obs.ended != 1 || obs.files != 1) return 20 + i;
               }
+              // Directory parsing is genuine upstream ParseConfig/ParseConfigDir.
+              // Only record section metadata; do not instantiate or start services.
+              Observations directory_obs;
+              android::init::Parser directory_parser;
+              directory_parser.AddSectionParser("service", std::make_unique<Recorder>(directory_obs));
+              const std::string dir = argv[6];
+              if (!directory_parser.ParseConfig(dir) || directory_parser.parse_error_count() != 0)
+                  return 30;
+              if (directory_obs.paths != std::vector<std::string>{dir + "/10-first.rc", dir + "/90-last.rc"})
+                  return 31;
+              if (directory_obs.headers != 2 || directory_obs.lines != 2 ||
+                  directory_obs.ended != 2 || directory_obs.files != 2) return 32;
+              if (directory_parser.ParseConfig(dir + "/missing.rc") ||
+                  directory_obs.headers != 2 || directory_obs.files != 2) return 33;
               return 0;
           }
           CPP
@@ -889,6 +914,14 @@ jobs:
           chmod 0646 "$smoke/world_writable.rc"
           ln -s secure.rc "$smoke/secure_symlink.rc"
           test ! -e "$smoke/secure_missing.rc"
+          mkdir -p "$smoke/rc_directory/nested"
+          # Create in reverse order to exercise the upstream sort.
+          cp "$smoke/secure.rc" "$smoke/rc_directory/90-last.rc"
+          cp "$smoke/secure.rc" "$smoke/rc_directory/10-first.rc"
+          cp "$smoke/group_writable.rc" "$smoke/rc_directory/20-writable.rc"
+          chmod 0664 "$smoke/rc_directory/20-writable.rc"
+          ln -s 10-first.rc "$smoke/rc_directory/30-symlink.rc"
+          cp "$smoke/secure.rc" "$smoke/rc_directory/nested/40-nested.rc"
           host_init_secure_rc=1
           if [ "$host_init_parser_runtime_rc" -eq 0 ] &&
              clang++ -std=c++20 -Wall -Wextra -Werror -Wno-unused-parameter \
@@ -909,12 +942,14 @@ jobs:
                "$smoke/posix_strerror_r.o" "$smoke/stringprintf.o" \
                -Wl,--gc-sections -Wl,--no-undefined -o "$smoke/secure_parser_smoke" &&
              "$smoke/secure_parser_smoke" "$smoke/secure.rc" "$smoke/group_writable.rc" \
-               "$smoke/world_writable.rc" "$smoke/secure_symlink.rc" "$smoke/secure_missing.rc"; then
+               "$smoke/world_writable.rc" "$smoke/secure_symlink.rc" "$smoke/secure_missing.rc" \
+               "$smoke/rc_directory"; then
             host_init_secure_rc=0
             file "$smoke/secure_parser_smoke"
             sha256sum "$smoke/secure_parser_smoke"
             echo 'INIT_PARSER_SECURE_ENTRY_HOST_SMOKE=PASS'
             echo 'INIT_PARSER_SECURE_ENTRY_CASES=5'
+            echo 'INIT_PARSER_DIRECTORY_CASES=3'
             echo 'init_parser_secure_readfile_tested=true'
           else
             echo 'INIT_PARSER_SECURE_ENTRY_HOST_SMOKE=FAIL'
@@ -957,6 +992,7 @@ jobs:
           echo 'ART_BOOTCLASSPATH_SOURCE_CHECKOUT=PASS'
           echo 'NFC_FUZZER_SOURCE_CHECKOUT=PASS'
           echo 'SELINUX_FUZZER_CANDIDATE_CHECKOUT=PASS'
+          echo 'OT_EROFS_CANDIDATE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
