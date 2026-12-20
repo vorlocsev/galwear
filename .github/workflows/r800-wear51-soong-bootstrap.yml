@@ -100,6 +100,8 @@ jobs:
               "device/generic/goldfish-opengl",
               # Candidate owners of Wi-Fi and Keystore2 defaults, run 50570934451.
               "external/wpa_supplicant_8", "system/security",
+              # Candidate owners of crosvm and Mesa virtgpu defaults, run 50572674862.
+              "external/crosvm", "external/mesa3d",
               "prebuilts/build-tools", "prebuilts/jdk/jdk21", "system/core",
               # aosp_arm64 inherits gsi_release.mk: PRODUCT_EXTRA_VNDK_VERSIONS 30–34.
               # Fetch original snapshots, not placeholder Android.bp files.
@@ -183,10 +185,13 @@ jobs:
               "device/generic/goldfish": "d9d060482a6d8a0f572ba5a931ca13d58935291a",
               # Verified detached checkout in run 50570934451, job 156042464641.
               "device/generic/goldfish-opengl": "8669af429db8862a99f8def761db42fd8a1b4e0b",
+              # Verified detached checkouts in run 50572674862, job 156047984075.
+              "external/wpa_supplicant_8": "03f9172ca588f91df233974f4258bab95191f931",
+              "system/security": "e1997b9af69e3155ead6e072d106a0077849ffba",
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"external/wpa_supplicant_8", "system/security"}
+          new_candidates = {"external/crosvm", "external/mesa3d"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -279,7 +284,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_WIFI_KEYSTORE_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_VIRTUAL_GRAPHICS_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -307,6 +312,7 @@ jobs:
               "cuttlefish_base", "documentsui_defaults", "avf_build_flags_cc",
               "hostapd_defaults", "wpa_supplicant_cflags_default",
               "keystore2_use_latest_aidl_ndk_static", "keystore2_use_latest_aidl_ndk_shared",
+              "crosvm_defaults", "mesa_platform_virtgpu_defaults",
           }
           found_defaults = {name: [] for name in sorted(required_defaults)}
           for path in targets:
@@ -613,6 +619,35 @@ jobs:
             echo 'INIT_TOKENIZER_DIRECT_HOST_SMOKE=FAIL'
           fi
           echo 'init_tokenizer_built_by_soong=false'
+          # Compile the original parser translation unit without replacing
+          # logging, ReadFile, is_dir or other unresolved external symbols.
+          # An ELF relocatable object is evidence of compilation only.
+          test "$(git -C "$TOP/system/core" hash-object "$init/parser.cpp")" = 8c0bb2b68aad2f20c05cfbe0e1469351e679ef34
+          test "$(git -C "$TOP/system/core" hash-object "$init/parser.h")" = 8e5bca773d8302ac2b0e1856ed0ca5fcff7ad905
+          test "$(git -C "$TOP/system/core" hash-object "$init/result.h")" = 8c1f91e03831f63fe76127d19e469f3ce9993499
+          test "$(git -C "$TOP/system/core" hash-object "$init/util.h")" = aa24123dfc9fb2b7aa782fbeed74cd148e44a8e0
+          test "$(git -C "$TOP/system/core" hash-object "$init/fscrypt_init_extensions.h")" = 5e0269a3b096e167d7ecc76c15afdd221a4560f9
+          host_init_parser_rc=1
+          if clang++ -std=c++20 -Wall -Wextra -Werror -include algorithm -include functional \
+               -I"$init" -I"$TOP/system/libbase/include" -I"$TOP/system/logging/liblog/include" \
+               -I"$TOP/external/fmtlib/include" -c "$init/parser.cpp" -o "$smoke/init_parser.o" &&
+             readelf -h "$smoke/init_parser.o" > "$smoke/init_parser.elf.txt" &&
+             grep -Eq 'Type:.*REL' "$smoke/init_parser.elf.txt" &&
+             nm -C --defined-only "$smoke/init_parser.o" > "$smoke/init_parser.defined.txt" &&
+             grep -Fq 'android::init::Parser::ParseData(' "$smoke/init_parser.defined.txt" &&
+             grep -Fq 'android::init::Parser::ParseConfigFileInsecure(' "$smoke/init_parser.defined.txt" &&
+             nm -C --undefined-only "$smoke/init_parser.o" > "$smoke/init_parser.undefined.txt"; then
+            host_init_parser_rc=0
+            file "$smoke/init_parser.o"
+            sha256sum "$smoke/init_parser.o"
+            cat "$smoke/init_parser.undefined.txt"
+            echo 'INIT_PARSER_DIRECT_HOST_OBJECT=PASS'
+          else
+            echo 'INIT_PARSER_DIRECT_HOST_OBJECT=FAIL'
+          fi
+          echo 'init_parser_linked=false'
+          echo 'init_parser_runtime_tested=false'
+          echo 'init_parser_built_by_soong=false'
           # First configuration probe, using unmodified product definitions.
           # A reduced tree is expected to expose missing configuration inputs.
           # No missing-dependency bypass, no target images, no flash.
@@ -641,6 +676,7 @@ jobs:
           echo 'GOLDFISH_SOURCE_CHECKOUT=PASS'
           echo 'GOLDFISH_OPENGL_SOURCE_CHECKOUT=PASS'
           echo 'WIFI_KEYSTORE_SOURCE_CHECKOUT=PASS'
+          echo 'VIRTUAL_GRAPHICS_SOURCE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
@@ -664,6 +700,7 @@ jobs:
           test "$host_serializer_rc" -eq 0
           test "$host_file_loader_rc" -eq 0
           test "$host_tokenizer_rc" -eq 0
+          test "$host_init_parser_rc" -eq 0
           echo 'dependency_closure_verified=false'
           echo 'libinit_host_built=false'
           echo 'safe_to_flash=false'
