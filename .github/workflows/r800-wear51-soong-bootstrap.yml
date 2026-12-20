@@ -118,6 +118,8 @@ jobs:
               "system/update_engine", "system/vold", "system/connectivity/wificond",
               # Candidate owners of OT daemon and EROFS defaults, run 50632225149.
               "external/ot-br-posix", "external/erofs-utils",
+              # Hardware, linker and HIDL dependency candidates, run 50636908342.
+              "hardware/libhardware", "system/linkerconfig", "system/libhidl",
               # Candidate owners of language and test dependencies, run 50634570650.
               "tools/tradefederation/core",
               "external/junit",
@@ -248,24 +250,24 @@ jobs:
               # Verified detached checkouts in run 50634570650, job 156240788086.
               "external/ot-br-posix": "4a64e381480ef79f0532b2421e44e6ee336b8e0d",
               "external/erofs-utils": "33b1fccf6a0fada2c2875d400ed01119b7676ee5",
+              # Verified detached checkouts in run 50636908342, job 156248084080.
+              "tools/tradefederation/core": "d3b7896ca40f4b5813b645eb868d918974d4a7a7",
+              "external/junit": "cf4566a71d1ceff9434d496a1a618cf8c03b0ae3",
+              "external/okio": "f9742813c14b702d71392179818a9e591da8620c",
+              "prebuilts/rust": "b40554a23088fb75aa6945dfe8e65169c8484da3",
+              "prebuilts/gcc/linux-x86/host/x86_64-w64-mingw32-4.8": "97914b44bb197db77d851df67a29868665b4b578",
+              "external/kotlinc": "db694bcbe6ddf7a54139cd11aad3e01286b7b463",
+              "external/kotlinx.coroutines": "7a7160fed73afa6648ef8aa100d4a336fe921d9a",
+              "external/rust/android-crates-io": "f60105c8b2e14be839495a57a22e0c704e4679aa",
+              "external/auto": "1c2bbba85eccddce6de79cbbf1645fda32e723f0",
+              "external/guava": "fb5080426417cab6bd44d0ed3f37e47d42859579",
+              "external/apache-commons-math": "d3fac44428dd0296a04a50c6827e3205b8dbea8a",
+              "external/gson": "a8de600362638ea28fd6cb3225451dc706d269bb",
+              "prebuilts/misc": "847dbab7980efcc7f5706bb9c6d844b91a680afd",
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {
-              "tools/tradefederation/core",
-              "external/junit",
-              "external/okio",
-              "prebuilts/rust",
-              "prebuilts/gcc/linux-x86/host/x86_64-w64-mingw32-4.8",
-              "external/kotlinc",
-              "external/kotlinx.coroutines",
-              "external/rust/android-crates-io",
-              "external/auto",
-              "external/guava",
-              "external/apache-commons-math",
-              "external/gson",
-              "prebuilts/misc",
-          }
+          new_candidates = {"hardware/libhardware", "system/linkerconfig", "system/libhidl"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -358,7 +360,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_LANGUAGE_TEST_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_HARDWARE_LINKER_HIDL_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -398,6 +400,7 @@ jobs:
               "kotlin-reflect", "kotlin-stdlib", "kotlin-stdlib-jdk7", "kotlin-stdlib-jdk8",
               "kotlin-annotations", "kotlinx_coroutines", "libproc_macro2", "libquote", "libsyn",
               "auto_value_annotations", "guava", "apache-commons-math3", "gson", "args4j-2.0.28", "auto_value_plugin",
+              "libhardware_headers", "linkerconfig", "android.hidl.base@1.0_interface", "android.hidl.base@1.0",
           }
           # Inventory explicit fuzzer lists from the pinned upstream SELinux map.
           # This is a diagnostic literal-name scan, not a replacement for Soong.
@@ -879,6 +882,9 @@ jobs:
           test "$(git -C "$TOP/system/core" hash-object "$init/host_init_stubs.h")" = 2fef9d3498c9ce854b82842982b1da4b0c08c1b0
           test "$(git -C "$TOP/system/core" hash-object "$init/host_import_parser.cpp")" = aa80199fc85a9484acaf7e9415e4e495bedcdb66
           test "$(git -C "$TOP/system/core" hash-object "$init/host_import_parser.h")" = d6f7286b0a083fd3b3d8d1809c84dd5db2d4c56b
+          test "$(git -C "$TOP/system/core" hash-object "$init/import_parser.cpp")" = e4b25ca410a4ae706eb2e2f930b2bbcf5f9528e9
+          test "$(git -C "$TOP/system/core" hash-object "$init/import_parser.h")" = 5bf9c6c66692557e1412a73480232d536d5f85cb
+          test "$(git -C "$TOP/system/libbase" hash-object "$TOP/system/libbase/properties.cpp")" = e217c9ed4e86153172434c8fab73f28edf148173
           cat > "$smoke/secure_parser_smoke.cpp" <<'CPP'
           #include <functional>
           #include <memory>
@@ -886,6 +892,8 @@ jobs:
           #include <vector>
           #include "parser.h"
           #include "host_import_parser.h"
+          #include "import_parser.h"
+          #include <android-base/properties.h>
 
           struct Observations {
               unsigned headers = 0;
@@ -916,7 +924,7 @@ jobs:
               Observations& obs_;
           };
           int main(int argc, char** argv) {
-              if (argc != 8) return 1;
+              if (argc != 9) return 1;
               Observations obs;
               android::init::Parser parser;
               parser.AddSectionParser("service", std::make_unique<Recorder>(obs));
@@ -956,6 +964,30 @@ jobs:
                   if (!import_parser.ParseConfigFile(import_dir + "/" + name).ok() ||
                       import_parser.parse_error_count() != errors) return 40 + i;
               }
+              // Real ImportParser uses the upstream process-local host property store.
+              // Fixtures are acyclic and entirely within our temporary directory.
+              const std::string import_root = argv[8];
+              if (!android::base::SetProperty("galwear.test.import", "second.rc")) return 50;
+              Observations imported;
+              android::init::Parser recursive_parser;
+              recursive_parser.AddSectionParser("service", std::make_unique<Recorder>(imported));
+              recursive_parser.AddSectionParser("import",
+                  std::make_unique<android::init::ImportParser>(&recursive_parser));
+              if (!recursive_parser.ParseConfigFile(import_root + "/parent.rc").ok() ||
+                  recursive_parser.parse_error_count() != 0) return 51;
+              if (imported.paths != std::vector<std::string>{
+                  import_root + "/parent.rc", import_root + "/first.rc",
+                  import_root + "/nested.rc", import_root + "/second.rc",
+                  import_root + "/fallback.rc"}) return 52;
+              if (imported.headers != 5 || imported.lines != 5 || imported.ended != 5) return 53;
+              // Missing property without a default is a syntax error, with no imported service.
+              Observations rejected;
+              android::init::Parser rejected_parser;
+              rejected_parser.AddSectionParser("service", std::make_unique<Recorder>(rejected));
+              rejected_parser.AddSectionParser("import",
+                  std::make_unique<android::init::ImportParser>(&rejected_parser));
+              if (!rejected_parser.ParseConfigFile(import_root + "/missing_property.rc").ok() ||
+                  rejected_parser.parse_error_count() != 1 || rejected.headers != 0) return 54;
               return 0;
           }
           CPP
@@ -982,6 +1014,16 @@ jobs:
           printf '%s\n' 'import example.rc' '    unexpected' > "$smoke/import_fixtures/unexpected_line.rc"
           chmod 0644 "$smoke/import_fixtures/"*.rc
           test ! -e "$smoke/import_fixtures/does_not_exist.rc"
+          mkdir -p "$smoke/recursive_import"
+          for name in parent first nested second fallback; do
+            cp "$smoke/secure.rc" "$smoke/recursive_import/$name.rc"
+          done
+          printf 'import %s/first.rc\n' "$smoke/recursive_import" >> "$smoke/recursive_import/parent.rc"
+          printf 'import %s/${galwear.test.import}\n' "$smoke/recursive_import" >> "$smoke/recursive_import/parent.rc"
+          printf 'import %s/${galwear.test.unset:-fallback.rc}\n' "$smoke/recursive_import" >> "$smoke/recursive_import/parent.rc"
+          printf 'import %s/nested.rc\n' "$smoke/recursive_import" >> "$smoke/recursive_import/first.rc"
+          printf 'import %s/${galwear.test.unset}\n' "$smoke/recursive_import" > "$smoke/recursive_import/missing_property.rc"
+          chmod 0644 "$smoke/recursive_import/"*.rc
           host_init_secure_rc=1
           if [ "$host_init_parser_runtime_rc" -eq 0 ] &&
              clang++ -std=c++20 -Wall -Wextra -Werror -Wno-unused-parameter \
@@ -996,7 +1038,8 @@ jobs:
                -I"$TOP/system/core/libcutils/include" \
                -DLIBLOG_LOG_TAG=1006 -DSNET_EVENT_LOG_TAG=1397638484 -DANDROID_DEBUGGABLE=0 \
                "$smoke/secure_parser_smoke.cpp" "$init/parser.cpp" "$init/tokenizer.cpp" "$smoke/init_util.o" \
-               "$init/host_import_parser.cpp" \
+               "$init/host_import_parser.cpp" "$init/import_parser.cpp" \
+               "$TOP/system/libbase/properties.cpp" \
                "$TOP/system/libbase/file.cpp" "$TOP/system/libbase/chrono_utils.cpp" "$smoke/libbase_logging.o" \
                "$logsrc/logger_write.cpp" "$logsrc/properties.cpp" "$smoke/liblog_logger_name.o" \
                "$TOP/system/libbase/threads.cpp" "$TOP/system/libbase/strings.cpp" \
@@ -1004,7 +1047,7 @@ jobs:
                -Wl,--gc-sections -Wl,--no-undefined -o "$smoke/secure_parser_smoke" &&
              "$smoke/secure_parser_smoke" "$smoke/secure.rc" "$smoke/group_writable.rc" \
                "$smoke/world_writable.rc" "$smoke/secure_symlink.rc" "$smoke/secure_missing.rc" \
-               "$smoke/rc_directory" "$smoke/import_fixtures"; then
+               "$smoke/rc_directory" "$smoke/import_fixtures" "$smoke/recursive_import"; then
             host_init_secure_rc=0
             file "$smoke/secure_parser_smoke"
             sha256sum "$smoke/secure_parser_smoke"
@@ -1013,7 +1056,9 @@ jobs:
             echo 'INIT_PARSER_DIRECTORY_CASES=3'
             echo 'INIT_HOST_IMPORT_SYNTAX_CASES=4'
             echo 'INIT_HOST_IMPORT_SYNTAX=PASS'
-            echo 'init_recursive_import_tested=false'
+            echo 'INIT_RECURSIVE_IMPORT_CASES=4'
+            echo 'INIT_RECURSIVE_IMPORT=PASS'
+            echo 'init_recursive_import_tested=true'
             echo 'init_parser_secure_readfile_tested=true'
           else
             echo 'INIT_PARSER_SECURE_ENTRY_HOST_SMOKE=FAIL'
@@ -1058,6 +1103,7 @@ jobs:
           echo 'SELINUX_FUZZER_CANDIDATE_CHECKOUT=PASS'
           echo 'OT_EROFS_CANDIDATE_CHECKOUT=PASS'
           echo 'LANGUAGE_TEST_SOURCE_CANDIDATE_CHECKOUT=PASS'
+          echo 'HARDWARE_LINKER_HIDL_CANDIDATE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
