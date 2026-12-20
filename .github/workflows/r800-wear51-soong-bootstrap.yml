@@ -128,6 +128,9 @@ jobs:
               "external/doclava", "external/jsilver", "tools/platform-compat",
               # Candidate owners of Java fuzzing, gralloc and Bluetooth simulation, run 50655260771.
               "external/jazzer-api", "external/minigbm", "packages/modules/Bluetooth",
+              # Candidate owners of the seven undefined modules in run 50659617513.
+              "external/sqlite", "external/conscrypt", "external/javaparser", "external/truth",
+              "external/jsr305", "prebuilts/r8", "external/google-smali",
               # Candidate owners of language and test dependencies, run 50634570650.
               "tools/tradefederation/core",
               "external/junit",
@@ -270,6 +273,10 @@ jobs:
               "external/doclava": "feeed43c7c55e85932c547a3cefc559df175227c",
               "external/jsilver": "650b9f7487be23191c9a5c1efcd9aa92af8ddcb8",
               "tools/platform-compat": "b7bfe76a3376ed14ad4000514e7f5aa4f0ee949d",
+              # Verified detached checkouts in run 50659617513, job 156319246891.
+              "external/jazzer-api": "33edd6723662ea34453766bfdca85dbfdd5342b8",
+              "external/minigbm": "d95af8df99a05bcb8679a54dc3ab8e5cd312b38e",
+              "packages/modules/Bluetooth": "6003569aeed2d30c3efbd106519d5c72040137e5",
               # Verified detached checkouts in run 50636908342, job 156248084080.
               "tools/tradefederation/core": "d3b7896ca40f4b5813b645eb868d918974d4a7a7",
               "external/junit": "cf4566a71d1ceff9434d496a1a618cf8c03b0ae3",
@@ -287,7 +294,8 @@ jobs:
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"external/jazzer-api", "external/minigbm", "packages/modules/Bluetooth"}
+          new_candidates = {"external/sqlite", "external/conscrypt", "external/javaparser", "external/truth",
+                            "external/jsr305", "prebuilts/r8", "external/google-smali"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -304,7 +312,7 @@ jobs:
               def git(*args):
                   return subprocess.check_output(
                       ["git", "-C", str(dest), "-c", "http.followRedirects=false", *args],
-                      text=True, timeout=600 if path in {"prebuilts/clang/host/linux-x86", "toolchain/pgo-profiles", "frameworks/base", "cts", "external/skia", "platform_testing", "packages/services/Car", "art", "libcore", "prebuilts/sdk", "prebuilts/module_sdk/art", "prebuilts/rust", "prebuilts/misc", "external/rust/android-crates-io", "external/kotlinc", "prebuilts/gcc/linux-x86/host/x86_64-w64-mingw32-4.8", "packages/modules/Bluetooth"} else 240).strip()
+                      text=True, timeout=600 if path in {"prebuilts/clang/host/linux-x86", "toolchain/pgo-profiles", "frameworks/base", "cts", "external/skia", "platform_testing", "packages/services/Car", "art", "libcore", "prebuilts/sdk", "prebuilts/module_sdk/art", "prebuilts/rust", "prebuilts/misc", "external/rust/android-crates-io", "external/kotlinc", "prebuilts/gcc/linux-x86/host/x86_64-w64-mingw32-4.8", "packages/modules/Bluetooth", "prebuilts/r8"} else 240).strip()
               git("init", "-q")
               # Retry network transfers only; never retry a pin mismatch.
               for attempt in range(1, 4):
@@ -380,7 +388,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_JAZZER_GRALLOC_BT_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_SQLITE_JAVA_TOOLCHAIN_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -425,6 +433,7 @@ jobs:
               "doclava", "jsilver", "unsupportedappusage",
               "jazzer", "android.hardware.graphics.allocator-service.minigbm",
               "android.hardware.bluetooth@1.1-service.sim", "android.hardware.bluetooth@1.1-impl-sim",
+              "libsqlite", "conscrypt-for-host", "javaparser", "truth", "jsr305", "d8", "android-smali",
           }
           # Inventory explicit fuzzer lists from the pinned upstream SELinux map.
           # This is a diagnostic literal-name scan, not a replacement for Soong.
@@ -1204,6 +1213,88 @@ jobs:
           if [ "$host_service_parser_rc" -ne 0 ]; then
             echo 'INIT_SERVICE_PARSER_DIRECT_HOST_OBJECT=FAIL'
           fi
+          # Compile genuine dependency objects, not a replacement Service class.
+          # Keep each outcome independent to expose the complete next link frontier.
+          verify_service_blob "$TOP/system/core" "$init/service.cpp" d76a5d5e0d3c5ee4d53b1d4c91c41a1430be9cd5
+          verify_service_blob "$TOP/system/core" "$init/service_list.cpp" e6cc2c98f5469ba30c0fa3aa77fd0a8388d223d2
+          verify_service_blob "$TOP/system/core" "$init/action.cpp" 18f636042737c60ad070565b05d8346c2f71058a
+          verify_service_blob "$TOP/system/core" "$init/subcontext.cpp" 3fe448fe342ea12709a4a623237c488d5ed35bfd
+          verify_service_blob "$TOP/system/core" "$init/capabilities.cpp" 0e2cd2acc3e7c4adb35686452602db1277e23b3a
+          verify_service_blob "$TOP/system/core" "$init/rlimit_parser.cpp" c2a3fa1298a1c5f449a9db72a1a94e471ac73572
+          verify_service_blob "$TOP/system/core" "$init/action_parser.cpp" 49fe24a436734aca96d1d2f4cdccbd55cd24b547
+          verify_service_blob "$TOP/system/core" "$init/rlimit_parser.h" 0396463b54eb31cd05b05707e39295bb124e23ad
+          dependency_objects_pass=0
+          dependency_objects_fail=0
+          if [ "$host_service_parser_rc" -eq 0 ]; then
+            for unit in service service_list action subcontext capabilities rlimit_parser action_parser; do
+              if clang++ -std=c++20 -Wall -Wextra -Werror -Wno-unused-parameter \
+                   -DBUILD_SHIPPING_API_LEVEL=35 -include algorithm -include functional \
+                   -ffunction-sections -fdata-sections -pthread \
+                   -I"$init" -I"$smoke/generated" -isystem "$protobuf/src" \
+                   -I"$TOP/system/libbase/include" -I"$TOP/system/logging/liblog/include" \
+                   -I"$TOP/system/core/libcutils/include" -I"$TOP/system/core/libsystem/include" \
+                   -I"$TOP/system/core/libprocessgroup/include" \
+                   -I"$TOP/external/libcap/libcap/include" -I"$TOP/external/fmtlib/include" \
+                   -I"$TOP/external/selinux/libselinux/include" \
+                   -c "$init/$unit.cpp" -o "$smoke/$unit.o"; then
+                file "$smoke/$unit.o"
+                sha256sum "$smoke/$unit.o"
+                nm -C --undefined-only "$smoke/$unit.o" > "$smoke/$unit.undefined"
+                echo "INIT_DEPENDENCY_OBJECT=$unit:PASS"
+                cat "$smoke/$unit.undefined"
+                dependency_objects_pass=$((dependency_objects_pass+1))
+              else
+                echo "INIT_DEPENDENCY_OBJECT=$unit:FAIL"
+                dependency_objects_fail=$((dependency_objects_fail+1))
+              fi
+            done
+          else
+            dependency_objects_fail=7
+          fi
+          echo "INIT_DEPENDENCY_OBJECTS_PASS=$dependency_objects_pass"
+          echo "INIT_DEPENDENCY_OBJECTS_FAIL=$dependency_objects_fail"
+
+          # Pure parser test: no setrlimit, no service instance, no action execution.
+          cat > "$smoke/rlimit_smoke.cpp" <<'CPP'
+          #include <string>
+          #include <vector>
+          #include "rlimit_parser.h"
+
+          int main() {
+            using android::init::ParseRlimit;
+            const auto named = ParseRlimit({"rlimit", "nofile", "64", "128"});
+            if (!named.ok() || named->first != RLIMIT_NOFILE ||
+                named->second.rlim_cur != 64 || named->second.rlim_max != 128) return 1;
+            const auto numeric = ParseRlimit({"rlimit", std::to_string(RLIMIT_CORE), "0", "4096"});
+            if (!numeric.ok() || numeric->first != RLIMIT_CORE ||
+                numeric->second.rlim_cur != 0 || numeric->second.rlim_max != 4096) return 2;
+            const auto infinity = ParseRlimit({"rlimit", "RLIMIT_CPU", "-1", "unlimited"});
+            if (!infinity.ok() || infinity->first != RLIMIT_CPU ||
+                infinity->second.rlim_cur != RLIM_INFINITY ||
+                infinity->second.rlim_max != RLIM_INFINITY) return 3;
+            if (ParseRlimit({"rlimit", "not_a_resource", "1", "2"}).ok()) return 4;
+            if (ParseRlimit({"rlimit", "nofile", "bad", "2"}).ok()) return 5;
+            if (ParseRlimit({"rlimit", "nofile", "1", "bad"}).ok()) return 6;
+            return 0;
+          }
+          CPP
+          host_rlimit_rc=1
+          if [ -f "$smoke/rlimit_parser.o" ] &&
+             clang++ -std=c++20 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -pthread \
+               -I"$init" -I"$TOP/system/libbase/include" -I"$TOP/system/logging/liblog/include" \
+               -I"$TOP/external/fmtlib/include" \
+               "$smoke/rlimit_smoke.cpp" "$smoke/rlimit_parser.o" \
+               "$TOP/system/libbase/strings.cpp" "$smoke/stringprintf.o" "$smoke/posix_strerror_r.o" \
+               -Wl,--gc-sections -Wl,--no-undefined -o "$smoke/rlimit_smoke" &&
+             "$smoke/rlimit_smoke"; then
+            host_rlimit_rc=0
+            sha256sum "$smoke/rlimit_smoke"
+            echo 'INIT_RLIMIT_PARSER_DIRECT_HOST_SMOKE=PASS'
+            echo 'INIT_RLIMIT_PARSER_CASES=6'
+          else
+            echo 'INIT_RLIMIT_PARSER_DIRECT_HOST_SMOKE=FAIL'
+          fi
+          echo 'init_action_parser_runtime_tested=false'
           echo 'init_service_parser_linked=false'
           echo 'init_service_parser_runtime_tested=false'
           echo 'init_service_parser_built_by_soong=false'
@@ -1251,6 +1342,7 @@ jobs:
           echo 'HAMCREST_CANDIDATE_CHECKOUT=PASS'
           echo 'API_COMPAT_CANDIDATE_CHECKOUT=PASS'
           echo 'JAZZER_GRALLOC_BT_CANDIDATE_CHECKOUT=PASS'
+          echo 'SQLITE_JAVA_TOOLCHAIN_CANDIDATE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
@@ -1278,6 +1370,8 @@ jobs:
           test "$host_init_parser_runtime_rc" -eq 0
           test "$host_init_secure_rc" -eq 0
           test "$host_service_parser_rc" -eq 0
+          test "$dependency_objects_fail" -eq 0
+          test "$host_rlimit_rc" -eq 0
           echo 'dependency_closure_verified=false'
           echo 'libinit_host_built=false'
           echo 'safe_to_flash=false'
