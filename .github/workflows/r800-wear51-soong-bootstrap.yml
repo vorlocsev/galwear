@@ -124,6 +124,8 @@ jobs:
               "system/libhwbinder",
               # JUnit dependency from run 50643621705.
               "external/hamcrest",
+              # Candidate owners of API-check and compatibility dependencies, run 50651634256.
+              "external/doclava", "external/jsilver", "tools/platform-compat",
               # Candidate owners of language and test dependencies, run 50634570650.
               "tools/tradefederation/core",
               "external/junit",
@@ -279,7 +281,7 @@ jobs:
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = set()
+          new_candidates = {"external/doclava", "external/jsilver", "tools/platform-compat"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -372,7 +374,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_API_COMPAT_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -414,6 +416,7 @@ jobs:
               "auto_value_annotations", "guava", "apache-commons-math3", "gson", "args4j-2.0.28", "auto_value_plugin",
               "libhardware_headers", "linkerconfig", "android.hidl.base@1.0_interface", "android.hidl.base@1.0",
               "libhwbinder-impl-shared-libs", "hamcrest",
+              "doclava", "jsilver", "unsupportedappusage",
           }
           # Inventory explicit fuzzer lists from the pinned upstream SELinux map.
           # This is a diagnostic literal-name scan, not a replacement for Soong.
@@ -1136,13 +1139,19 @@ jobs:
           verify_service_blob "$TOP/system/core" "$init/service_parser.h" f06cfc47d9f5f12e7e8c68423b570bdf695f8034
           verify_service_blob "$TOP/system/core" "$init/service.h" ae75553d3213ad0d5c8e960b384d1d644d432c7d
           verify_service_blob "$TOP/system/core" "$init/service_list.h" fd7fc05cdebaa05b3d62dff4cd668d8b384cd196
+          verify_service_blob "$protobuf" "$protobuf/android/config.h" 79219e4cd58a5bb84685a68b5f4d4cdbd5a8ad52
           echo 'INIT_SERVICE_SOURCE_PINS=PASS'
           mkdir -p "$smoke/generated"
+          # AOSP Android.bp uses android/ as the local include path.
+          # Its checked-in config.h enables zlib, so require the host library.
+          test -f /usr/include/zlib.h
           echo 'INIT_PROTOBUF_HOST_BUILD=START'
           if timeout 120 cmake -S "$protobuf" -B "$smoke/protobuf-build" -G Ninja \
                -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
                -Dprotobuf_BUILD_TESTS=OFF -Dprotobuf_BUILD_SHARED_LIBS=OFF \
-               -Dprotobuf_WITH_ZLIB=OFF -Dprotobuf_BUILD_PROTOC_BINARIES=ON \
+               -DCMAKE_CXX_FLAGS="-I$protobuf/android" \
+               -DCMAKE_C_FLAGS="-I$protobuf/android" \
+               -Dprotobuf_WITH_ZLIB=ON -Dprotobuf_BUILD_PROTOC_BINARIES=ON \
                -Dprotobuf_INSTALL=OFF &&
              timeout 720 cmake --build "$smoke/protobuf-build" --target protoc --parallel 2 &&
              "$smoke/protobuf-build/protoc" --version &&
@@ -1225,6 +1234,7 @@ jobs:
           echo 'HARDWARE_LINKER_HIDL_CANDIDATE_CHECKOUT=PASS'
           echo 'HWBINDER_CANDIDATE_CHECKOUT=PASS'
           echo 'HAMCREST_CANDIDATE_CHECKOUT=PASS'
+          echo 'API_COMPAT_CANDIDATE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
