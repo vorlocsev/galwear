@@ -1,0 +1,9 @@
+cc_binary {
+    name: "galwear_binder_echo",
+    srcs: ["binder_echo.cpp"],
+    shared_libs: ["libbinder_ndk"],
+    cflags: ["-Wall", "-Wextra", "-Werror"],
+    cpp_std: "c++17",
+    compile_multilib: "both",
+    enabled: false,
+}
