@@ -114,6 +114,19 @@ jobs:
                 /source /repo /scratch/compiled-kernel
             '
 
+      - name: Audit effective kernel configuration (diagnostic only)
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/r800-effective-kconfig.json"
+          if python3 tools/factory_image/kernel_config_audit.py \
+            "$RUNNER_TEMP/compiled-kernel/.config" \
+            device/samsung/r800/kernel-compatibility.json > "$report"; then
+            echo "Effective configuration matches reviewed baseline"
+          else
+            python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["baseline_matches"] is False' "$report"
+            echo "::warning::Effective configuration differs from reviewed baseline"
+          fi
+
       - name: Verify ABOX and compat PCM actually built
         id: audio
         run: |
@@ -282,6 +295,7 @@ jobs:
           path: |
             ${{ runner.temp }}/r800-source-preflight.json
             ${{ runner.temp }}/r800-smoke-evidence.txt
+            ${{ runner.temp }}/r800-effective-kconfig.json
             ${{ runner.temp }}/r800-integrated-init/initramfs-evidence.json
             ${{ runner.temp }}/compiled-kernel/embedded-initramfs-gate.json
             ${{ runner.temp }}/compiled-kernel/storage-isolation-evidence.json
