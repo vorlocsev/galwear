@@ -26,7 +26,7 @@ jobs:
         run: bash build/aosp15-manifest-inventory.sh "$RUNNER_TEMP/aosp15-inventory"
       - name: Resolve priority platform project tags
         run: |
-          python3 build/aosp15-project-resolver.py platform/build/soong platform/build/make platform/frameworks/native platform/frameworks/base platform/bionic platform/system/core platform/system/libhidl platform/hardware/interfaces > "$RUNNER_TEMP/aosp15-inventory/priority-revisions.json"
+          python3 build/aosp15-project-resolver.py platform/build/soong platform/build platform/frameworks/native platform/frameworks/base platform/bionic platform/system/core platform/system/libhidl platform/hardware/interfaces > "$RUNNER_TEMP/aosp15-inventory/priority-revisions.json"
           python3 -m json.tool "$RUNNER_TEMP/aosp15-inventory/priority-revisions.json"
       - uses: actions/upload-artifact@v4
         with:
