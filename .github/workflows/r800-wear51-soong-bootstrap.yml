@@ -370,7 +370,26 @@ jobs:
                   # no generated BP files, fabricated jars, or missing-dep bypass.
                   if shutil.disk_usage(root).free < 8 * 1024**3:
                       raise RuntimeError("insufficient scratch disk for sparse tools")
-                  git("remote", "add", "origin", base + project.get("name"))
+                  # AOSP server did not advertise filter in run 50697978275.
+                  # Verify the canonical tag there, then use an identical Git
+                  # object from the public mirror for filtered transport only.
+                  upstream = base + project.get("name")
+                  refs = git("-c", "protocol.version=2", "ls-remote",
+                             upstream, tag, tag + "^{}")
+                  advertised = {}
+                  for line in refs.splitlines():
+                      commit, name = line.split("\t", 1)
+                      advertised[name] = commit
+                  canonical_sha = advertised.get(tag + "^{}", advertised.get(tag))
+                  if canonical_sha != bootstrap_pins[path]:
+                      raise RuntimeError("canonical AOSP tools tag mismatch: " + str(canonical_sha))
+                  print("PREBUILTS_TOOLS_CANONICAL_TAG_MATCH=" + canonical_sha, flush=True)
+                  mirror = "https://github.com/msft-mirror-aosp/platform.prebuilts.tools.git"
+                  git("remote", "add", "origin", mirror)
+                  git("config", "protocol.version", "2")
+                  git("config", "http.followRedirects", "false")
+                  git("config", "http.version", "HTTP/1.1")
+                  before_tools = shutil.disk_usage(root).free
                   trace = subprocess.run(
                       ["git", "-C", str(dest), "-c", "protocol.version=2",
                        "-c", "http.followRedirects=false", "ls-remote", "origin", tag],
@@ -379,15 +398,29 @@ jobs:
                   capabilities = [line for line in trace.stderr.splitlines()
                                   if "fetch=" in line and " filter" in line]
                   if not capabilities:
-                      raise RuntimeError("remote did not advertise partial-clone filter; refusing full fetch")
+                      raise RuntimeError("mirror did not advertise partial-clone filter; refusing full fetch")
+                  mirror_refs = dict((name, commit) for commit, name in
+                                     (line.split("\t", 1) for line in trace.stdout.splitlines()))
+                  # ls-remote's tag may be annotated, so fetch separately verifies
+                  # the resolved commit. Reject a missing exact tag here.
+                  if tag not in mirror_refs:
+                      raise RuntimeError("exact AOSP tag absent on mirror")
                   print("PREBUILTS_TOOLS_FILTER_CAPABILITY=PASS", flush=True)
+                  print("PREBUILTS_TOOLS_TRANSPORT=github_identical_git_commit", flush=True)
                   git("config", "remote.origin.promisor", "true")
                   git("config", "remote.origin.partialclonefilter", "blob:none")
-                  subprocess.run(
+                  fetch = subprocess.run(
                       ["git", "-C", str(dest), "-c", "protocol.version=2",
                        "-c", "http.version=HTTP/1.1", "fetch", "--depth=1",
                        "--no-tags", "--filter=blob:none", "origin", tag],
-                      timeout=300, check=True)
+                      timeout=300, text=True, capture_output=True, check=True)
+                  if "filtering not recognized" in fetch.stderr.lower():
+                      raise RuntimeError("mirror ignored blob filter")
+                  if not list((dest / ".git/objects/pack").glob("*.promisor")):
+                      raise RuntimeError("filtered fetch has no promisor pack")
+                  print("PREBUILTS_TOOLS_PROMISOR_PACK=PASS", flush=True)
+                  print("PREBUILTS_TOOLS_FILTERED_FETCH_BYTES=" +
+                        str(max(0, before_tools - shutil.disk_usage(root).free)), flush=True)
                   sha = git("rev-parse", "FETCH_HEAD^{commit}")
                   if sha != bootstrap_pins[path]:
                       raise RuntimeError("pinned tools commit mismatch")
@@ -409,10 +442,23 @@ jobs:
                       raise RuntimeError("original gRPC jar absent")
                   if not list((dest / "common/m2/repository/net/bytebuddy/byte-buddy").glob("*/*.jar")):
                       raise RuntimeError("original Byte Buddy jar absent")
+                  skipped = sum(1 for line in git("ls-files", "-t").splitlines()
+                                if line.startswith("S "))
+                  if skipped == 0:
+                      raise RuntimeError("no paths excluded by sparse checkout")
+                  if git("status", "--porcelain", "--untracked-files=no"):
+                      raise RuntimeError("sparse tools checkout modified tracked source")
+                  used_tools = max(0, before_tools - shutil.disk_usage(root).free)
+                  print("PREBUILTS_TOOLS_SPARSE_SKIPPED_PATHS=" + str(skipped), flush=True)
+                  print("PREBUILTS_TOOLS_TOTAL_DISK_BYTES=" + str(used_tools), flush=True)
+                  if used_tools > 8 * 1024**3:
+                      raise RuntimeError("sparse tools exceeded 8 GiB disk budget")
                   if shutil.disk_usage(root).free < 3 * 1024**3:
                       raise RuntimeError("insufficient scratch disk after sparse tools")
                   rows.append({"path": path, "commit": sha, "status": "PIN_MATCH_SPARSE",
                                "sparse_paths": ["common/m2", "common/api-versions"],
+                               "transport": "github_mirror_canonical_commit_verified",
+                               "disk_bytes": used_tools, "skipped_paths": skipped,
                                "free_disk_bytes": shutil.disk_usage(root).free})
                   print(json.dumps(rows[-1]), flush=True)
                   print("PREBUILTS_TOOLS_SPARSE_CHECKOUT=PASS", flush=True)
