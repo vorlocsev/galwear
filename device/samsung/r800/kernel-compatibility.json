@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "source": "src/kernel/r800.config",
+  "source_git_blob": "164cdc9c28f4d8d36b1fdd79192f635fe467a708",
+  "historical_kernel": "4.19",
+  "kernel_base_commit": "50db73fc799f20a7120a8b5f653b16cc123d856f",
+  "target_android": 15,
+  "enabled": [
+    "ARM64",
+    "ARM64_4K_PAGES",
+    "COMPAT",
+    "ANDROID_BINDER_IPC",
+    "SECURITY_SELINUX",
+    "EXT4_FS",
+    "FB",
+    "ASHMEM",
+    "MEMFD_CREATE",
+    "PSI",
+    "CGROUPS",
+    "SUSPEND"
+  ],
+  "disabled": [
+    "ANDROID_BINDERFS",
+    "EROFS_FS",
+    "DRM",
+    "CGROUP_PIDS",
+    "CGROUP_DEVICE",
+    "EXT4_ENCRYPTION"
+  ],
+  "binder_devices": [
+    "binder",
+    "hwbinder",
+    "vndbinder"
+  ],
+  "review_required": [
+    "Android 15 kernel requirements and syscall backports",
+    "Binder static nodes versus binderfs",
+    "EROFS support or EXT4 image strategy",
+    "Framebuffer HAL versus DRM",
+    "Cgroup controller requirements",
+    "Encryption and storage compatibility"
+  ],
+  "effective_config_verified": false,
+  "android15_compatibility_verified": false,
+  "hardware_tested": false,
+  "safe_to_flash": false
+}
