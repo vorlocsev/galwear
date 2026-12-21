@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "tag": "android-15.0.0_r1",
+  "verification_run": 50903785501,
+  "verification_head": "17c58a3cfb3b72f7e52ee9c94ec78bf6062e5bd0",
+  "projects": {
+    "platform/bionic": "361ba86734fb2821a6adcfdf775db8abd04e0de0",
+    "platform/build": "3d9c9aacdb6ca0b745b3048dad88d0db4680d50e",
+    "platform/build/soong": "3fe78dc9b32f1ac3f7eb279ae9376d7037b18452",
+    "platform/frameworks/base": "4e43ad12e1b211f15152e9c5b16b0fe88e6b93f3",
+    "platform/frameworks/native": "f7274fca5e36082674740bc6c976f73c4578d009",
+    "platform/hardware/interfaces": "488942f82bd1bc9ad1cb65a02c71421dc3a6a3d6",
+    "platform/system/core": "fc7bc8c4bfb4c6095e34ea784509dae56f25b486",
+    "platform/system/libhidl": "dffcee6b429e5b56cf40fcbca6502826adabd747"
+  },
+  "manifest_effective_revisions_verified": false,
+  "project_manifest_locked": false
+}
