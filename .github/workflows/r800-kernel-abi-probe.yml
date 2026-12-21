@@ -1,0 +1,29 @@
+name: SM-R800 kernel ABI probe (host only)
+on:
+  push:
+    branches:
+      - development/r800-factory-image-inventory-20261221
+    paths:
+      - 'src/abi_probe/**'
+      - '.github/workflows/r800-kernel-abi-probe.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Compile and execute host probe
+        run: |
+          set -euo pipefail
+          cc -std=c11 -Wall -Wextra -Werror -O2 src/abi_probe/kernel_ipc_probe.c -o "$RUNNER_TEMP/ipc-probe"
+          timeout 10 "$RUNNER_TEMP/ipc-probe" > "$RUNNER_TEMP/host-ipc.json"
+          cat "$RUNNER_TEMP/host-ipc.json"
+          uname -a
+      - uses: actions/upload-artifact@v4
+        with:
+          name: host-ipc-evidence-only
+          path: ${{ runner.temp }}/host-ipc.json
+          retention-days: 7
