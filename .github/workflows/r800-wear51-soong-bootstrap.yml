@@ -211,6 +211,7 @@ jobs:
               "external/rust/crates/openssl",
               # Strict graph dependency owner from run 50857277388.
               "external/lz4",
+              "external/arm-trusted-firmware", "external/fec", "tools/apksig",
               # Candidate owners of language and test dependencies, run 50634570650.
               "tools/tradefederation/core",
               "external/junit",
@@ -460,6 +461,8 @@ jobs:
               "hardware/google/aemu": "74d788955a0db11838a60b1d0dceb4cfcdd1b5e4",
               "system/testing/gtest_extras": "105502b69d72716ee0ea48acaf0d93d00036f982",
               "external/rust/crates/openssl": "0fc7fb1cb36f88b5a752c94130f5e5e49f895120",
+              # Verified in run 50864656337.
+              "external/lz4": "27162e4e17433d5aa7cb38e7b6a433a09405fc7f",
               # Verified detached checkouts in run 50636908342, job 156248084080.
               "tools/tradefederation/core": "d3b7896ca40f4b5813b645eb868d918974d4a7a7",
               "external/junit": "cf4566a71d1ceff9434d496a1a618cf8c03b0ae3",
@@ -477,7 +480,7 @@ jobs:
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"external/lz4"}
+          new_candidates = {"external/arm-trusted-firmware", "external/fec", "tools/apksig"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -721,6 +724,9 @@ jobs:
                       "system/testing/gtest_extras": ("gtestifier/Android.bp", "b23ae2eee51ee8c08d1230225bfbd5b6807a236d", "libgtestifier"),
                       "external/rust/crates/openssl": ("Android.bp", "4219f0b310e66c4a9b45aafe99fd8b9e9493360e", "libopenssl"),
                       "external/lz4": ("lib/Android.bp", "007ebd780cbfb5d1d0267d68221c7fa340ec35df", "liblz4"),
+                      "external/arm-trusted-firmware": ("Android.bp", "71aadf8c3fee6c3949686a5fc0ab67aaebeeccab", "arm_dt_bindings_headers"),
+                      "external/fec": ("Android.bp", "c6b34d5e17c1122324b899583ac7241c5e81454c", "libfec_rs"),
+                      "tools/apksig": ("Android.bp", "86b1643e9fc88b39d5bae3fdae9c76b1df2df1e5", "apksig"),
               }
               if path in native_candidate_definitions:
                   bp_path, blob, module = native_candidate_definitions[path]
@@ -817,7 +823,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_LZ4_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_ATF_FEC_APKSIG_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -887,6 +893,7 @@ jobs:
               "libarm-optimized-routines-mem", "llvmlibc", "libbpf", "libbpf_headers",
               "libexpat", "libpng", "libjpeg", "libwebp-decode", "libwebp-encode",
               "aemu_common_headers", "google-api-java-client-assembly", "libopenssl", "liblz4",
+              "arm_dt_bindings_headers", "libfec_rs", "apksig",
               "apache-bcel", "jcommander", "perfmark", "perfmark-api-lib", "libusb", "libusb_platform",
               "libjemalloc5_je_prefixed", "libkmr_common", "libkmr_crypto_boring", "libkmr_ta", "libkmr_wire", "escapevelocity",
               "googleapis-field-behavior-java-proto", "byte-buddy-prebuilt-jar", "grpc-netty-shaded-1.56.0-jar",
@@ -2167,6 +2174,7 @@ jobs:
           echo 'CORE_BOOT_GRAPH_CANDIDATE_CHECKOUT=PASS'
           echo 'AEMU_GTEST_OPENSSL_CANDIDATE_CHECKOUT=PASS'
           echo 'LZ4_CANDIDATE_CHECKOUT=PASS'
+          echo 'ATF_FEC_APKSIG_CANDIDATE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
