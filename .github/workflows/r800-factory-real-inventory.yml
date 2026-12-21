@@ -1,0 +1,40 @@
+name: SM-R800 real Pixel Watch factory inventory (NON-RELEASE)
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha256:
+        description: Independently verified full SHA-256 of factory ZIP
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and verify pinned factory image
+        env:
+          EXPECTED: ${{ inputs.expected_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED" =~ ^[0-9a-fA-F]{64}$ ]]
+          curl --fail --location --proto '=https' --proto-redir '=https' --max-time 900 --max-filesize 8589934592 --retry 2 \
+            'https://googledownloads.cn/dl/android/aosp/r11btwifi-bw1a.251005.003.w1-factory-29f1da6f.zip' \
+            -o "$RUNNER_TEMP/factory.zip"
+          printf '%s  %s\n' "${EXPECTED,,}" "$RUNNER_TEMP/factory.zip" | sha256sum --check
+      - name: Inventory metadata only
+        env:
+          EXPECTED: ${{ inputs.expected_sha256 }}
+        run: |
+          python3 tools/factory_image/inventory.py "$RUNNER_TEMP/factory.zip" --expected-sha256 "$EXPECTED" > "$RUNNER_TEMP/factory-inventory.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: factory-inventory-metadata
+          path: ${{ runner.temp }}/factory-inventory.json
+          retention-days: 7
+          if-no-files-found: error
+      - name: Remove factory ZIP
+        if: always()
+        run: rm -f "$RUNNER_TEMP/factory.zip"
