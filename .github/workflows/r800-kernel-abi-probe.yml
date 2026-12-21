@@ -35,6 +35,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: android-actions/setup-android@v3
+        with:
+          packages: ''
       - name: Install pinned Android NDK
         run: |
           set -euo pipefail
