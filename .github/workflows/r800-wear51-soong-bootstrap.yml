@@ -205,6 +205,10 @@ jobs:
               "external/libpng",
               "external/libjpeg-turbo",
               "external/webp",
+              # Strict graph dependency owners from run 50833014748.
+              "hardware/google/aemu",
+              "system/testing/gtest_extras",
+              "external/rust/crates/openssl",
               # Candidate owners of language and test dependencies, run 50634570650.
               "tools/tradefederation/core",
               "external/junit",
@@ -434,6 +438,22 @@ jobs:
               "external/virglrenderer": "bbecb9d118dfdb95f99bd754f8fa9be01f189df3",
               "frameworks/layoutlib": "fc3927be90a325f95c74a9043993a80ef388dc46",
               "external/google-auth-library-java": "af546375c95127f07cb26dd492629ccb2e8b1be1",
+              # Verified detached checkouts in run 50833014748, job 156884896258.
+              "system/libziparchive": "adcb0a6279ea715828f9bc5e351569419e478774",
+              "system/libprocinfo": "e7c5e80fc9b28c04f5db9de8d2855377d05126c5",
+              "external/tinyxml2": "7485b22521f577cf944e5687361548d8993d8d2c",
+              "external/libxml2": "7c5688314b92172186c154356a6374bf7684c3ca",
+              "system/gatekeeper": "e582193eb076ba33b8e166dadabb22babbe4aebd",
+              "system/keymaster": "789431f29546679ab5188a97751fb38e3018d44d",
+              "external/gwp_asan": "b302aa5039729da396909ef03e815160dab4448c",
+              "external/google-benchmark": "dbb99499c3810fa1611fa2242a2fc446be01a57c",
+              "external/arm-optimized-routines": "412f47f9e737e10ed5cc46ec6a8d7fa2264f8a14",
+              "external/llvm-libc": "71db0c75aadcf003ffe3238005f61d7618a3fead",
+              "external/libbpf": "f7c14bbac8cf49633f2740db462ea43457973ec4",
+              "external/expat": "6be67779651aebaf20f11e5663acd1ae59e93f66",
+              "external/libpng": "a67afe4df73cf47866eedc69947994b8ff839aba",
+              "external/libjpeg-turbo": "dfc6aa5c1cfd4bc4e2018dc74aa96e29ee49c6da",
+              "external/webp": "b2055c353e87c8814eb2b6b1b11112a1562253bd",
               # Verified detached checkouts in run 50636908342, job 156248084080.
               "tools/tradefederation/core": "d3b7896ca40f4b5813b645eb868d918974d4a7a7",
               "external/junit": "cf4566a71d1ceff9434d496a1a618cf8c03b0ae3",
@@ -452,21 +472,9 @@ jobs:
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
           new_candidates = {
-              "system/libziparchive",
-              "system/libprocinfo",
-              "external/tinyxml2",
-              "external/libxml2",
-              "system/gatekeeper",
-              "system/keymaster",
-              "external/gwp_asan",
-              "external/google-benchmark",
-              "external/arm-optimized-routines",
-              "external/llvm-libc",
-              "external/libbpf",
-              "external/expat",
-              "external/libpng",
-              "external/libjpeg-turbo",
-              "external/webp",
+              "hardware/google/aemu",
+              "system/testing/gtest_extras",
+              "external/rust/crates/openssl",
           }
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
@@ -547,13 +555,15 @@ jobs:
                   if sha != bootstrap_pins[path]:
                       raise RuntimeError("pinned tools commit mismatch")
                   git("sparse-checkout", "init", "--cone")
-                  git("sparse-checkout", "set", "common/m2", "common/api-versions", "common/netbeans-visual")
+                  git("sparse-checkout", "set", "common/m2", "common/api-versions", "common/netbeans-visual",
+                      "common/google-api-java-client/1.33.2")
                   subprocess.run(["git", "-C", str(dest), "checkout", "--detach", sha],
                                  timeout=600, check=True)
                   for name, blob in {
                       "Android.bp": "f35b5616c4669a62dc2f95e2dd323739ecee1dc0",
                       "common/m2/Android.bp": "87af83b40f2ddc2173dd6b019e9e4899b9d8d796",
                       "common/netbeans-visual/Android.bp": "639eccd07ee01bf38a48f360c46e1562e290729b",
+                      "common/google-api-java-client/1.33.2/Android.bp": "10d0c9654abfe78786903d4143630edd23071a5a",
                   }.items():
                       if git("hash-object", name) != blob:
                           raise RuntimeError("tools build definition mismatch: " + name)
@@ -576,6 +586,25 @@ jobs:
                   if not (netbeans / "NOTICE").is_file():
                       raise RuntimeError("original NetBeans license absent")
                   print("PREBUILTS_TOOLS_NETBEANS_VISUAL=PASS", flush=True)
+                  import re
+                  client = dest / "common/google-api-java-client/1.33.2"
+                  client_bp = (client / "Android.bp").read_text()
+                  if 'name: "google-api-java-client-assembly"' not in client_bp:
+                      raise RuntimeError("original Google API Java client module absent")
+                  client_jars = sorted(set(re.findall(r'"(libs/[^"]+\.jar)"', client_bp)))
+                  if len(client_jars) != 11:
+                      raise RuntimeError("unexpected Google API Java client jar count")
+                  for name in client_jars:
+                      jar = client / name
+                      if not jar.is_file() or jar.is_symlink() or jar.stat().st_size == 0:
+                          raise RuntimeError("original Google API Java client jar absent: " + name)
+                      rel = str(jar.relative_to(dest))
+                      if git("hash-object", rel) != git("rev-parse", sha + ":" + rel):
+                          raise RuntimeError("Google API Java client jar blob mismatch: " + name)
+                  if not (client / "LICENSE.txt").is_file():
+                      raise RuntimeError("original Google API Java client license absent")
+                  print("PREBUILTS_TOOLS_GOOGLE_API_JAVA_CLIENT_JARS=" + str(len(client_jars)), flush=True)
+                  print("PREBUILTS_TOOLS_GOOGLE_API_JAVA_CLIENT=PASS", flush=True)
                   skipped = sum(1 for line in git("ls-files", "-t").splitlines()
                                 if line.startswith("S "))
                   if skipped == 0:
@@ -590,7 +619,8 @@ jobs:
                   if shutil.disk_usage(root).free < 3 * 1024**3:
                       raise RuntimeError("insufficient scratch disk after sparse tools")
                   rows.append({"path": path, "commit": sha, "status": "PIN_MATCH_SPARSE",
-                               "sparse_paths": ["common/m2", "common/api-versions", "common/netbeans-visual"],
+                               "sparse_paths": ["common/m2", "common/api-versions", "common/netbeans-visual",
+                                                "common/google-api-java-client/1.33.2"],
                                "transport": "github_mirror_canonical_commit_verified",
                                "disk_bytes": used_tools, "skipped_paths": skipped,
                                "free_disk_bytes": shutil.disk_usage(root).free})
@@ -685,6 +715,9 @@ jobs:
                       "external/libpng": ("Android.bp", "d565f7d6d45505fb796172ec1f2a21c6b8beb4c7", "libpng"),
                       "external/libjpeg-turbo": ("Android.bp", "5cbb5e97e7f8ea7f86fc2e352a75187e3b88b56d", "libjpeg"),
                       "external/webp": ("Android.bp", "9ecd22d625f317fdb317e7cb44c318c9f7e20cf3", "libwebp-decode"),
+                      "hardware/google/aemu": ("Android.bp", "f579940479f97be254e12bb09fc4cbfdde733cd8", "aemu_common_headers"),
+                      "system/testing/gtest_extras": ("gtestifier/Android.bp", "b23ae2eee51ee8c08d1230225bfbd5b6807a236d", "libgtestifier"),
+                      "external/rust/crates/openssl": ("Android.bp", "4219f0b310e66c4a9b45aafe99fd8b9e9493360e", "libopenssl"),
               }
               if path in native_candidate_definitions:
                   bp_path, blob, module = native_candidate_definitions[path]
@@ -781,7 +814,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_CORE_BOOT_GRAPH_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_AEMU_GTEST_OPENSSL_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -850,6 +883,7 @@ jobs:
               "libkeymaster_messages", "gwp_asan_headers", "libgoogle-benchmark",
               "libarm-optimized-routines-mem", "llvmlibc", "libbpf", "libbpf_headers",
               "libexpat", "libpng", "libjpeg", "libwebp-decode", "libwebp-encode",
+              "aemu_common_headers", "google-api-java-client-assembly", "libopenssl",
               "apache-bcel", "jcommander", "perfmark", "perfmark-api-lib", "libusb", "libusb_platform",
               "libjemalloc5_je_prefixed", "libkmr_common", "libkmr_crypto_boring", "libkmr_ta", "libkmr_wire", "escapevelocity",
               "googleapis-field-behavior-java-proto", "byte-buddy-prebuilt-jar", "grpc-netty-shaded-1.56.0-jar",
@@ -2128,6 +2162,7 @@ jobs:
           echo 'TAGSOUP_NETBEANS_CANDIDATE_CHECKOUT=PASS'
           echo 'LAYOUT_GRAPH_CANDIDATE_CHECKOUT=PASS'
           echo 'CORE_BOOT_GRAPH_CANDIDATE_CHECKOUT=PASS'
+          echo 'AEMU_GTEST_OPENSSL_CANDIDATE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
