@@ -1,0 +1,27 @@
+name: SM-R800 AOSP 15 manifest preflight
+on:
+  push:
+    branches:
+      - development/r800-factory-image-inventory-20261221
+    paths:
+      - 'build/aosp15-manifest-preflight.sh'
+      - 'build/aosp15-reference.json'
+      - '.github/workflows/r800-aosp15-preflight.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Resolve upstream tag
+        run: |
+          set -euo pipefail
+          bash build/aosp15-manifest-preflight.sh | tee "$RUNNER_TEMP/aosp15-ref.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aosp15-ref-evidence
+          path: ${{ runner.temp }}/aosp15-ref.txt
+          retention-days: 7
