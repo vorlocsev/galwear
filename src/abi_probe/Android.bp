@@ -5,5 +5,6 @@ cc_binary {
     cflags: ["-Wall", "-Wextra", "-Werror"],
     cpp_std: "c++17",
     compile_multilib: "both",
-    enabled: false,
+    // Build explicitly in an isolated AOSP platform tree, not via SDK/NDK.
+    installable: false,
 }
