@@ -26,6 +26,13 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(rows[0]["kind"], "image")
         self.assertEqual(rows[0]["sha256"], hashlib.sha256(b"abc").hexdigest())
 
+    def test_image_format_and_full_hash(self):
+        data = bytes.fromhex("3aff26ed") + b"x" * (2 * 1024 * 1024)
+        with zipfile.ZipFile(io.BytesIO(make_zip([("system.img", data)]))) as z:
+            row = list(inventory(z))[0]
+        self.assertEqual(row["format"], "android_sparse")
+        self.assertEqual(row["sha256"], hashlib.sha256(data).hexdigest())
+
     def test_nested_zip(self):
         nested = make_zip([("vendor.img", b"vendor")])
         with zipfile.ZipFile(io.BytesIO(make_zip([("image.zip", nested)]))) as z:
