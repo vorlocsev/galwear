@@ -172,6 +172,8 @@ jobs:
               "external/jsr330", "external/kotlinx.metadata", "external/kotlinx.serialization",
               # Exact host annotations module owner, run 50717890732.
               "sdk",
+              # Verified Doclava dependency in run 50721171506.
+              "external/tagsoup",
               # Candidate owners of language and test dependencies, run 50634570650.
               "tools/tradefederation/core",
               "external/junit",
@@ -382,6 +384,8 @@ jobs:
               "external/jsr330": "3ff81872dd771505ae446579ad46cd1fa54f7475",
               "external/kotlinx.metadata": "e3839ab0d060dbb8e2ac0dbcb68707696fa46b1d",
               "external/kotlinx.serialization": "57b5a4a64c534cf7f27ac9427ceab07f3d8ed3d8",
+              # Verified detached checkout in run 50721171506, job 156513531612.
+              "sdk": "1789df15502f1991eff51ff970dce5df8404dd56",
               # Verified detached checkouts in run 50636908342, job 156248084080.
               "tools/tradefederation/core": "d3b7896ca40f4b5813b645eb868d918974d4a7a7",
               "external/junit": "cf4566a71d1ceff9434d496a1a618cf8c03b0ae3",
@@ -399,7 +403,7 @@ jobs:
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"sdk"}
+          new_candidates = {"external/tagsoup"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -479,12 +483,13 @@ jobs:
                   if sha != bootstrap_pins[path]:
                       raise RuntimeError("pinned tools commit mismatch")
                   git("sparse-checkout", "init", "--cone")
-                  git("sparse-checkout", "set", "common/m2", "common/api-versions")
+                  git("sparse-checkout", "set", "common/m2", "common/api-versions", "common/netbeans-visual")
                   subprocess.run(["git", "-C", str(dest), "checkout", "--detach", sha],
                                  timeout=600, check=True)
                   for name, blob in {
                       "Android.bp": "f35b5616c4669a62dc2f95e2dd323739ecee1dc0",
                       "common/m2/Android.bp": "87af83b40f2ddc2173dd6b019e9e4899b9d8d796",
+                      "common/netbeans-visual/Android.bp": "639eccd07ee01bf38a48f360c46e1562e290729b",
                   }.items():
                       if git("hash-object", name) != blob:
                           raise RuntimeError("tools build definition mismatch: " + name)
@@ -496,6 +501,17 @@ jobs:
                       raise RuntimeError("original gRPC jar absent")
                   if not list((dest / "common/m2/repository/net/bytebuddy/byte-buddy").glob("*/*.jar")):
                       raise RuntimeError("original Byte Buddy jar absent")
+                  netbeans = dest / "common/netbeans-visual"
+                  nb_bp = (netbeans / "Android.bp").read_text()
+                  for module in ("org-openide-util", "org-netbeans-api-visual"):
+                      jar = netbeans / (module + ".jar")
+                      if 'name: "' + module + '"' not in nb_bp or not jar.is_file() or jar.is_symlink() or jar.stat().st_size == 0:
+                          raise RuntimeError("original NetBeans module or jar absent: " + module)
+                      if git("hash-object", str(jar.relative_to(dest))) != git("rev-parse", sha + ":" + str(jar.relative_to(dest))):
+                          raise RuntimeError("NetBeans jar blob mismatch: " + module)
+                  if not (netbeans / "NOTICE").is_file():
+                      raise RuntimeError("original NetBeans license absent")
+                  print("PREBUILTS_TOOLS_NETBEANS_VISUAL=PASS", flush=True)
                   skipped = sum(1 for line in git("ls-files", "-t").splitlines()
                                 if line.startswith("S "))
                   if skipped == 0:
@@ -510,7 +526,7 @@ jobs:
                   if shutil.disk_usage(root).free < 3 * 1024**3:
                       raise RuntimeError("insufficient scratch disk after sparse tools")
                   rows.append({"path": path, "commit": sha, "status": "PIN_MATCH_SPARSE",
-                               "sparse_paths": ["common/m2", "common/api-versions"],
+                               "sparse_paths": ["common/m2", "common/api-versions", "common/netbeans-visual"],
                                "transport": "github_mirror_canonical_commit_verified",
                                "disk_bytes": used_tools, "skipped_paths": skipped,
                                "free_disk_bytes": shutil.disk_usage(root).free})
@@ -576,6 +592,7 @@ jobs:
                       "external/kotlinx.metadata": ("Android.bp", "124c8490ce35086a0a2bbc2b213f782217797d32", "kotlinx_metadata_jvm"),
                       "external/kotlinx.serialization": ("Android.bp", "51b863578a728d180f4e18056046e143ddead43f", "kotlinx_serialization_json"),
                       "sdk": ("annotations/Android.bp", "7808fa811f2d4d1ea578bd8deb9a57ab02d0417c", "annotations"),
+                      "external/tagsoup": ("Android.bp", "c769704d1ede02d5fdbfb6da29ba0c3c421cc2a5", "tagsoup"),
               }
               if path in native_candidate_definitions:
                   bp_path, blob, module = native_candidate_definitions[path]
@@ -648,7 +665,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_SDK_ANNOTATIONS_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_TAGSOUP_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -708,6 +725,7 @@ jobs:
               "liblibsqlite3_sys", "libext2_uuid", "i18n.module.public.api.stubs.source.api.contribution",
               "perfetto_trace-full", "testng", "antlr-runtime", "snakeyaml", "guice",
               "jsr330", "kotlinx_metadata_jvm", "kotlinx_serialization_json",
+              "tagsoup", "org-openide-util", "org-netbeans-api-visual",
               "apache-bcel", "jcommander", "perfmark", "perfmark-api-lib", "libusb", "libusb_platform",
               "libjemalloc5_je_prefixed", "libkmr_common", "libkmr_crypto_boring", "libkmr_ta", "libkmr_wire", "escapevelocity",
               "googleapis-field-behavior-java-proto", "byte-buddy-prebuilt-jar", "grpc-netty-shaded-1.56.0-jar",
@@ -1983,6 +2001,7 @@ jobs:
           echo 'RUST_CXX_YAML_GUICE_CANDIDATE_CHECKOUT=PASS'
           echo 'JSR330_KOTLIN_CANDIDATE_CHECKOUT=PASS'
           echo 'SDK_ANNOTATIONS_CANDIDATE_CHECKOUT=PASS'
+          echo 'TAGSOUP_NETBEANS_CANDIDATE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
