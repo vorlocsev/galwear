@@ -12,12 +12,27 @@ permissions:
 jobs:
   inventory-tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Verify exact checkout
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-      - name: Run synthetic regression tests
-        run: python3 -m unittest discover -s tools/factory_image -p 'test_*.py' -v
+      - name: Install filesystem fixture tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y e2fsprogs erofs-utils
+          for tool in mke2fs debugfs mkfs.erofs fsck.erofs; do
+            command -v "$tool"
+          done
+          dpkg-query -W e2fsprogs erofs-utils
+      - name: Run regression tests without skips
+        run: |
+          python3 - <<'PY'
+          import sys
+          import unittest
+          suite = unittest.defaultTestLoader.discover("tools/factory_image", pattern="test_*.py")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          sys.exit(0 if result.wasSuccessful() and result.testsRun > 0 and not result.skipped else 1)
+          PY
       - name: Check Python syntax
         run: python3 -m compileall -q tools/factory_image
