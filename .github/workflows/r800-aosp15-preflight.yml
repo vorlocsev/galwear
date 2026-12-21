@@ -6,6 +6,8 @@ on:
     paths:
       - 'build/aosp15-manifest-preflight.sh'
       - 'build/aosp15-reference.json'
+      - 'build/aosp15-priority-lock.json'
+      - 'build/aosp15-binder-preflight.sh'
       - 'build/aosp15-project-resolver.py'
       - 'build/aosp15-manifest-inventory.sh'
       - '.github/workflows/r800-aosp15-preflight.yml'
@@ -28,6 +30,9 @@ jobs:
         run: |
           python3 build/aosp15-project-resolver.py platform/build/soong platform/build platform/frameworks/native platform/frameworks/base platform/bionic platform/system/core platform/system/libhidl platform/hardware/interfaces > "$RUNNER_TEMP/aosp15-inventory/priority-revisions.json"
           python3 -m json.tool "$RUNNER_TEMP/aosp15-inventory/priority-revisions.json"
+      - name: Inspect pinned platform Binder API
+        run: |
+          bash build/aosp15-binder-preflight.sh "$RUNNER_TEMP/aosp15-inventory/binder"
       - uses: actions/upload-artifact@v4
         with:
           name: aosp15-ref-evidence
