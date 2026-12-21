@@ -34,8 +34,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: android-actions/setup-android@v3
       - name: Install pinned Android NDK
-        run: sdkmanager "ndk;28.2.13676358"
+        run: |
+          set -euo pipefail
+          command -v sdkmanager
+          sdkmanager "ndk;28.2.13676358"
+          test -x "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
       - name: Compile API 35 probes and inspect ELF
         run: |
           set -euo pipefail
