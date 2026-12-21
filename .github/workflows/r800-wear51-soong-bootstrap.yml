@@ -35,6 +35,7 @@ jobs:
           import base64
           import hashlib
           import json
+          import os
           import shutil
           import subprocess
           import sys
@@ -143,8 +144,9 @@ jobs:
               "external/apache-commons-bcel", "external/jcommander", "external/perfmark",
               "external/libusb", "external/jemalloc_new", "system/keymint", "external/escapevelocity",
               # Google APIs candidate from run 50689566962.
-              # Full prebuilts/tools checkout deferred pending scratch disk assessment.
               "external/googleapis",
+              # Sparse, pinned source of Java prebuilt definitions. No full checkout.
+              "prebuilts/tools",
               # Candidate owners of language and test dependencies, run 50634570650.
               "tools/tradefederation/core",
               "external/junit",
@@ -322,6 +324,10 @@ jobs:
               "external/jemalloc_new": "1208bc7e437ced7eb82efac44ba17e3beba411da",
               "system/keymint": "9860b7637a5f185913c70aa0caabe3ecb78441e4",
               "external/escapevelocity": "d396a58ff57b0a501fa89b1f08ee8f4bb5aa1e48",
+              # Verified detached checkout in run 50693080255, job 156424581711.
+              "external/googleapis": "d5c09012810ac0c9f33fe448fb6da8260d444cc9",
+              # Exact android-15.0.0_r22 tag independently checked in AOSP mirror.
+              "prebuilts/tools": "6774467a9462441f7cd7fbc651979727f762377a",
               # Verified detached checkouts in run 50636908342, job 156248084080.
               "tools/tradefederation/core": "d3b7896ca40f4b5813b645eb868d918974d4a7a7",
               "external/junit": "cf4566a71d1ceff9434d496a1a618cf8c03b0ae3",
@@ -339,7 +345,7 @@ jobs:
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"external/googleapis"}
+          new_candidates = set()
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -358,6 +364,59 @@ jobs:
                       ["git", "-C", str(dest), "-c", "http.followRedirects=false", *args],
                       text=True, timeout=600 if path in {"prebuilts/clang/host/linux-x86", "toolchain/pgo-profiles", "frameworks/base", "cts", "external/skia", "platform_testing", "packages/services/Car", "art", "libcore", "prebuilts/sdk", "prebuilts/module_sdk/art", "prebuilts/rust", "prebuilts/misc", "external/rust/android-crates-io", "external/kotlinc", "prebuilts/gcc/linux-x86/host/x86_64-w64-mingw32-4.8", "packages/modules/Bluetooth", "prebuilts/r8"} else 240).strip()
               git("init", "-q")
+              if path == "prebuilts/tools":
+                  # Refuse the full repository transfer if filter is unavailable.
+                  # Only original, complete selected directories are materialized;
+                  # no generated BP files, fabricated jars, or missing-dep bypass.
+                  if shutil.disk_usage(root).free < 8 * 1024**3:
+                      raise RuntimeError("insufficient scratch disk for sparse tools")
+                  git("remote", "add", "origin", base + project.get("name"))
+                  trace = subprocess.run(
+                      ["git", "-C", str(dest), "-c", "protocol.version=2",
+                       "-c", "http.followRedirects=false", "ls-remote", "origin", tag],
+                      env=dict(os.environ, GIT_TRACE_PACKET="1"), text=True,
+                      capture_output=True, timeout=60, check=True)
+                  capabilities = [line for line in trace.stderr.splitlines()
+                                  if "fetch=" in line and " filter" in line]
+                  if not capabilities:
+                      raise RuntimeError("remote did not advertise partial-clone filter; refusing full fetch")
+                  print("PREBUILTS_TOOLS_FILTER_CAPABILITY=PASS", flush=True)
+                  git("config", "remote.origin.promisor", "true")
+                  git("config", "remote.origin.partialclonefilter", "blob:none")
+                  subprocess.run(
+                      ["git", "-C", str(dest), "-c", "protocol.version=2",
+                       "-c", "http.version=HTTP/1.1", "fetch", "--depth=1",
+                       "--no-tags", "--filter=blob:none", "origin", tag],
+                      timeout=300, check=True)
+                  sha = git("rev-parse", "FETCH_HEAD^{commit}")
+                  if sha != bootstrap_pins[path]:
+                      raise RuntimeError("pinned tools commit mismatch")
+                  git("sparse-checkout", "init", "--cone")
+                  git("sparse-checkout", "set", "common/m2", "common/api-versions")
+                  subprocess.run(["git", "-C", str(dest), "checkout", "--detach", sha],
+                                 timeout=600, check=True)
+                  for name, blob in {
+                      "Android.bp": "f35b5616c4669a62dc2f95e2dd323739ecee1dc0",
+                      "common/m2/Android.bp": "87af83b40f2ddc2173dd6b019e9e4899b9d8d796",
+                  }.items():
+                      if git("hash-object", name) != blob:
+                          raise RuntimeError("tools build definition mismatch: " + name)
+                  bp = (dest / "common/m2/Android.bp").read_text()
+                  for module in ("byte-buddy-prebuilt-jar", "grpc-netty-shaded-1.56.0-jar"):
+                      if 'name: "' + module + '"' not in bp:
+                          raise RuntimeError("tools module definition absent: " + module)
+                  if not (dest / "common/m2/repository/io/grpc/grpc-netty-shaded/1.56.0/grpc-netty-shaded-1.56.0.jar").is_file():
+                      raise RuntimeError("original gRPC jar absent")
+                  if not list((dest / "common/m2/repository/net/bytebuddy/byte-buddy").glob("*/*.jar")):
+                      raise RuntimeError("original Byte Buddy jar absent")
+                  if shutil.disk_usage(root).free < 3 * 1024**3:
+                      raise RuntimeError("insufficient scratch disk after sparse tools")
+                  rows.append({"path": path, "commit": sha, "status": "PIN_MATCH_SPARSE",
+                               "sparse_paths": ["common/m2", "common/api-versions"],
+                               "free_disk_bytes": shutil.disk_usage(root).free})
+                  print(json.dumps(rows[-1]), flush=True)
+                  print("PREBUILTS_TOOLS_SPARSE_CHECKOUT=PASS", flush=True)
+                  continue
               # Retry network transfers only; never retry a pin mismatch.
               for attempt in range(1, 4):
                   try:
@@ -432,7 +491,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_GOOGLEAPIS_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -1752,7 +1811,8 @@ jobs:
           echo 'JAVA_GRAPH_CANDIDATE_CHECKOUT=PASS'
           echo 'NATIVE_JAVA_GRAPH_CANDIDATE_CHECKOUT=PASS'
           echo 'GOOGLEAPIS_CANDIDATE_CHECKOUT=PASS'
-          echo 'prebuilts_tools_full_checkout_deferred=true'
+          echo 'prebuilts_tools_full_checkout=false'
+          echo 'prebuilts_tools_sparse_checkout=true'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
