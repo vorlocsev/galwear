@@ -163,6 +163,8 @@ jobs:
               "external/icu",
               "external/perfetto",
               "prebuilts/cmdline-tools",
+              # Verified definition owners, run 50707505622.
+              "external/testng", "external/antlr",
               # Candidate owners of language and test dependencies, run 50634570650.
               "tools/tradefederation/core",
               "external/junit",
@@ -348,6 +350,20 @@ jobs:
               "external/robolectric": "e6ba16074e6af37d123cb567d575f496bf0a58ee",
               "external/kotlinx.atomicfu": "68017707106cb9da9fed635c150bc497c09c160f",
               "prebuilts/gradle-plugin": "fb9990eb91552a3181c2e47ccf5e64cc320e2e3f",
+              # Verified detached checkouts in run 50707505622, job 156470287764.
+              "external/libdrm": "7688df22e49036ff52a766b7101da3a49edadb8c",
+              "external/grpc-grpc": "cc02d7e222339f7a4f6ba5f422e6413f4bd931f2",
+              "external/liburing": "25da2bea747f3a93b4c30fd9708b0618ef55a0e6",
+              "external/boringssl": "8fb009dc861624b67b6cdb62ea21f0f22d0c584b",
+              "external/avb": "d289c2ba6de359471b23d594623b906876bc48a0",
+              "system/gsid": "4e2b41f188908a2ae9d9a2089f1f10779d080021",
+              "external/open-dice": "60b67249c2e226f42f35cc6cfe66c6048e0bae6b",
+              "libnativehelper": "0797b24ee566c78eb48500180cb4bf71f81c8aab",
+              "external/rust/crates/libsqlite3-sys": "e94b22ebd1266432ce835c4d79c84db4eb8a1dc7",
+              "external/e2fsprogs": "6a54128f25917bfc36a8a6e9d722c04a0b4641b6",
+              "external/icu": "0e209d3975ff4a8c132096b14b0e9364a753506e",
+              "external/perfetto": "6dbdd20afdafa5e3ca9b8809fa73465d530080dc",
+              "prebuilts/cmdline-tools": "ec4b0377db3938a8cbcb4033b9a97789ce658793",
               # Verified detached checkouts in run 50636908342, job 156248084080.
               "tools/tradefederation/core": "d3b7896ca40f4b5813b645eb868d918974d4a7a7",
               "external/junit": "cf4566a71d1ceff9434d496a1a618cf8c03b0ae3",
@@ -365,21 +381,7 @@ jobs:
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {
-              "external/libdrm",
-              "external/grpc-grpc",
-              "external/liburing",
-              "external/boringssl",
-              "external/avb",
-              "system/gsid",
-              "external/open-dice",
-              "libnativehelper",
-              "external/rust/crates/libsqlite3-sys",
-              "external/e2fsprogs",
-              "external/icu",
-              "external/perfetto",
-              "prebuilts/cmdline-tools",
-          }
+          new_candidates = {"external/testng", "external/antlr"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -547,6 +549,8 @@ jobs:
                       "external/icu": ("android_icu4j/Android.bp", "99d7eebb95c8622aeebad4678a7c26da05d78a9a", "i18n.module.public.api"),
                       "external/perfetto": ("Android.bp", "0ccb39d7c1bab7ffbef884f13ab781597fa50f61", "perfetto_trace-full"),
                       "prebuilts/cmdline-tools": ("Android.bp", "a0552c08cbe3d6ecb9c53b5473e4b70ad295eea5", "lint_api"),
+                      "external/testng": ("Android.bp", "8047a81c3e7de32d1bcf7333aaa4e7b08d7491eb", "testng"),
+                      "external/antlr": ("Android.bp", "18bd40a48fcceabc02de8260fab88ddef7ccb0b5", "antlr-runtime"),
               }
               if path in native_candidate_definitions:
                   bp_path, blob, module = native_candidate_definitions[path]
@@ -605,7 +609,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_NATIVE_CRYPTO_FS_GRAPH_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_TESTNG_ANTLR_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -663,7 +667,7 @@ jobs:
               "libcrypto", "libcrypto_static", "libssl", "libavb_bindgen", "libgsi_headers",
               "libopen_dice_android", "libopen_dice_cbor", "libnativehelper_any_vm",
               "liblibsqlite3_sys", "libext2_uuid", "i18n.module.public.api.stubs.source.api.contribution",
-              "perfetto_trace-full",
+              "perfetto_trace-full", "testng", "antlr-runtime",
               "apache-bcel", "jcommander", "perfmark", "perfmark-api-lib", "libusb", "libusb_platform",
               "libjemalloc5_je_prefixed", "libkmr_common", "libkmr_crypto_boring", "libkmr_ta", "libkmr_wire", "escapevelocity",
               "googleapis-field-behavior-java-proto", "byte-buddy-prebuilt-jar", "grpc-netty-shaded-1.56.0-jar",
@@ -1935,6 +1939,7 @@ jobs:
           echo 'prebuilts_tools_sparse_checkout=true'
           echo 'ROBOLECTRIC_ATOMICFU_GRADLE_CANDIDATE_CHECKOUT=PASS'
           echo 'NATIVE_CRYPTO_FS_CANDIDATE_CHECKOUT=PASS'
+          echo 'TESTNG_ANTLR_CANDIDATE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
