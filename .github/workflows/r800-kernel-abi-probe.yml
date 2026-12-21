@@ -27,3 +27,34 @@ jobs:
           name: host-ipc-evidence-only
           path: ${{ runner.temp }}/host-ipc.json
           retention-days: 7
+
+  android-cross:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Install pinned Android NDK
+        run: sdkmanager "ndk;28.2.13676358"
+      - name: Compile API 35 probes and inspect ELF
+        run: |
+          set -euo pipefail
+          bin="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          for target in aarch64-linux-android armv7a-linux-androideabi; do
+            "$bin/${target}35-clang" -std=c11 -Wall -Wextra -Werror -O2 src/abi_probe/kernel_ipc_probe.c -o "$RUNNER_TEMP/$target"
+          done
+          "$bin/llvm-readelf" -h -l "$RUNNER_TEMP/aarch64-linux-android" > "$RUNNER_TEMP/arm64-elf.txt"
+          "$bin/llvm-readelf" -h -l "$RUNNER_TEMP/armv7a-linux-androideabi" > "$RUNNER_TEMP/arm32-elf.txt"
+          grep -E 'Class:.*ELF64' "$RUNNER_TEMP/arm64-elf.txt"
+          grep -E 'Machine:.*AArch64' "$RUNNER_TEMP/arm64-elf.txt"
+          grep -E 'Class:.*ELF32' "$RUNNER_TEMP/arm32-elf.txt"
+          grep -E 'Machine:.*ARM' "$RUNNER_TEMP/arm32-elf.txt"
+          printf 'android_runtime_tested=false\nr800_hardware_tested=false\n' > "$RUNNER_TEMP/cross-status.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-cross-elf-evidence-only
+          path: |
+            ${{ runner.temp }}/arm64-elf.txt
+            ${{ runner.temp }}/arm32-elf.txt
+            ${{ runner.temp }}/cross-status.txt
+          retention-days: 7
