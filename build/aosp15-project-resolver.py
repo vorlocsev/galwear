@@ -13,7 +13,9 @@ def resolve(project, tag):
     url = "https://android.googlesource.com/" + project
     ref = "refs/tags/" + tag
     result = subprocess.run(["git", "ls-remote", "--exit-code", url, ref, ref+"^{}"],
-                            check=True, capture_output=True, text=True, timeout=60)
+                            check=False, capture_output=True, text=True, timeout=60)
+    if result.returncode:
+        raise RuntimeError(f"{project}: git ls-remote exit {result.returncode}: {result.stderr.strip()[:2000]}")
     refs = {}
     for line in result.stdout.splitlines():
         sha, key = line.split()
