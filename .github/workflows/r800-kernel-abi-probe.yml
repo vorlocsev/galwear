@@ -54,6 +54,11 @@ jobs:
             "$bin/${target}35-clang" -std=c11 -Wall -Wextra -Werror -O2 src/abi_probe/binder_probe.c -o "$RUNNER_TEMP/binder-$target"
             "$bin/llvm-readelf" -h -l "$RUNNER_TEMP/binder-$target" > "$RUNNER_TEMP/binder-$target.txt"
           done
+          for target in aarch64-linux-android armv7a-linux-androideabi; do
+            "$bin/${target}35-clang++" -std=c++17 -Wall -Wextra -Werror -O2 src/abi_probe/binder_echo.cpp -lbinder_ndk -o "$RUNNER_TEMP/echo-$target"
+            "$bin/llvm-readelf" -h -d "$RUNNER_TEMP/echo-$target" > "$RUNNER_TEMP/echo-$target.txt"
+            grep -F 'libbinder_ndk.so' "$RUNNER_TEMP/echo-$target.txt"
+          done
           grep -E 'Machine:.*AArch64' "$RUNNER_TEMP/binder-aarch64-linux-android.txt"
           grep -E 'Machine:.*ARM' "$RUNNER_TEMP/binder-armv7a-linux-androideabi.txt"
           "$bin/llvm-readelf" -h -l "$RUNNER_TEMP/aarch64-linux-android" > "$RUNNER_TEMP/arm64-elf.txt"
@@ -71,4 +76,5 @@ jobs:
             ${{ runner.temp }}/arm32-elf.txt
             ${{ runner.temp }}/cross-status.txt
             ${{ runner.temp }}/binder-*.txt
+            ${{ runner.temp }}/echo-*.txt
           retention-days: 7
