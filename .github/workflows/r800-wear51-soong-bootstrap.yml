@@ -147,6 +147,8 @@ jobs:
               "external/googleapis",
               # Sparse, pinned source of Java prebuilt definitions. No full checkout.
               "prebuilts/tools",
+              # Verified module owners at android-15.0.0_r22, run 50699194732.
+              "external/robolectric", "external/kotlinx.atomicfu", "prebuilts/gradle-plugin",
               # Candidate owners of language and test dependencies, run 50634570650.
               "tools/tradefederation/core",
               "external/junit",
@@ -345,7 +347,7 @@ jobs:
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = set()
+          new_candidates = {"external/robolectric", "external/kotlinx.atomicfu", "prebuilts/gradle-plugin"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -362,7 +364,7 @@ jobs:
               def git(*args):
                   return subprocess.check_output(
                       ["git", "-C", str(dest), "-c", "http.followRedirects=false", *args],
-                      text=True, timeout=600 if path in {"prebuilts/clang/host/linux-x86", "toolchain/pgo-profiles", "frameworks/base", "cts", "external/skia", "platform_testing", "packages/services/Car", "art", "libcore", "prebuilts/sdk", "prebuilts/module_sdk/art", "prebuilts/rust", "prebuilts/misc", "external/rust/android-crates-io", "external/kotlinc", "prebuilts/gcc/linux-x86/host/x86_64-w64-mingw32-4.8", "packages/modules/Bluetooth", "prebuilts/r8"} else 240).strip()
+                      text=True, timeout=600 if path in {"prebuilts/clang/host/linux-x86", "toolchain/pgo-profiles", "frameworks/base", "cts", "external/skia", "platform_testing", "packages/services/Car", "art", "libcore", "prebuilts/sdk", "prebuilts/module_sdk/art", "prebuilts/rust", "prebuilts/misc", "external/rust/android-crates-io", "external/kotlinc", "prebuilts/gcc/linux-x86/host/x86_64-w64-mingw32-4.8", "packages/modules/Bluetooth", "prebuilts/r8", "external/robolectric", "prebuilts/gradle-plugin"} else 240).strip()
               git("init", "-q")
               if path == "prebuilts/tools":
                   # Refuse the full repository transfer if filter is unavailable.
@@ -487,6 +489,18 @@ jobs:
               if expected is not None and sha != expected:
                   raise RuntimeError("pinned commit mismatch: " + path)
               git("checkout", "--detach", sha)
+              candidate_definitions = {
+                  "external/robolectric": ("4ae45d278c64bf38bb5bfdb908a80f3961446a3c", "robolectric-host-android_all"),
+                  "external/kotlinx.atomicfu": ("2c80b65b6a36443f3f2fe3bd1f4e42600b955da3", "kotlinx_atomicfu"),
+                  "prebuilts/gradle-plugin": ("324c25109afc4c8a98cb0617f7cd111fceb34fb8", "metalava-gradle-plugin-deps"),
+              }
+              if path in candidate_definitions:
+                  blob, module = candidate_definitions[path]
+                  if git("hash-object", "Android.bp") != blob:
+                      raise RuntimeError("candidate build definition mismatch: " + path)
+                  if 'name: "' + module + '"' not in (dest / "Android.bp").read_text():
+                      raise RuntimeError("candidate module definition missing: " + module)
+                  print("CANDIDATE_MODULE_DEFINITION_MATCH=" + module, flush=True)
               if path in vndk_candidates and not any(dest.glob("*/Android.bp")):
                   raise RuntimeError("original snapshot is missing required Android.bp: " + path)
               if path == "toolchain/pgo-profiles" and not (dest / "sampling/afdo_profiles.mk").is_file():
@@ -537,7 +551,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_ROBOLECTRIC_ATOMICFU_GRADLE_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -590,6 +604,7 @@ jobs:
               "javax-annotation-api-prebuilt-host-jar", "javax_annotation-api_1.3.2",
               "mockito", "objenesis", "opencensus-java-api", "opencensus-java-contrib-grpc-metrics",
               "metalava-tools-common-m2-deps", "metalava-gradle-plugin-deps", "layoutlib", "trove-prebuilt",
+              "robolectric-host-android_all", "annotations", "kotlinx_atomicfu",
               "apache-bcel", "jcommander", "perfmark", "perfmark-api-lib", "libusb", "libusb_platform",
               "libjemalloc5_je_prefixed", "libkmr_common", "libkmr_crypto_boring", "libkmr_ta", "libkmr_wire", "escapevelocity",
               "googleapis-field-behavior-java-proto", "byte-buddy-prebuilt-jar", "grpc-netty-shaded-1.56.0-jar",
@@ -1859,6 +1874,7 @@ jobs:
           echo 'GOOGLEAPIS_CANDIDATE_CHECKOUT=PASS'
           echo 'prebuilts_tools_full_checkout=false'
           echo 'prebuilts_tools_sparse_checkout=true'
+          echo 'ROBOLECTRIC_ATOMICFU_GRADLE_CANDIDATE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
