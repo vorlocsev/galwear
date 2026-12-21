@@ -149,6 +149,20 @@ jobs:
               "prebuilts/tools",
               # Verified module owners at android-15.0.0_r22, run 50699194732.
               "external/robolectric", "external/kotlinx.atomicfu", "prebuilts/gradle-plugin",
+              # Verified definition owners, run 50703603268 (strict graph).
+              "external/libdrm",
+              "external/grpc-grpc",
+              "external/liburing",
+              "external/boringssl",
+              "external/avb",
+              "system/gsid",
+              "external/open-dice",
+              "libnativehelper",
+              "external/rust/crates/libsqlite3-sys",
+              "external/e2fsprogs",
+              "external/icu",
+              "external/perfetto",
+              "prebuilts/cmdline-tools",
               # Candidate owners of language and test dependencies, run 50634570650.
               "tools/tradefederation/core",
               "external/junit",
@@ -330,6 +344,10 @@ jobs:
               "external/googleapis": "d5c09012810ac0c9f33fe448fb6da8260d444cc9",
               # Exact android-15.0.0_r22 tag independently checked in AOSP mirror.
               "prebuilts/tools": "6774467a9462441f7cd7fbc651979727f762377a",
+              # Verified detached checkouts in run 50703603268, job 156457905176.
+              "external/robolectric": "e6ba16074e6af37d123cb567d575f496bf0a58ee",
+              "external/kotlinx.atomicfu": "68017707106cb9da9fed635c150bc497c09c160f",
+              "prebuilts/gradle-plugin": "fb9990eb91552a3181c2e47ccf5e64cc320e2e3f",
               # Verified detached checkouts in run 50636908342, job 156248084080.
               "tools/tradefederation/core": "d3b7896ca40f4b5813b645eb868d918974d4a7a7",
               "external/junit": "cf4566a71d1ceff9434d496a1a618cf8c03b0ae3",
@@ -347,7 +365,21 @@ jobs:
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"external/robolectric", "external/kotlinx.atomicfu", "prebuilts/gradle-plugin"}
+          new_candidates = {
+              "external/libdrm",
+              "external/grpc-grpc",
+              "external/liburing",
+              "external/boringssl",
+              "external/avb",
+              "system/gsid",
+              "external/open-dice",
+              "libnativehelper",
+              "external/rust/crates/libsqlite3-sys",
+              "external/e2fsprogs",
+              "external/icu",
+              "external/perfetto",
+              "prebuilts/cmdline-tools",
+          }
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -364,7 +396,7 @@ jobs:
               def git(*args):
                   return subprocess.check_output(
                       ["git", "-C", str(dest), "-c", "http.followRedirects=false", *args],
-                      text=True, timeout=600 if path in {"prebuilts/clang/host/linux-x86", "toolchain/pgo-profiles", "frameworks/base", "cts", "external/skia", "platform_testing", "packages/services/Car", "art", "libcore", "prebuilts/sdk", "prebuilts/module_sdk/art", "prebuilts/rust", "prebuilts/misc", "external/rust/android-crates-io", "external/kotlinc", "prebuilts/gcc/linux-x86/host/x86_64-w64-mingw32-4.8", "packages/modules/Bluetooth", "prebuilts/r8", "external/robolectric", "prebuilts/gradle-plugin"} else 240).strip()
+                      text=True, timeout=600 if path in {"prebuilts/clang/host/linux-x86", "toolchain/pgo-profiles", "frameworks/base", "cts", "external/skia", "platform_testing", "packages/services/Car", "art", "libcore", "prebuilts/sdk", "prebuilts/module_sdk/art", "prebuilts/rust", "prebuilts/misc", "external/rust/android-crates-io", "external/kotlinc", "prebuilts/gcc/linux-x86/host/x86_64-w64-mingw32-4.8", "packages/modules/Bluetooth", "prebuilts/r8", "external/robolectric", "prebuilts/gradle-plugin", "external/grpc-grpc", "external/boringssl", "external/icu", "external/perfetto", "prebuilts/cmdline-tools"} else 240).strip()
               git("init", "-q")
               if path == "prebuilts/tools":
                   # Refuse the full repository transfer if filter is unavailable.
@@ -501,6 +533,28 @@ jobs:
                   if 'name: "' + module + '"' not in (dest / "Android.bp").read_text():
                       raise RuntimeError("candidate module definition missing: " + module)
                   print("CANDIDATE_MODULE_DEFINITION_MATCH=" + module, flush=True)
+              native_candidate_definitions = {
+                      "external/libdrm": ("Android.bp", "c38c56f80c50dbbd3f72b6cdfe7ec38a5f123524", "libdrm_sys"),
+                      "external/grpc-grpc": ("Android.bp", "72c787076847a26e2dc12c7d666bc7171b9d37e3", "libgrpc++"),
+                      "external/liburing": ("Android.bp", "d032c667790c20645a48e8e81eb7c7677bb5cd4f", "liburing"),
+                      "external/boringssl": ("Android.bp", "0e23064de1dec189855ae6f68007321ee256b4c7", "libcrypto"),
+                      "external/avb": ("rust/Android.bp", "ae82438a2394f78bb88c6c7098108083e1709b1e", "libavb_bindgen"),
+                      "system/gsid": ("Android.bp", "68260b6e0c224eb1378f6ac2ae599829a8cde5f8", "libgsi_headers"),
+                      "external/open-dice": ("Android.bp", "ae683c9a1a9bd000d4d5cdcc9291c93d1b048a1f", "libopen_dice_android"),
+                      "libnativehelper": ("Android.bp", "75508735046ec69c780b61837def8f28af3adcb0", "libnativehelper_any_vm"),
+                      "external/rust/crates/libsqlite3-sys": ("Android.bp", "8d0091590e619839bf2d868862e6ae08ce14a74f", "liblibsqlite3_sys"),
+                      "external/e2fsprogs": ("lib/uuid/Android.bp", "279592bd6ff8b9d7d7d5e24415910595a172328f", "libext2_uuid"),
+                      "external/icu": ("android_icu4j/Android.bp", "99d7eebb95c8622aeebad4678a7c26da05d78a9a", "i18n.module.public.api"),
+                      "external/perfetto": ("Android.bp", "0ccb39d7c1bab7ffbef884f13ab781597fa50f61", "perfetto_trace-full"),
+                      "prebuilts/cmdline-tools": ("Android.bp", "a0552c08cbe3d6ecb9c53b5473e4b70ad295eea5", "lint_api"),
+              }
+              if path in native_candidate_definitions:
+                  bp_path, blob, module = native_candidate_definitions[path]
+                  if git("hash-object", bp_path) != blob:
+                      raise RuntimeError("native candidate definition mismatch: " + path)
+                  if 'name: "' + module + '"' not in (dest / bp_path).read_text():
+                      raise RuntimeError("native candidate module definition missing: " + module)
+                  print("NATIVE_CANDIDATE_DEFINITION_MATCH=" + module, flush=True)
               if path in vndk_candidates and not any(dest.glob("*/Android.bp")):
                   raise RuntimeError("original snapshot is missing required Android.bp: " + path)
               if path == "toolchain/pgo-profiles" and not (dest / "sampling/afdo_profiles.mk").is_file():
@@ -551,7 +605,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_ROBOLECTRIC_ATOMICFU_GRADLE_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_NATIVE_CRYPTO_FS_GRAPH_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -605,6 +659,11 @@ jobs:
               "mockito", "objenesis", "opencensus-java-api", "opencensus-java-contrib-grpc-metrics",
               "metalava-tools-common-m2-deps", "metalava-gradle-plugin-deps", "layoutlib", "trove-prebuilt",
               "robolectric-host-android_all", "annotations", "kotlinx_atomicfu",
+              "libcxx", "libdrm_sys", "lint_api", "libgrpc++", "liburing", "libgtestifier",
+              "libcrypto", "libcrypto_static", "libssl", "libavb_bindgen", "libgsi_headers",
+              "libopen_dice_android", "libopen_dice_cbor", "libnativehelper_any_vm",
+              "liblibsqlite3_sys", "libext2_uuid", "i18n.module.public.api.stubs.source.api.contribution",
+              "perfetto_trace-full",
               "apache-bcel", "jcommander", "perfmark", "perfmark-api-lib", "libusb", "libusb_platform",
               "libjemalloc5_je_prefixed", "libkmr_common", "libkmr_crypto_boring", "libkmr_ta", "libkmr_wire", "escapevelocity",
               "googleapis-field-behavior-java-proto", "byte-buddy-prebuilt-jar", "grpc-netty-shaded-1.56.0-jar",
@@ -1875,6 +1934,7 @@ jobs:
           echo 'prebuilts_tools_full_checkout=false'
           echo 'prebuilts_tools_sparse_checkout=true'
           echo 'ROBOLECTRIC_ATOMICFU_GRADLE_CANDIDATE_CHECKOUT=PASS'
+          echo 'NATIVE_CRYPTO_FS_CANDIDATE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
