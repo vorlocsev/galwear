@@ -1,0 +1,23 @@
+name: SM-R800 factory image inventory (offline)
+on:
+  push:
+    branches:
+      - development/r800-factory-image-inventory-20261221
+    paths:
+      - 'tools/factory_image/**'
+      - '.github/workflows/r800-factory-inventory.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inventory-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify exact checkout
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Run synthetic regression tests
+        run: python3 -m unittest discover -s tools/factory_image -p 'test_*.py' -v
+      - name: Check Python syntax
+        run: python3 -m compileall -q tools/factory_image
