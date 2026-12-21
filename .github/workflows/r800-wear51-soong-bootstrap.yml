@@ -168,6 +168,8 @@ jobs:
               # Verified definition owners, run 50710707655.
               # libcxx is the Rust CXX bridge, not the C++ standard library.
               "external/rust/cxx", "external/snakeyaml", "external/guice",
+              # Java/Kotlin dependencies from strict graph run 50714637681.
+              "external/jsr330", "external/kotlinx.metadata", "external/kotlinx.serialization",
               # Candidate owners of language and test dependencies, run 50634570650.
               "tools/tradefederation/core",
               "external/junit",
@@ -370,6 +372,10 @@ jobs:
               # Verified detached checkouts in run 50710707655, job 156480300625.
               "external/testng": "83a54b2f2026052c38867f4cde56111edcd60b56",
               "external/antlr": "16467b971bd3e2009fad32dd79016f2c7e421deb",
+              # Verified detached checkouts in run 50714637681, job 156492853961.
+              "external/rust/cxx": "686b428d8a630aecfd8328389cd8e6ef304e6f72",
+              "external/snakeyaml": "ac2a7c1bf4e14d82f3bd566dcc2d76d5b42faf34",
+              "external/guice": "dc5640d1ceac12a29404866b9a53df952a7a6c47",
               # Verified detached checkouts in run 50636908342, job 156248084080.
               "tools/tradefederation/core": "d3b7896ca40f4b5813b645eb868d918974d4a7a7",
               "external/junit": "cf4566a71d1ceff9434d496a1a618cf8c03b0ae3",
@@ -387,7 +393,7 @@ jobs:
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"external/rust/cxx", "external/snakeyaml", "external/guice"}
+          new_candidates = {"external/jsr330", "external/kotlinx.metadata", "external/kotlinx.serialization"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -560,6 +566,8 @@ jobs:
                       "external/rust/cxx": ("Android.bp", "764a8c049c87580f5bf54d9ea580d0ea8893ba59", "libcxx"),
                       "external/snakeyaml": ("Android.bp", "d99973c280ae506f7af2b500353244bc20b34779", "snakeyaml"),
                       "external/guice": ("Android.bp", "cbcb4682a58a1ee62175b85c93fc8c9a49577366", "guice"),
+                      "external/jsr330": ("Android.bp", "8ecb0bd68e2f9658c56d57dd17cf2d65e4b37680", "jsr330"),
+                      "external/kotlinx.metadata": ("Android.bp", "124c8490ce35086a0a2bbc2b213f782217797d32", "kotlinx_metadata_jvm"),
               }
               if path in native_candidate_definitions:
                   bp_path, blob, module = native_candidate_definitions[path]
@@ -568,6 +576,16 @@ jobs:
                   if 'name: "' + module + '"' not in (dest / bp_path).read_text():
                       raise RuntimeError("native candidate module definition missing: " + module)
                   print("NATIVE_CANDIDATE_DEFINITION_MATCH=" + module, flush=True)
+              if path == "external/kotlinx.serialization":
+                  # Exact-tag source observation, not a pre-verified blob pin.
+                  # Record the upstream definition hash for the next pinned run.
+                  bp = dest / "Android.bp"
+                  if not bp.is_file() or bp.is_symlink():
+                      raise RuntimeError("serialization upstream build definition missing")
+                  if 'name: "kotlinx_serialization_json"' not in bp.read_text():
+                      raise RuntimeError("serialization JSON module absent in exact tag")
+                  print("KOTLIN_SERIALIZATION_BP_OBSERVED=" + git("hash-object", "Android.bp"), flush=True)
+                  print("KOTLIN_SERIALIZATION_JSON_DEFINITION_OBSERVED=PASS", flush=True)
               if path in vndk_candidates and not any(dest.glob("*/Android.bp")):
                   raise RuntimeError("original snapshot is missing required Android.bp: " + path)
               if path == "toolchain/pgo-profiles" and not (dest / "sampling/afdo_profiles.mk").is_file():
@@ -618,7 +636,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_RUST_CXX_YAML_GUICE_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_JSR330_KOTLIN_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -677,6 +695,7 @@ jobs:
               "libopen_dice_android", "libopen_dice_cbor", "libnativehelper_any_vm",
               "liblibsqlite3_sys", "libext2_uuid", "i18n.module.public.api.stubs.source.api.contribution",
               "perfetto_trace-full", "testng", "antlr-runtime", "snakeyaml", "guice",
+              "jsr330", "kotlinx_metadata_jvm", "kotlinx_serialization_json",
               "apache-bcel", "jcommander", "perfmark", "perfmark-api-lib", "libusb", "libusb_platform",
               "libjemalloc5_je_prefixed", "libkmr_common", "libkmr_crypto_boring", "libkmr_ta", "libkmr_wire", "escapevelocity",
               "googleapis-field-behavior-java-proto", "byte-buddy-prebuilt-jar", "grpc-netty-shaded-1.56.0-jar",
@@ -1950,6 +1969,7 @@ jobs:
           echo 'NATIVE_CRYPTO_FS_CANDIDATE_CHECKOUT=PASS'
           echo 'TESTNG_ANTLR_CANDIDATE_CHECKOUT=PASS'
           echo 'RUST_CXX_YAML_GUICE_CANDIDATE_CHECKOUT=PASS'
+          echo 'JSR330_KOTLIN_CANDIDATE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
