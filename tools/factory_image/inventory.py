@@ -7,6 +7,8 @@ import pathlib
 import tempfile
 import zipfile
 
+from formats import classify, HEADER_LIMIT
+
 CHUNK = 1024 * 1024
 
 def digest(stream):
@@ -42,9 +44,14 @@ def inventory(z, prefix="", depth=0, max_nested=8 * 1024**3):
                     yield from inventory(nested, name + "!/", depth + 1, max_nested)
         else:
             with z.open(entry) as src:
-                sha = digest(src)
-            yield {"path": name, "size": entry.file_size, "sha256": sha,
-                   "kind": "image" if name.lower().endswith(".img") else "file"}
+                header = src.read(HEADER_LIMIT)
+                h = hashlib.sha256(header)
+                for chunk in iter(lambda: src.read(CHUNK), b""):
+                    h.update(chunk)
+            is_image = name.lower().endswith(".img")
+            yield {"path": name, "size": entry.file_size, "sha256": h.hexdigest(),
+                   "kind": "image" if is_image else "file",
+                   "format": classify(header) if is_image else None}
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
@@ -58,7 +65,7 @@ def main():
         src.seek(0)
         with zipfile.ZipFile(src) as z:
             entries = list(inventory(z))
-    print(json.dumps({"schema": 1, "archive": args.archive.name,
+    print(json.dumps({"schema": 2, "archive": args.archive.name,
                       "sha256": sha, "expected_hash_matched": bool(args.expected_sha256),
                       "device_identity_verified": False, "entries": entries}, indent=2))
 
