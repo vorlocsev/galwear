@@ -165,6 +165,9 @@ jobs:
               "prebuilts/cmdline-tools",
               # Verified definition owners, run 50707505622.
               "external/testng", "external/antlr",
+              # Verified definition owners, run 50710707655.
+              # libcxx is the Rust CXX bridge, not the C++ standard library.
+              "external/rust/cxx", "external/snakeyaml", "external/guice",
               # Candidate owners of language and test dependencies, run 50634570650.
               "tools/tradefederation/core",
               "external/junit",
@@ -364,6 +367,9 @@ jobs:
               "external/icu": "0e209d3975ff4a8c132096b14b0e9364a753506e",
               "external/perfetto": "6dbdd20afdafa5e3ca9b8809fa73465d530080dc",
               "prebuilts/cmdline-tools": "ec4b0377db3938a8cbcb4033b9a97789ce658793",
+              # Verified detached checkouts in run 50710707655, job 156480300625.
+              "external/testng": "83a54b2f2026052c38867f4cde56111edcd60b56",
+              "external/antlr": "16467b971bd3e2009fad32dd79016f2c7e421deb",
               # Verified detached checkouts in run 50636908342, job 156248084080.
               "tools/tradefederation/core": "d3b7896ca40f4b5813b645eb868d918974d4a7a7",
               "external/junit": "cf4566a71d1ceff9434d496a1a618cf8c03b0ae3",
@@ -381,7 +387,7 @@ jobs:
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"external/testng", "external/antlr"}
+          new_candidates = {"external/rust/cxx", "external/snakeyaml", "external/guice"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -551,6 +557,9 @@ jobs:
                       "prebuilts/cmdline-tools": ("Android.bp", "a0552c08cbe3d6ecb9c53b5473e4b70ad295eea5", "lint_api"),
                       "external/testng": ("Android.bp", "8047a81c3e7de32d1bcf7333aaa4e7b08d7491eb", "testng"),
                       "external/antlr": ("Android.bp", "18bd40a48fcceabc02de8260fab88ddef7ccb0b5", "antlr-runtime"),
+                      "external/rust/cxx": ("Android.bp", "764a8c049c87580f5bf54d9ea580d0ea8893ba59", "libcxx"),
+                      "external/snakeyaml": ("Android.bp", "d99973c280ae506f7af2b500353244bc20b34779", "snakeyaml"),
+                      "external/guice": ("Android.bp", "cbcb4682a58a1ee62175b85c93fc8c9a49577366", "guice"),
               }
               if path in native_candidate_definitions:
                   bp_path, blob, module = native_candidate_definitions[path]
@@ -609,7 +618,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_TESTNG_ANTLR_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_RUST_CXX_YAML_GUICE_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -667,7 +676,7 @@ jobs:
               "libcrypto", "libcrypto_static", "libssl", "libavb_bindgen", "libgsi_headers",
               "libopen_dice_android", "libopen_dice_cbor", "libnativehelper_any_vm",
               "liblibsqlite3_sys", "libext2_uuid", "i18n.module.public.api.stubs.source.api.contribution",
-              "perfetto_trace-full", "testng", "antlr-runtime",
+              "perfetto_trace-full", "testng", "antlr-runtime", "snakeyaml", "guice",
               "apache-bcel", "jcommander", "perfmark", "perfmark-api-lib", "libusb", "libusb_platform",
               "libjemalloc5_je_prefixed", "libkmr_common", "libkmr_crypto_boring", "libkmr_ta", "libkmr_wire", "escapevelocity",
               "googleapis-field-behavior-java-proto", "byte-buddy-prebuilt-jar", "grpc-netty-shaded-1.56.0-jar",
@@ -1940,6 +1949,7 @@ jobs:
           echo 'ROBOLECTRIC_ATOMICFU_GRADLE_CANDIDATE_CHECKOUT=PASS'
           echo 'NATIVE_CRYPTO_FS_CANDIDATE_CHECKOUT=PASS'
           echo 'TESTNG_ANTLR_CANDIDATE_CHECKOUT=PASS'
+          echo 'RUST_CXX_YAML_GUICE_CANDIDATE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
