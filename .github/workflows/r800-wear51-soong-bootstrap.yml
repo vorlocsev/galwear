@@ -14,7 +14,7 @@ permissions:
 jobs:
   bootstrap:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -189,6 +189,22 @@ jobs:
               "external/virglrenderer",
               "frameworks/layoutlib",
               "external/google-auth-library-java",
+              # Core boot and small graphics dependencies, run 50820520014.
+              "system/libziparchive",
+              "system/libprocinfo",
+              "external/tinyxml2",
+              "external/libxml2",
+              "system/gatekeeper",
+              "system/keymaster",
+              "external/gwp_asan",
+              "external/google-benchmark",
+              "external/arm-optimized-routines",
+              "external/llvm-libc",
+              "external/libbpf",
+              "external/expat",
+              "external/libpng",
+              "external/libjpeg-turbo",
+              "external/webp",
               # Candidate owners of language and test dependencies, run 50634570650.
               "tools/tradefederation/core",
               "external/junit",
@@ -403,6 +419,21 @@ jobs:
               "sdk": "1789df15502f1991eff51ff970dce5df8404dd56",
               # Verified detached checkout in run 50725091595, job 156525964875.
               "external/tagsoup": "5c387116e235ff706ba0baf63a9883b72c872490",
+              # Verified detached checkouts in run 50820520014, job 156841576276.
+              "external/junit-params": "b2c653efad15baf736c94ef04454e05088f2cbb7",
+              "external/kotlinpoet": "3c321d951dd070fb96f8ba59e952ffc3131379a0",
+              "external/connectedappssdk": "27eda0084a137a3c4c52875b384c53ea95161e62",
+              "external/jspecify": "2167191df2fa07300797f1ac5b707370b5f38c48",
+              "external/libffi": "1fd5a2e1d639cd1ddf29dd0c484c123bbd850c21",
+              "external/sonivox": "f81fb7c475c4b71ff83bdcc517de2a8c174e4e5c",
+              "external/abseil-cpp": "9356374a3709195abf420251b3e825997ff56c0f",
+              "external/google-java-format": "10816b529e1d7005ca788e7b4c5efd1c72957e26",
+              "external/zstd": "01826a4963a0d8a59bc3812d29bdf0fb76416722",
+              "external/libepoxy": "706d0b42ae4182339789e08d473a0b312ecdc60f",
+              "hardware/google/gfxstream": "63dddb4bc70202d60fe42d372850a268132ed1ad",
+              "external/virglrenderer": "bbecb9d118dfdb95f99bd754f8fa9be01f189df3",
+              "frameworks/layoutlib": "fc3927be90a325f95c74a9043993a80ef388dc46",
+              "external/google-auth-library-java": "af546375c95127f07cb26dd492629ccb2e8b1be1",
               # Verified detached checkouts in run 50636908342, job 156248084080.
               "tools/tradefederation/core": "d3b7896ca40f4b5813b645eb868d918974d4a7a7",
               "external/junit": "cf4566a71d1ceff9434d496a1a618cf8c03b0ae3",
@@ -421,20 +452,21 @@ jobs:
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
           new_candidates = {
-              "external/junit-params",
-              "external/kotlinpoet",
-              "external/connectedappssdk",
-              "external/jspecify",
-              "external/libffi",
-              "external/sonivox",
-              "external/abseil-cpp",
-              "external/google-java-format",
-              "external/zstd",
-              "external/libepoxy",
-              "hardware/google/gfxstream",
-              "external/virglrenderer",
-              "frameworks/layoutlib",
-              "external/google-auth-library-java",
+              "system/libziparchive",
+              "system/libprocinfo",
+              "external/tinyxml2",
+              "external/libxml2",
+              "system/gatekeeper",
+              "system/keymaster",
+              "external/gwp_asan",
+              "external/google-benchmark",
+              "external/arm-optimized-routines",
+              "external/llvm-libc",
+              "external/libbpf",
+              "external/expat",
+              "external/libpng",
+              "external/libjpeg-turbo",
+              "external/webp",
           }
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
@@ -638,6 +670,21 @@ jobs:
                       "hardware/google/gfxstream": ("host/Android.bp", "0c9dab2c03a7ca807d1452e19394434553087819", "libgfxstream_backend"),
                       "external/virglrenderer": ("Android.bp", "1dc3035ba687124194db8ea7254df2ae054cd8a9", "libvirglrenderer"),
                       "frameworks/layoutlib": ("bridge/Android.bp", "a48f0d009acf4b34de7129ecd7a30738737cb3f3", "layoutlib"),
+                      "system/libziparchive": ("Android.bp", "3a31bf247628d0bce809a57edeb6776672bc74e2", "libziparchive"),
+                      "system/libprocinfo": ("Android.bp", "20c5d8296abd32d10146235791f3492a4fd525b5", "libprocinfo"),
+                      "external/tinyxml2": ("Android.bp", "fa52dec74fe72bf2395bcc8d78885e001c865eee", "libtinyxml2"),
+                      "external/libxml2": ("Android.bp", "69f9ca601d14468a7eaeea6c201c061f87b7e7f1", "libxml2"),
+                      "system/gatekeeper": ("Android.bp", "23b2015ef1b14615fa426be8606ea514b741a0ea", "libgatekeeper"),
+                      "system/keymaster": ("Android.bp", "78c588177b59a67957a7e75bc7f79155dbbca51d", "libkeymaster_messages"),
+                      "external/gwp_asan": ("Android.bp", "55e812a75879c5549cdf1c75db3f13d692994926", "gwp_asan_headers"),
+                      "external/google-benchmark": ("Android.bp", "42854a36cd081fe121c8fffe76728460a613c57d", "libgoogle-benchmark"),
+                      "external/arm-optimized-routines": ("Android.bp", "84c8a961124b6b4e14f715fc7941abba2a45b64c", "libarm-optimized-routines-mem"),
+                      "external/llvm-libc": ("Android.bp", "80048b7e6913b55f0a2115406ef1885450af1e73", "llvmlibc"),
+                      "external/libbpf": ("Android.bp", "c538d716b01957902848d7ab4c07fbbc18c96e7c", "libbpf"),
+                      "external/expat": ("Android.bp", "5537fb0def11b6305e12528b51e3d4f12b95fa2a", "libexpat"),
+                      "external/libpng": ("Android.bp", "d565f7d6d45505fb796172ec1f2a21c6b8beb4c7", "libpng"),
+                      "external/libjpeg-turbo": ("Android.bp", "5cbb5e97e7f8ea7f86fc2e352a75187e3b88b56d", "libjpeg"),
+                      "external/webp": ("Android.bp", "9ecd22d625f317fdb317e7cb44c318c9f7e20cf3", "libwebp-decode"),
               }
               if path in native_candidate_definitions:
                   bp_path, blob, module = native_candidate_definitions[path]
@@ -648,6 +695,12 @@ jobs:
                   print("NATIVE_CANDIDATE_DEFINITION_MATCH=" + module, flush=True)
               if path == "external/google-auth-library-java":
                   import re
+                  for auth_path, auth_blob in {
+                      "credentials/Android.bp": "8e744f32d5d2cbf4864ec7bd1b771ef5c661d978",
+                      "oauth2_http/Android.bp": "78ec3cc540613ab012a0f16220e62fe1613610a5",
+                  }.items():
+                      if git("hash-object", auth_path) != auth_blob:
+                          raise RuntimeError("pinned Google Auth definition mismatch: " + auth_path)
                   required_auth = {"google-auth-library-java-credentials",
                                    "google-auth-library-java-oauth2_http"}
                   found_auth = set()
@@ -728,7 +781,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_LAYOUT_GRAPH_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_CORE_BOOT_GRAPH_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -793,6 +846,10 @@ jobs:
               "libffi", "libsonivoxwithoutjet", "libabsl_host", "google_java_format", "libzstd",
               "libepoxy", "libgfxstream_backend", "libvirglrenderer",
               "google-auth-library-java-credentials", "google-auth-library-java-oauth2_http",
+              "libziparchive", "libprocinfo", "libtinyxml2", "libxml2", "libgatekeeper",
+              "libkeymaster_messages", "gwp_asan_headers", "libgoogle-benchmark",
+              "libarm-optimized-routines-mem", "llvmlibc", "libbpf", "libbpf_headers",
+              "libexpat", "libpng", "libjpeg", "libwebp-decode", "libwebp-encode",
               "apache-bcel", "jcommander", "perfmark", "perfmark-api-lib", "libusb", "libusb_platform",
               "libjemalloc5_je_prefixed", "libkmr_common", "libkmr_crypto_boring", "libkmr_ta", "libkmr_wire", "escapevelocity",
               "googleapis-field-behavior-java-proto", "byte-buddy-prebuilt-jar", "grpc-netty-shaded-1.56.0-jar",
@@ -2070,12 +2127,31 @@ jobs:
           echo 'SDK_ANNOTATIONS_CANDIDATE_CHECKOUT=PASS'
           echo 'TAGSOUP_NETBEANS_CANDIDATE_CHECKOUT=PASS'
           echo 'LAYOUT_GRAPH_CANDIDATE_CHECKOUT=PASS'
+          echo 'CORE_BOOT_GRAPH_CANDIDATE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
           rc=${PIPESTATUS[0]}
           set -e
           echo "SOONG_GRAPH_PROBE_EXIT=$rc"
+          # Summarize the entire actual graph log, not a trailing excerpt.
+          # An empty missing-module list is not proof of graph success.
+          python3 - "$OUT_DIR/galwear-graph-probe.log" "$rc" <<'PY'
+          import collections
+          import json
+          import re
+          import sys
+          from pathlib import Path
+          raw = Path(sys.argv[1]).read_text(errors="replace")
+          clean = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw)
+          missing = collections.Counter(re.findall(r'depends on undefined module "([^"]+)"', clean))
+          summary = {"graph_exit": int(sys.argv[2]),
+                     "undefined_module_occurrences": sum(missing.values()),
+                     "undefined_module_unique": len(missing),
+                     "modules": dict(sorted(missing.items())),
+                     "safe_to_flash": False}
+          print("SOONG_MISSING_MODULE_SUMMARY=" + json.dumps(summary, sort_keys=True))
+          PY
           if [ "$rc" -ne 0 ]; then
             echo 'SOONG_GRAPH_PROBE=BLOCKED'
             echo 'ninja_graph_generated=false'
