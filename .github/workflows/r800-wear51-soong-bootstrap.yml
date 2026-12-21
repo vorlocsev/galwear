@@ -174,6 +174,21 @@ jobs:
               "sdk",
               # Verified Doclava dependency in run 50721171506.
               "external/tagsoup",
+              # Strict graph dependency owners from run 50725091595.
+              "external/junit-params",
+              "external/kotlinpoet",
+              "external/connectedappssdk",
+              "external/jspecify",
+              "external/libffi",
+              "external/sonivox",
+              "external/abseil-cpp",
+              "external/google-java-format",
+              "external/zstd",
+              "external/libepoxy",
+              "hardware/google/gfxstream",
+              "external/virglrenderer",
+              "frameworks/layoutlib",
+              "external/google-auth-library-java",
               # Candidate owners of language and test dependencies, run 50634570650.
               "tools/tradefederation/core",
               "external/junit",
@@ -386,6 +401,8 @@ jobs:
               "external/kotlinx.serialization": "57b5a4a64c534cf7f27ac9427ceab07f3d8ed3d8",
               # Verified detached checkout in run 50721171506, job 156513531612.
               "sdk": "1789df15502f1991eff51ff970dce5df8404dd56",
+              # Verified detached checkout in run 50725091595, job 156525964875.
+              "external/tagsoup": "5c387116e235ff706ba0baf63a9883b72c872490",
               # Verified detached checkouts in run 50636908342, job 156248084080.
               "tools/tradefederation/core": "d3b7896ca40f4b5813b645eb868d918974d4a7a7",
               "external/junit": "cf4566a71d1ceff9434d496a1a618cf8c03b0ae3",
@@ -403,7 +420,22 @@ jobs:
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {"external/tagsoup"}
+          new_candidates = {
+              "external/junit-params",
+              "external/kotlinpoet",
+              "external/connectedappssdk",
+              "external/jspecify",
+              "external/libffi",
+              "external/sonivox",
+              "external/abseil-cpp",
+              "external/google-java-format",
+              "external/zstd",
+              "external/libepoxy",
+              "hardware/google/gfxstream",
+              "external/virglrenderer",
+              "frameworks/layoutlib",
+              "external/google-auth-library-java",
+          }
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -420,7 +452,7 @@ jobs:
               def git(*args):
                   return subprocess.check_output(
                       ["git", "-C", str(dest), "-c", "http.followRedirects=false", *args],
-                      text=True, timeout=600 if path in {"prebuilts/clang/host/linux-x86", "toolchain/pgo-profiles", "frameworks/base", "cts", "external/skia", "platform_testing", "packages/services/Car", "art", "libcore", "prebuilts/sdk", "prebuilts/module_sdk/art", "prebuilts/rust", "prebuilts/misc", "external/rust/android-crates-io", "external/kotlinc", "prebuilts/gcc/linux-x86/host/x86_64-w64-mingw32-4.8", "packages/modules/Bluetooth", "prebuilts/r8", "external/robolectric", "prebuilts/gradle-plugin", "external/grpc-grpc", "external/boringssl", "external/icu", "external/perfetto", "prebuilts/cmdline-tools"} else 240).strip()
+                      text=True, timeout=600 if path in {"prebuilts/clang/host/linux-x86", "toolchain/pgo-profiles", "frameworks/base", "cts", "external/skia", "platform_testing", "packages/services/Car", "art", "libcore", "prebuilts/sdk", "prebuilts/module_sdk/art", "prebuilts/rust", "prebuilts/misc", "external/rust/android-crates-io", "external/kotlinc", "prebuilts/gcc/linux-x86/host/x86_64-w64-mingw32-4.8", "packages/modules/Bluetooth", "prebuilts/r8", "external/robolectric", "prebuilts/gradle-plugin", "external/grpc-grpc", "external/boringssl", "external/icu", "external/perfetto", "prebuilts/cmdline-tools", "frameworks/layoutlib", "hardware/google/gfxstream", "external/abseil-cpp"} else 240).strip()
               git("init", "-q")
               if path == "prebuilts/tools":
                   # Refuse the full repository transfer if filter is unavailable.
@@ -593,6 +625,19 @@ jobs:
                       "external/kotlinx.serialization": ("Android.bp", "51b863578a728d180f4e18056046e143ddead43f", "kotlinx_serialization_json"),
                       "sdk": ("annotations/Android.bp", "7808fa811f2d4d1ea578bd8deb9a57ab02d0417c", "annotations"),
                       "external/tagsoup": ("Android.bp", "c769704d1ede02d5fdbfb6da29ba0c3c421cc2a5", "tagsoup"),
+                      "external/junit-params": ("Android.bp", "dc2d598fb7a4cac34b6d8187b87efa04a7cf6d9a", "junit-params"),
+                      "external/kotlinpoet": ("Android.bp", "1505c4ad039c52d2e5fdc127f42efeb84c180cb2", "kotlinpoet-javapoet"),
+                      "external/connectedappssdk": ("Android.bp", "104071a9c580e201b9a946dfc4d1f119e4c52db8", "ConnectedAppsSDK_Annotations"),
+                      "external/jspecify": ("Android.bp", "51731d30de86800286cfa422cf1925ff6861b6be", "jspecify"),
+                      "external/libffi": ("Android.bp", "97ec54d9c1b592ec70600d9c32e0e206763f23c8", "libffi"),
+                      "external/sonivox": ("arm-wt-22k/Android.bp", "c05443b378289ef86708ba0ff6e1c5ff7a2b149a", "libsonivoxwithoutjet"),
+                      "external/abseil-cpp": ("Android.bp", "47a63697c0b9aa5d0bda6a18fbb96834656bda96", "libabsl_host"),
+                      "external/google-java-format": ("Android.bp", "8df1c084bade40dc5bf665bbc2f017aafcab540b", "google_java_format"),
+                      "external/zstd": ("Android.bp", "a8913ed90e858c2840cea24c2612710181aad789", "libzstd"),
+                      "external/libepoxy": ("Android.bp", "ae89cfeabd7605593a3fb041eb891064a90ee891", "libepoxy"),
+                      "hardware/google/gfxstream": ("host/Android.bp", "0c9dab2c03a7ca807d1452e19394434553087819", "libgfxstream_backend"),
+                      "external/virglrenderer": ("Android.bp", "1dc3035ba687124194db8ea7254df2ae054cd8a9", "libvirglrenderer"),
+                      "frameworks/layoutlib": ("bridge/Android.bp", "a48f0d009acf4b34de7129ecd7a30738737cb3f3", "layoutlib"),
               }
               if path in native_candidate_definitions:
                   bp_path, blob, module = native_candidate_definitions[path]
@@ -601,6 +646,24 @@ jobs:
                   if 'name: "' + module + '"' not in (dest / bp_path).read_text():
                       raise RuntimeError("native candidate module definition missing: " + module)
                   print("NATIVE_CANDIDATE_DEFINITION_MATCH=" + module, flush=True)
+              if path == "external/google-auth-library-java":
+                  import re
+                  required_auth = {"google-auth-library-java-credentials",
+                                   "google-auth-library-java-oauth2_http"}
+                  found_auth = set()
+                  for bp in sorted(dest.rglob("Android*.bp")):
+                      if bp.is_file() and not bp.is_symlink():
+                          defined = set(re.findall(r'\bname\s*:\s*"([^"]+)"', bp.read_text()))
+                          matches = required_auth & defined
+                          if matches:
+                              found_auth.update(matches)
+                              rel = str(bp.relative_to(dest))
+                              print("GOOGLE_AUTH_DEFINITION_OBSERVED=" +
+                                    json.dumps({"path": rel, "blob": git("hash-object", rel),
+                                                "modules": sorted(matches)}), flush=True)
+                  if found_auth != required_auth:
+                      raise RuntimeError("original Google Auth definitions missing: " + str(sorted(required_auth - found_auth)))
+                  print("GOOGLE_AUTH_MODULE_DEFINITIONS=PASS", flush=True)
               if path == "external/kotlinx.serialization":
                   # Source pinned by the successful exact-tag observation in run 50717890732.
                   bp = dest / "Android.bp"
@@ -665,7 +728,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_TAGSOUP_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_LAYOUT_GRAPH_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -726,6 +789,10 @@ jobs:
               "perfetto_trace-full", "testng", "antlr-runtime", "snakeyaml", "guice",
               "jsr330", "kotlinx_metadata_jvm", "kotlinx_serialization_json",
               "tagsoup", "org-openide-util", "org-netbeans-api-visual",
+              "junit-params", "kotlinpoet-javapoet", "ConnectedAppsSDK_Annotations", "jspecify",
+              "libffi", "libsonivoxwithoutjet", "libabsl_host", "google_java_format", "libzstd",
+              "libepoxy", "libgfxstream_backend", "libvirglrenderer",
+              "google-auth-library-java-credentials", "google-auth-library-java-oauth2_http",
               "apache-bcel", "jcommander", "perfmark", "perfmark-api-lib", "libusb", "libusb_platform",
               "libjemalloc5_je_prefixed", "libkmr_common", "libkmr_crypto_boring", "libkmr_ta", "libkmr_wire", "escapevelocity",
               "googleapis-field-behavior-java-proto", "byte-buddy-prebuilt-jar", "grpc-netty-shaded-1.56.0-jar",
@@ -2002,6 +2069,7 @@ jobs:
           echo 'JSR330_KOTLIN_CANDIDATE_CHECKOUT=PASS'
           echo 'SDK_ANNOTATIONS_CANDIDATE_CHECKOUT=PASS'
           echo 'TAGSOUP_NETBEANS_CANDIDATE_CHECKOUT=PASS'
+          echo 'LAYOUT_GRAPH_CANDIDATE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
