@@ -209,6 +209,8 @@ jobs:
               "hardware/google/aemu",
               "system/testing/gtest_extras",
               "external/rust/crates/openssl",
+              # Strict graph dependency owner from run 50857277388.
+              "external/lz4",
               # Candidate owners of language and test dependencies, run 50634570650.
               "tools/tradefederation/core",
               "external/junit",
@@ -454,6 +456,10 @@ jobs:
               "external/libpng": "a67afe4df73cf47866eedc69947994b8ff839aba",
               "external/libjpeg-turbo": "dfc6aa5c1cfd4bc4e2018dc74aa96e29ee49c6da",
               "external/webp": "b2055c353e87c8814eb2b6b1b11112a1562253bd",
+              # Verified detached checkouts in run 50857277388, job 156969444207.
+              "hardware/google/aemu": "74d788955a0db11838a60b1d0dceb4cfcdd1b5e4",
+              "system/testing/gtest_extras": "105502b69d72716ee0ea48acaf0d93d00036f982",
+              "external/rust/crates/openssl": "0fc7fb1cb36f88b5a752c94130f5e5e49f895120",
               # Verified detached checkouts in run 50636908342, job 156248084080.
               "tools/tradefederation/core": "d3b7896ca40f4b5813b645eb868d918974d4a7a7",
               "external/junit": "cf4566a71d1ceff9434d496a1a618cf8c03b0ae3",
@@ -471,11 +477,7 @@ jobs:
           }
           vndk_candidates = {"prebuilts/vndk/v" + str(v) for v in range(30, 35)}
           interface_projects = {"system/tools/aidl", "system/tools/hidl", "system/tools/sysprop"}
-          new_candidates = {
-              "hardware/google/aemu",
-              "system/testing/gtest_extras",
-              "external/rust/crates/openssl",
-          }
+          new_candidates = {"external/lz4"}
           if len(targets) != len(set(targets)):
               raise RuntimeError("duplicate checkout path")
           if set(audit.ALL_PROJECT_PINS) - set(targets):
@@ -718,6 +720,7 @@ jobs:
                       "hardware/google/aemu": ("Android.bp", "f579940479f97be254e12bb09fc4cbfdde733cd8", "aemu_common_headers"),
                       "system/testing/gtest_extras": ("gtestifier/Android.bp", "b23ae2eee51ee8c08d1230225bfbd5b6807a236d", "libgtestifier"),
                       "external/rust/crates/openssl": ("Android.bp", "4219f0b310e66c4a9b45aafe99fd8b9e9493360e", "libopenssl"),
+                      "external/lz4": ("lib/Android.bp", "007ebd780cbfb5d1d0267d68221c7fa340ec35df", "liblz4"),
               }
               if path in native_candidate_definitions:
                   bp_path, blob, module = native_candidate_definitions[path]
@@ -814,7 +817,7 @@ jobs:
               if shutil.disk_usage(root).free < 3 * 1024**3:
                   raise RuntimeError("insufficient scratch disk after checkout: " + path)
               rows.append({"path": path, "commit": sha,
-                           "status": "PIN_MATCH" if expected else "NEW_AEMU_GTEST_OPENSSL_TAG_OBSERVATION",
+                           "status": "PIN_MATCH" if expected else "NEW_LZ4_TAG_OBSERVATION",
                            "free_disk_bytes": shutil.disk_usage(root).free})
               print(json.dumps(rows[-1]), flush=True)
           # Report actual definitions, not references to missing names.
@@ -883,7 +886,7 @@ jobs:
               "libkeymaster_messages", "gwp_asan_headers", "libgoogle-benchmark",
               "libarm-optimized-routines-mem", "llvmlibc", "libbpf", "libbpf_headers",
               "libexpat", "libpng", "libjpeg", "libwebp-decode", "libwebp-encode",
-              "aemu_common_headers", "google-api-java-client-assembly", "libopenssl",
+              "aemu_common_headers", "google-api-java-client-assembly", "libopenssl", "liblz4",
               "apache-bcel", "jcommander", "perfmark", "perfmark-api-lib", "libusb", "libusb_platform",
               "libjemalloc5_je_prefixed", "libkmr_common", "libkmr_crypto_boring", "libkmr_ta", "libkmr_wire", "escapevelocity",
               "googleapis-field-behavior-java-proto", "byte-buddy-prebuilt-jar", "grpc-netty-shaded-1.56.0-jar",
@@ -2163,6 +2166,7 @@ jobs:
           echo 'LAYOUT_GRAPH_CANDIDATE_CHECKOUT=PASS'
           echo 'CORE_BOOT_GRAPH_CANDIDATE_CHECKOUT=PASS'
           echo 'AEMU_GTEST_OPENSSL_CANDIDATE_CHECKOUT=PASS'
+          echo 'LZ4_CANDIDATE_CHECKOUT=PASS'
           echo 'SOONG_GRAPH_PROBE=START'
           set +e
           timeout 300 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
