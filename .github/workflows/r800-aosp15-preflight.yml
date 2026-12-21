@@ -6,6 +6,7 @@ on:
     paths:
       - 'build/aosp15-manifest-preflight.sh'
       - 'build/aosp15-reference.json'
+      - 'build/aosp15-manifest-inventory.sh'
       - '.github/workflows/r800-aosp15-preflight.yml'
 permissions:
   contents: read
@@ -20,8 +21,12 @@ jobs:
         run: |
           set -euo pipefail
           bash build/aosp15-manifest-preflight.sh | tee "$RUNNER_TEMP/aosp15-ref.txt"
+      - name: Inventory pinned manifest
+        run: bash build/aosp15-manifest-inventory.sh "$RUNNER_TEMP/aosp15-inventory"
       - uses: actions/upload-artifact@v4
         with:
           name: aosp15-ref-evidence
-          path: ${{ runner.temp }}/aosp15-ref.txt
+          path: |
+            ${{ runner.temp }}/aosp15-ref.txt
+            ${{ runner.temp }}/aosp15-inventory/
           retention-days: 7
