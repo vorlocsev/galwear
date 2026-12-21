@@ -1,0 +1,10 @@
+{
+  "device": "r11btwifi",
+  "build": "BW1A.251005.003.W1",
+  "android": "15.0.0",
+  "sha256": "29f1da6fde448bd093160ed0cae0cc431b6647149f136b7bfbcd7fa0afe418e4",
+  "source": "https://developers.google.com/android/images-watch",
+  "archive": "https://googledownloads.cn/dl/android/aosp/r11btwifi-bw1a.251005.003.w1-factory-29f1da6f.zip",
+  "archive_verified": false,
+  "license_review_required": true
+}
