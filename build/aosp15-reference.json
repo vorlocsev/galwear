@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "manifest_url": "https://android.googlesource.com/platform/manifest",
+  "candidate_ref": "android-15.0.0_r1",
+  "ref_verified": false,
+  "resolved_manifest_sha256": null,
+  "api_level": 35,
+  "target_device": "SM-R800",
+  "reference_only": true,
+  "wear_os_source_equivalence_verified": false,
+  "required_before_build": [
+    "verify upstream tag",
+    "resolve and retain pinned manifest",
+    "verify platform Binder headers",
+    "select reference product",
+    "validate Soong module in isolated source tree"
+  ],
+  "source_sync_performed": false,
+  "build_performed": false,
+  "safe_to_flash": false
+}
