@@ -249,3 +249,42 @@ result = dict(schema=1, panel="S6E36W3X01", object_compiled=True,
 (report/"r800-panel-compile.json").write_text(json.dumps(result, indent=2)+"\n")
 print(json.dumps(result, indent=2))
 PY
+
+# Panel-only link experiment. Restore tracked input code and original config
+# after retaining all input object evidence, to avoid conflating link failures.
+git -C "$kernel" restore --source=HEAD -- \
+    drivers/input/misc/Kconfig drivers/input/misc/Makefile \
+    drivers/input/touchscreen/Makefile drivers/input/touchscreen/zxt_ztm620_ts.c
+cp "$report/effective.config" "$out/.config"
+make -C "$kernel" "${args[@]}" olddefconfig
+for symbol in FB EXYNOS_DPU30 EXYNOS_MIPI_DSIM EXYNOS_COMMON_PANEL; do
+    grep -Fx "CONFIG_$symbol=y" "$out/.config"
+done
+python3 "$repo/build/r800_qpr2_panel_link.py" --kernel "$kernel" \
+    --source-report "$report/r800-panel-source.json" --report "$report/r800-panel-registration.json"
+make -C "$kernel" "${args[@]}" -j4 Image
+readelf -h "$out/vmlinux" > "$report/r800-panel-linked-elf.txt"
+grep -Eq 'Machine:.*AArch64' "$report/r800-panel-linked-elf.txt"
+readelf -Ws "$out/vmlinux" > "$work/qpr2-panel-linked-symbols.txt"
+python3 - "$out" "$report" "$work/qpr2-panel-linked-symbols.txt" <<'PY'
+import hashlib, json, pathlib, sys
+out, report, sym = map(pathlib.Path, sys.argv[1:])
+def digest(p):
+    with p.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+symbols = {f[7] for line in sym.read_text().splitlines()
+           if len(f := line.split()) >= 8 and f[0].endswith(":") and f[6] != "UND"}
+required = {"panel_s6e36w3x01_ops", "dsim_read_data", "dsim_write_data"}
+assert required <= symbols, sorted(required-symbols)
+image = out/"arch/arm64/boot/Image"
+with image.open("rb") as f:
+    assert f.read(64)[56:60] == b"ARM\x64"
+result = dict(schema=1, experiment="panel_only", defined_symbols=sorted(required),
+    panel_linked_into_image=True, panel_registration_source_prepared=True,
+    image_bytes=image.stat().st_size, image_sha256=digest(image),
+    vmlinux_sha256=digest(out/"vmlinux"), config_sha256=digest(out/".config"),
+    r800_input_port_enabled=False, shared_dsim_decon_patches_applied=False,
+    panel_power_sequence_verified=False, runtime_verified=False, safe_to_flash=False)
+(report/"r800-panel-link.json").write_text(json.dumps(result, indent=2)+"\n")
+print(json.dumps(result, indent=2))
+PY
