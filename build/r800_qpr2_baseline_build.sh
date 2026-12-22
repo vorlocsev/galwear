@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# NON-RELEASE: core kernel baseline only. No external modules, packaging or flashing.
+set -euo pipefail
+if [[ $# != 2 ]]; then
+    echo "usage: $0 <new-scratch-workspace> <new-report-dir>" >&2
+    exit 2
+fi
+repo=$(cd "$(dirname "$0")/.." && pwd)
+work=$(realpath -m "$1")
+report=$(realpath -m "$2")
+for p in "$work" "$report"; do
+    [[ "$p" != / && "$p" != "$repo" && "$p" != "$repo/"* && ! -e "$p" ]]
+done
+[[ "$work" != "$report" && "$report" != "$work/"* && "$work" != "$report/"* ]]
+mkdir -p "$work" "$report"
+lock="$repo/build/r800-qpr2-workspace-lock.json"
+python3 - "$lock" > "$report/projects.tsv" <<'PY'
+import json, re, sys
+lock = json.load(open(sys.argv[1]))
+paths = {
+    "kernel/exynos": "private/exynos-google-cw",
+    "kernel/exynos-modules/config": "private/exynos-google-cw-extra/config",
+    "kernel/exynos-modules/devicetree": "private/exynos-google-cw-extra/devicetree",
+    "platform/prebuilts/clang/host/linux-x86": "prebuilts-master/clang/host/linux-x86",
+}
+assert lock["tag"] == "android-wear-15.0.0_r0.11"
+seen = set()
+for p in lock["projects"]:
+    name = p["project"]
+    if name not in paths:
+        continue
+    assert name not in seen and p["path"] == paths[name]
+    assert re.fullmatch(r"[a-f0-9]{40}", p["revision"])
+    seen.add(name)
+    print(name, p["path"], p["revision"], sep="\t")
+assert seen == set(paths)
+PY
+while IFS=$'\t' read -r project path revision; do
+    dest="$work/$path"
+    mkdir -p "$dest"
+    git -C "$dest" init -q
+    git -C "$dest" remote add origin "https://android.googlesource.com/$project"
+    timeout 20m git -C "$dest" -c protocol.version=2 fetch --depth=1 --filter=blob:none --no-tags origin refs/tags/android-wear-15.0.0_r0.11
+    [[ $(git -C "$dest" rev-parse 'FETCH_HEAD^{commit}') == "$revision" ]]
+    if [[ "$project" == platform/prebuilts/clang/host/linux-x86 ]]; then
+        git -C "$dest" sparse-checkout set --cone clang-r416183b
+    fi
+    timeout 20m git -C "$dest" -c advice.detachedHead=false checkout --detach "$revision"
+    [[ $(git -C "$dest" rev-parse HEAD) == "$revision" ]]
+    printf '%s\t%s\n' "$project" "$revision" >> "$report/checked-out.tsv"
+done < "$report/projects.tsv"
+kernel="$work/private/exynos-google-cw"
+config="$work/private/exynos-google-cw-extra/config"
+dts="$work/private/exynos-google-cw-extra/devicetree"
+clang="$work/prebuilts-master/clang/host/linux-x86/clang-r416183b/bin"
+out="$work/out"
+mkdir "$out"
+python3 - "$lock" "$work" <<'PY'
+import hashlib, json, pathlib, sys
+lock = json.load(open(sys.argv[1]))
+root = pathlib.Path(sys.argv[2])
+for path, expected in lock["source_hashes"].items():
+    if path == "build/build.sh":
+        continue # official wrapper belongs to later full workspace build
+    assert hashlib.sha256((root/path).read_bytes()).hexdigest() == expected, path
+PY
+# Linkfiles based on public r11 workspace layout. Do not overwrite any tracked file.
+ln -s "$config/r11_defconfig" "$kernel/arch/arm64/configs/r11_defconfig"
+ln -s "$config/dtboimg.cfg" "$kernel/arch/arm64/boot/dts/dtboimg.cfg"
+ln -s "$dts" "$kernel/arch/arm64/boot/dts/exynos/exynos9110"
+ln -s "$dts/r11.dts" "$kernel/arch/arm64/boot/dts/exynos/r11.dts"
+export PATH="$clang:$PATH"
+test -x "$clang/clang"
+"$clang/clang" --version | tee "$report/clang-version.txt"
+aarch64-linux-gnu-gcc --version > "$report/gcc-version.txt"
+arm-linux-gnueabi-gcc --version > "$report/gcc-compat-version.txt"
+args=(ARCH=arm64 O="$out" CC="$clang/clang" LLVM=1 LLVM_IAS=1
+      CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-
+      CLANG_TRIPLE=aarch64-linux-gnu-)
+make -C "$kernel" "${args[@]}" r11_defconfig
+cp "$out/.config" "$report/effective.config"
+make -C "$kernel" "${args[@]}" -j4 Image
+test -s "$out/vmlinux"
+test -s "$out/arch/arm64/boot/Image"
+# Verify ELF machine and ARM64 raw Image magic, record hashes only.
+readelf -h "$out/vmlinux" > "$report/vmlinux-header.txt"
+grep -Eq 'Machine:.*AArch64' "$report/vmlinux-header.txt"
+python3 - "$out" "$report" <<'PY'
+import hashlib, json, pathlib, sys
+out, report = map(pathlib.Path, sys.argv[1:])
+def digest(p):
+    with p.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+image = out/"arch/arm64/boot/Image"
+with image.open("rb") as f:
+    assert f.read(64)[56:60] == b"ARM\x64"
+result = dict(schema=1, core_image_compiled=True, vmlinux_aarch64=True,
+    image_bytes=image.stat().st_size, image_sha256=digest(image),
+    vmlinux_sha256=digest(out/"vmlinux"), config_sha256=digest(out/".config"),
+    google_r11_defconfig_used=True, r800_patch_applied=False,
+    official_full_build_verified=False, external_modules_built=False,
+    dtb_verified=False, hardware_tested=False, safe_to_flash=False)
+(report/"baseline-build.json").write_text(json.dumps(result, indent=2)+"\n")
+print(json.dumps(result, indent=2))
+PY
