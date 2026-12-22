@@ -50,7 +50,7 @@ jobs:
               if [[ "$origin" == kernel ]]; then
                 header="$RUNNER_TEMP/r800-kernel/include/uapi/linux/android/binder.h"
               fi
-              "$bin/$target-clang" -std=gnu11 -Wall -Wextra -Werror -include "$header" -c src/abi_probe/binder_layout.c -o "$out/$target-$origin.o"
+              "$bin/$target-clang" -std=gnu11 -Wall -Wextra -Werror -include sys/types.h -include "$header" -c src/abi_probe/binder_layout.c -o "$out/$target-$origin.o"
               "$bin/llvm-objcopy" --dump-section ".galwear_binder_abi=$out/$target-$origin.bin" "$out/$target-$origin.o"
               test "$(wc -c < "$out/$target-$origin.bin")" -eq 288
               "$bin/llvm-readelf" -h "$out/$target-$origin.o"
