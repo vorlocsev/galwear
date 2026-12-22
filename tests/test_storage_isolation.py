@@ -27,6 +27,20 @@ class IsolationTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "still enabled"):
                     a.verify(result.replace("# " + key + " is not set", key + "=y"))
 
+    def test_sdio_wifi_disabled_in_isolation_only(self):
+        original = CONFIG + "CONFIG_BCMDHD=y\nCONFIG_BCMDHD_SDIO=y\n"
+        result = a.prepare(original)
+        self.assertIn("# CONFIG_BCMDHD is not set", result)
+        self.assertIn("# CONFIG_BCMDHD_SDIO is not set", result)
+        self.assertIn("CONFIG_BCMDHD=y", original)
+        for key in ("CONFIG_BCMDHD", "CONFIG_BCMDHD_SDIO"):
+            for value in ("y", "m"):
+                with self.subTest(key=key, value=value):
+                    with self.assertRaisesRegex(ValueError, "still enabled"):
+                        a.verify(result.replace("# " + key + " is not set", key + "=" + value))
+        self.assertIn("BCMDHD_WIFI_DISABLED_IN_ISOLATION_PROFILE",
+                      a.verify(result)["limitations"])
+
     def test_module_refused(self):
         with self.assertRaisesRegex(ValueError, "still enabled"):
             a.verify(a.prepare(CONFIG) + "CONFIG_MTD=m\n")
