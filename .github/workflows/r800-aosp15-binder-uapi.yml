@@ -1,0 +1,43 @@
+name: SM-R800 Android 15 Binder UAPI source audit
+on:
+  push:
+    branches:
+      - development/r800-factory-image-inventory-20261221
+    paths:
+      - 'build/aosp15-binder-uapi-audit.py'
+      - 'build/aosp15-priority-lock.json'
+      - 'build/r800_aosp_source_probe.sh'
+      - 'src/kernel/r800-wearos.patch'
+      - '.github/workflows/r800-aosp15-binder-uapi.yml'
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Fetch exact kernel and apply R800 patch in scratch
+        run: |
+          set -euo pipefail
+          kernel="$RUNNER_TEMP/r800-kernel"
+          timeout 8m sh build/r800_aosp_source_probe.sh "$GITHUB_WORKSPACE" "$kernel" "$RUNNER_TEMP/kernel-preflight.json"
+          { cat "$kernel-sparse-patterns.txt"; printf '%s\n' /include/uapi/linux/android/binder.h /drivers/android/binder.c; } | sort -u | git -C "$kernel" sparse-checkout set --no-cone --stdin
+          git -C "$kernel" apply --check "$GITHUB_WORKSPACE/src/kernel/r800-wearos.patch"
+          git -C "$kernel" apply "$GITHUB_WORKSPACE/src/kernel/r800-wearos.patch"
+      - name: Compare Binder sources
+        run: |
+          set -euo pipefail
+          sha="$(python3 -c 'import json; print(json.load(open("build/aosp15-priority-lock.json"))["projects"]["platform/bionic"])')"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 60 --max-filesize 2097152 "https://android.googlesource.com/platform/bionic/+/$sha/libc/kernel/uapi/linux/android/binder.h?format=TEXT" | base64 --decode > "$RUNNER_TEMP/android-binder.h"
+          python3 build/aosp15-binder-uapi-audit.py "$RUNNER_TEMP/r800-kernel/include/uapi/linux/android/binder.h" "$RUNNER_TEMP/r800-kernel/drivers/android/binder.c" "$RUNNER_TEMP/android-binder.h" | tee "$RUNNER_TEMP/binder-uapi-audit.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r800-binder-uapi-source-evidence
+          path: |
+            ${{ runner.temp }}/kernel-preflight.json
+            ${{ runner.temp }}/binder-uapi-audit.json
+          retention-days: 7
