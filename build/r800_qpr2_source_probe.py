@@ -11,6 +11,70 @@ def git(work, *args, timeout=120, check=True):
     return subprocess.run(["git", "-C", str(work), *args], text=True,
                           capture_output=True, timeout=timeout, check=check)
 
+
+def patch_entries(text):
+    """Distinguish intentional new files from absent prerequisites."""
+    sections = re.split(r"(?m)(?=^diff --git )", text)
+    entries = {}
+    for section in sections:
+        if not section.startswith("diff --git "):
+            continue
+        header = section.splitlines()[0]
+        m = re.fullmatch(r"diff --git a/([A-Za-z0-9_./+-]+) b/([A-Za-z0-9_./+-]+)", header)
+        if not m or m[1] != m[2] or ".." in m[1].split("/") or m[1].startswith("/"):
+            raise ValueError("Unsupported patch header: " + header)
+        path = m[1]
+        if path in entries:
+            raise ValueError("Repeated patch path: " + path)
+        if re.search(r"(?m)^new file mode ", section):
+            operation = "add"
+        elif re.search(r"(?m)^deleted file mode ", section):
+            operation = "delete"
+        else:
+            operation = "modify"
+        entries[path] = operation
+    return entries
+
+def subsystem(path):
+    if path.startswith(("drivers/video/", "drivers/gpu/")):
+        return "display_gpu"
+    if path.startswith(("drivers/input/", "include/linux/input/")):
+        return "input"
+    if path.startswith(("drivers/sensorhub/", "drivers/gps/", "include/linux/sensor/")):
+        return "sensors_gnss"
+    if path.startswith("sound/"):
+        return "audio"
+    if path.startswith("drivers/net/"):
+        return "wifi"
+    if path.startswith("drivers/mmc/"):
+        return "storage_sdio"
+    if path.startswith(("drivers/soc/", "drivers/power/", "drivers/regulator/",
+                        "drivers/cpuidle/", "include/soc/")):
+        return "soc_power_debug"
+    return "other_review"
+
+def classify(operation, present, check_exit):
+    if operation == "add" and not present:
+        return "new_file_candidate" if check_exit == 0 else "new_file_conflict"
+    if operation != "add" and not present:
+        return "missing_base_file"
+    if operation == "add" and present:
+        return "existing_file_collision"
+    return "context_matches" if check_exit == 0 else "context_conflict"
+
+def file_review(scratch, patch, entries, found):
+    rows = []
+    for path, operation in sorted(entries.items()):
+        check = git(scratch, "apply", "--check", "--include=" + path,
+                    str(patch), timeout=30, check=False)
+        present = path in found
+        rows.append(dict(path=path, subsystem=subsystem(path), operation=operation,
+                         present=present, check_exit=check.returncode,
+                         status=classify(operation, present, check.returncode),
+                         stderr=check.stderr[-2000:]))
+    return rows
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--repository", type=Path, required=True)
@@ -59,6 +123,18 @@ def main():
     git(scratch, "-c", "advice.detachedHead=false", "checkout", "--detach", actual, timeout=600)
     found = set(git(scratch, "ls-tree", "-r", "--name-only", actual, "--", *paths).stdout.splitlines())
     result = git(scratch, "apply", "--check", str(patch), timeout=120, check=False)
+    entries = patch_entries(data.decode("utf-8"))
+    if set(entries) != set(paths):
+        raise SystemExit("Patch path inventory mismatch")
+    rows = file_review(scratch, patch, entries, found)
+    counts = {}
+    for row in rows:
+        counts[row["status"]] = counts.get(row["status"], 0) + 1
+    tree_paths = git(scratch, "ls-tree", "-r", "--name-only", actual).stdout.splitlines()
+    defconfigs = [p for p in tree_paths if p.startswith("arch/arm64/configs/")]
+    build_configs = [p for p in tree_paths if re.search(r"(^|/)build\.config(?:\.|$)", p)]
+    board_dts = [p for p in tree_paths if p.startswith("arch/arm64/boot/dts/")
+                 and re.search(r"9110|r11|r800", p, re.I)]
     if git(scratch, "status", "--porcelain").stdout.strip():
         raise SystemExit("Scratch tree changed unexpectedly")
     report = {
@@ -70,6 +146,10 @@ def main():
         "paths_present": sorted(found), "paths_absent": sorted(set(paths) - found),
         "patch_check_exit": result.returncode, "patch_check_stderr": result.stderr[-40000:],
         "historical_patch_applies_cleanly": result.returncode == 0,
+        "per_file_review": rows, "classification_counts": counts,
+        "arm64_configs": defconfigs, "build_configs": build_configs,
+        "candidate_board_dts": board_dts,
+        "independent_checks_do_not_prove_combined_compatibility": True,
         "patch_applied": False, "build_verified": False, "hardware_tested": False,
         "safe_to_flash": False,
     }
@@ -77,6 +157,12 @@ def main():
     print("QPR2 commit:", actual)
     print("Patch paths present:", len(found), "absent:", len(paths) - len(found))
     print("Historical patch dry-run exit:", result.returncode)
+    print("Per-file classification:", json.dumps(counts, sort_keys=True))
+    for row in rows:
+        print(row["status"], row["subsystem"], row["path"])
+    print("Candidate build configs:", json.dumps(build_configs))
+    print("Candidate ARM64 defconfigs:", json.dumps(defconfigs))
+    print("Candidate board DTS:", json.dumps(board_dts))
     print(result.stderr[-12000:])
 
 if __name__ == "__main__":
