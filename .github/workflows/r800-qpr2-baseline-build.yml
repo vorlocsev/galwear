@@ -14,6 +14,9 @@ on:
       - 'build/r800_qpr2_dsim_prepare.py'
       - 'build/r800_qpr2_dsim_timing_prepare.py'
       - 'build/r800_qpr2_te_prepare.py'
+      - 'build/r800_qpr2_panel_power_prepare.py'
+      - 'build/r800_qpr2_panel_power_dt.py'
+      - 'tests/test_qpr2_panel_power.py'
       - 'tests/test_qpr2_te_prepare.py'
       - 'tests/test_qpr2_dsim_timing_prepare.py'
       - 'tests/test_qpr2_dsim_prepare.py'
@@ -66,7 +69,9 @@ jobs:
         run: python3 -m unittest discover -s tests -p test_qpr2_dsim_timing_prepare.py -v
       - name: Test scoped TE initialization and register restoration
         run: python3 -m unittest discover -s tests -p test_qpr2_te_prepare.py -v
-      - name: Build Google baseline and validate R800 display linkage, timing and TE
+      - name: Test panel power guards and historical DT bindings
+        run: python3 -m unittest discover -s tests -p test_qpr2_panel_power.py -v
+      - name: Build Google baseline and validate R800 display linkage and power guards
         run: bash build/r800_qpr2_baseline_build.sh "$RUNNER_TEMP/qpr2-baseline" "$RUNNER_TEMP/qpr2-baseline-report"
       - uses: actions/upload-artifact@v4
         if: always()
