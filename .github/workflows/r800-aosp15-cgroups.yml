@@ -1,0 +1,45 @@
+name: SM-R800 Android 15 cgroup configuration review
+on:
+  push:
+    branches:
+      - development/r800-factory-image-inventory-20261221
+    paths:
+      - 'build/aosp15-cgroups-audit.py'
+      - 'build/test_aosp15_cgroups_audit.py'
+      - 'build/aosp15-priority-lock.json'
+      - 'src/kernel/r800.config'
+      - '.github/workflows/r800-aosp15-cgroups.yml'
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Run mapping regression tests
+        run: python3 -m unittest discover -s build -p test_aosp15_cgroups_audit.py -v
+      - name: Inspect exact Android 15 controller and task profile configuration
+        run: |
+          set -euo pipefail
+          python3 build/aosp15-cgroups-audit.py > "$RUNNER_TEMP/aosp15-cgroups.json"
+          python3 - "$RUNNER_TEMP/aosp15-cgroups.json" <<'PY'
+          import json, sys
+          report = json.load(open(sys.argv[1]))
+          for row in report["controllers"]:
+              print(json.dumps(row, sort_keys=True))
+          print("Unmapped controllers:", report["unmapped_controllers"])
+          print("Task profile actions:", len(report["actions"]))
+          print("Action types:", sorted({a["action"] for a in report["actions"]}))
+          assert report["cgroup_runtime_verified"] is False
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: aosp15-cgroups-evidence
+          path: ${{ runner.temp }}/aosp15-cgroups.json
+          retention-days: 7
+          if-no-files-found: warn
