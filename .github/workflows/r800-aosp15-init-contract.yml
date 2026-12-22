@@ -5,6 +5,10 @@ on:
       - development/r800-factory-image-inventory-20261221
     paths:
       - 'build/aosp15-init-contract.py'
+      - 'build/aosp15-init-kconfig-audit.py'
+      - 'build/test_aosp15_init_kconfig.py'
+      - 'device/samsung/r800/init-kconfig-contract.json'
+      - 'src/kernel/r800.config'
       - 'build/aosp15-priority-lock.json'
       - '.github/workflows/r800-aosp15-init-contract.yml'
 permissions:
@@ -18,6 +22,11 @@ jobs:
         with:
           persist-credentials: false
       - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Validate baseline Kconfig and negative fixtures
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s build -p test_aosp15_init_kconfig.py -v
+          python3 build/aosp15-init-kconfig-audit.py src/kernel/r800.config device/samsung/r800/init-kconfig-contract.json | tee "$RUNNER_TEMP/aosp15-init-kconfig.json"
       - name: Fetch and inspect exact AOSP init source revision
         run: |
           set -euo pipefail
@@ -38,6 +47,8 @@ jobs:
         if: always()
         with:
           name: aosp15-init-contract-evidence
-          path: ${{ runner.temp }}/aosp15-init-contract.json
+          path: |
+            ${{ runner.temp }}/aosp15-init-contract.json
+            ${{ runner.temp }}/aosp15-init-kconfig.json
           retention-days: 7
           if-no-files-found: warn
