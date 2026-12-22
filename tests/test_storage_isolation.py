@@ -41,6 +41,21 @@ class IsolationTests(unittest.TestCase):
         self.assertIn("BCMDHD_WIFI_DISABLED_IN_ISOLATION_PROFILE",
                       a.verify(result)["limitations"])
 
+    def test_snapshot_disabled_without_pstore(self):
+        keys = ("CONFIG_DEBUG_SNAPSHOT", "CONFIG_DEBUG_SNAPSHOT_SFRDUMP",
+                "CONFIG_DEBUG_SNAPSHOT_QUICKDUMP", "CONFIG_DEBUG_SNAPSHOT_CRASH_KEY",
+                "CONFIG_EXYNOS_DEBUG_TEST")
+        original = CONFIG + "".join(key + "=y\n" for key in keys)
+        result = a.prepare(original)
+        for key in keys:
+            with self.subTest(key=key):
+                self.assertIn("# " + key + " is not set", result)
+                for value in ("y", "m"):
+                    with self.assertRaisesRegex(ValueError, "still enabled"):
+                        a.verify(result.replace("# " + key + " is not set", key + "=" + value))
+        self.assertIn("SAMSUNG_DEBUG_SNAPSHOT_DISABLED_IN_ISOLATION_PROFILE",
+                      a.verify(result)["limitations"])
+
     def test_module_refused(self):
         with self.assertRaisesRegex(ValueError, "still enabled"):
             a.verify(a.prepare(CONFIG) + "CONFIG_MTD=m\n")
