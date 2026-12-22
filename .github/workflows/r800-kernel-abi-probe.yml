@@ -54,6 +54,38 @@ jobs:
             "$bin/${target}35-clang" -std=c11 -Wall -Wextra -Werror -O2 src/abi_probe/binder_probe.c -o "$RUNNER_TEMP/binder-$target"
             "$bin/llvm-readelf" -h -l "$RUNNER_TEMP/binder-$target" > "$RUNNER_TEMP/binder-$target.txt"
           done
+          for target in aarch64-linux-android armv7a-linux-androideabi; do
+            "$bin/${target}35-clang" -std=c11 -Wall -Wextra -Werror -O2 src/abi_probe/binder_service_ping.c -lbinder_ndk -ldl -o "$RUNNER_TEMP/ping-$target"
+            "$bin/llvm-readelf" -h -l -d "$RUNNER_TEMP/ping-$target" > "$RUNNER_TEMP/ping-$target.txt"
+            grep -F 'libbinder_ndk.so' "$RUNNER_TEMP/ping-$target.txt"
+            sha256sum "$RUNNER_TEMP/ping-$target" >> "$RUNNER_TEMP/ping-$target.txt"
+          done
+          grep -E 'Class:.*ELF64' "$RUNNER_TEMP/ping-aarch64-linux-android.txt"
+          grep -E 'Machine:.*AArch64' "$RUNNER_TEMP/ping-aarch64-linux-android.txt"
+          grep -F '/system/bin/linker64]' "$RUNNER_TEMP/ping-aarch64-linux-android.txt"
+          grep -E 'Class:.*ELF32' "$RUNNER_TEMP/ping-armv7a-linux-androideabi.txt"
+          grep -E 'Machine:.*ARM
+          grep -E 'Machine:.*AArch64' "$RUNNER_TEMP/binder-aarch64-linux-android.txt"
+          grep -E 'Machine:.*ARM' "$RUNNER_TEMP/binder-armv7a-linux-androideabi.txt"
+          "$bin/llvm-readelf" -h -l "$RUNNER_TEMP/aarch64-linux-android" > "$RUNNER_TEMP/arm64-elf.txt"
+          "$bin/llvm-readelf" -h -l "$RUNNER_TEMP/armv7a-linux-androideabi" > "$RUNNER_TEMP/arm32-elf.txt"
+          grep -E 'Class:.*ELF64' "$RUNNER_TEMP/arm64-elf.txt"
+          grep -E 'Machine:.*AArch64' "$RUNNER_TEMP/arm64-elf.txt"
+          grep -E 'Class:.*ELF32' "$RUNNER_TEMP/arm32-elf.txt"
+          grep -E 'Machine:.*ARM' "$RUNNER_TEMP/arm32-elf.txt"
+          printf 'android_runtime_tested=false\nr800_hardware_tested=false\n' > "$RUNNER_TEMP/cross-status.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-cross-elf-evidence-only
+          path: |
+            ${{ runner.temp }}/arm64-elf.txt
+            ${{ runner.temp }}/arm32-elf.txt
+            ${{ runner.temp }}/cross-status.txt
+            ${{ runner.temp }}/binder-*.txt
+            ${{ runner.temp }}/ping-*.txt
+          retention-days: 7
+ "$RUNNER_TEMP/ping-armv7a-linux-androideabi.txt"
+          grep -F '/system/bin/linker]' "$RUNNER_TEMP/ping-armv7a-linux-androideabi.txt"
           echo "Binder echo requires AOSP platform build; not tested by public NDK"
           grep -E 'Machine:.*AArch64' "$RUNNER_TEMP/binder-aarch64-linux-android.txt"
           grep -E 'Machine:.*ARM' "$RUNNER_TEMP/binder-armv7a-linux-androideabi.txt"
