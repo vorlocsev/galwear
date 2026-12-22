@@ -11,6 +11,8 @@ on:
       - 'build/r800_qpr2_panel_prepare.py'
       - 'build/r800_qpr2_panel_link.py'
       - 'build/r800_qpr2_fence_prepare.py'
+      - 'build/r800_qpr2_dsim_prepare.py'
+      - 'tests/test_qpr2_dsim_prepare.py'
       - 'tests/test_qpr2_fence_prepare.py'
       - 'tests/test_qpr2_panel_link.py'
       - 'tests/test_qpr2_panel_prepare.py'
@@ -54,7 +56,9 @@ jobs:
         run: python3 -m unittest discover -s tests -p test_qpr2_panel_link.py -v
       - name: Test isolated DECON fence migration
         run: python3 -m unittest discover -s tests -p test_qpr2_fence_prepare.py -v
-      - name: Build Google baseline and validate R800 objects, panel and fence linkage
+      - name: Test isolated DSIM transport migration
+        run: python3 -m unittest discover -s tests -p test_qpr2_dsim_prepare.py -v
+      - name: Build Google baseline and validate R800 panel, fence and DSIM linkage
         run: bash build/r800_qpr2_baseline_build.sh "$RUNNER_TEMP/qpr2-baseline" "$RUNNER_TEMP/qpr2-baseline-report"
       - uses: actions/upload-artifact@v4
         if: always()
