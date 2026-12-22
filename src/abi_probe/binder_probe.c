@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <linux/android/binder.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
@@ -17,21 +18,38 @@ int main(void) {
         int error = fd < 0 ? errno : 0;
         int exchange_error = 0, exchange_tested = 0;
         struct binder_write_read exchange = {0};
+        int freeze_info_tested = 0, freeze_info_error = 0;
+        int freeze_info_ok = 0;
+#ifdef BINDER_GET_FROZEN_INFO
+        struct binder_frozen_status_info freeze_info = {0};
+#endif
         if (fd >= 0) {
             if (ioctl(fd, BINDER_VERSION, &v) < 0) error = errno;
             if (!error && v.protocol_version == BINDER_CURRENT_PROTOCOL_VERSION) {
                 exchange_tested = 1;
                 if (ioctl(fd, BINDER_WRITE_READ, &exchange) < 0) exchange_error = errno;
             }
+#ifdef BINDER_GET_FROZEN_INFO
+            if (i == 0 && !error && v.protocol_version == BINDER_CURRENT_PROTOCOL_VERSION) {
+                freeze_info.pid = (uint32_t)getpid();
+                freeze_info_tested = 1;
+                if (ioctl(fd, BINDER_GET_FROZEN_INFO, &freeze_info) < 0)
+                    freeze_info_error = errno;
+                else
+                    freeze_info_ok = 1;
+            }
+#endif
             close(fd);
         }
         int ok = !error && v.protocol_version == BINDER_CURRENT_PROTOCOL_VERSION;
         int exchange_ok = exchange_tested && !exchange_error &&
             !exchange.write_consumed && !exchange.read_consumed;
         all &= ok && exchange_ok;
-        printf("%s{\"path\":\"%s\",\"errno\":%d,\"protocol\":%d,\"matches\":%s,\"empty_exchange_tested\":%s,\"empty_exchange_errno\":%d,\"empty_exchange_passed\":%s}",
+        printf("%s{\"path\":\"%s\",\"errno\":%d,\"protocol\":%d,\"matches\":%s,\"empty_exchange_tested\":%s,\"empty_exchange_errno\":%d,\"empty_exchange_passed\":%s,\"freeze_info_tested\":%s,\"freeze_info_errno\":%d,\"freeze_info_passed\":%s}",
                i ? "," : "", nodes[i], error, v.protocol_version, ok ? "true" : "false",
-               exchange_tested ? "true" : "false", exchange_error, exchange_ok ? "true" : "false");
+               exchange_tested ? "true" : "false", exchange_error, exchange_ok ? "true" : "false",
+               freeze_info_tested ? "true" : "false", freeze_info_error,
+               freeze_info_ok ? "true" : "false");
     }
     printf("],\"transactions_tested\":false,\"android15_compatibility_verified\":false}\n");
     return !all;
