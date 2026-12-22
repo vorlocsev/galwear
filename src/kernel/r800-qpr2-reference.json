@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "decision_date": "2026-12-22",
+  "target": "SM-R800",
+  "soc": "Exynos 9110",
+  "kernel_family": "4.19",
+  "android": "15 QPR2",
+  "wear_os": "5.1",
+  "repository": "https://android.googlesource.com/kernel/exynos",
+  "branch": "android-exynos-r11-4.19-android15-qpr2",
+  "tag": "android-wear-15.0.0_r0.11",
+  "tag_object": "1d16310820b0fd9c0c8bb1f124eb530fd67751e8",
+  "commit": "5e0f4b78db1043d1eff0a4f45ae8912fe9c4e793",
+  "fallback": {
+    "repository": "https://github.com/xanderlent/COMBINED_android-kernel-exynos",
+    "commit": "50db73fc799f20a7120a8b5f653b16cc123d856f",
+    "galwear_head": "5c9ce8902dfaf204af44a63b8208c3726b76d369"
+  },
+  "remote_ref_verified_in_ci": false,
+  "branch_ancestry_verified": false,
+  "patch_compatibility_verified": false,
+  "build_verified": false,
+  "hardware_tested": false,
+  "safe_to_flash": false
+}
