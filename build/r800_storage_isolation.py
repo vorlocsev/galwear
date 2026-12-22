@@ -21,6 +21,9 @@ DISABLE = (
     "CONFIG_USB_STORAGE", "CONFIG_USB_UAS", "CONFIG_USB_CONFIGFS_MASS_STORAGE",
     "CONFIG_USB_MASS_STORAGE", "CONFIG_MODULES", "CONFIG_PSTORE",
     "CONFIG_BLK_DEV_LOOP", "CONFIG_BLK_DEV_DM", "CONFIG_SWAP",
+    # The R800 vendor WLAN driver assumes its SDIO bus is available.
+    # Disable the driver as well as the bus in the isolation profile only.
+    "CONFIG_BCMDHD", "CONFIG_BCMDHD_SDIO",
 )
 BASELINE_ENABLED = ("CONFIG_MMC", "CONFIG_SCSI", "CONFIG_MODULES", "CONFIG_PSTORE")
 RETAIN = ("CONFIG_ARM64", "CONFIG_BLK_DEV_INITRD", "CONFIG_BINFMT_ELF",
@@ -87,6 +90,7 @@ def verify(text: str) -> dict:
         "config_sha256": hashlib.sha256(text.encode()).hexdigest(),
         "limitations": [
             "MMC_DISABLE_ALSO_REMOVES_SDIO_SUPPORT",
+            "BCMDHD_WIFI_DISABLED_IN_ISOLATION_PROFILE",
             "VENDOR_DIRECT_STORAGE_PATHS_NOT_EXHAUSTIVELY_AUDITED",
             "SBOOT_AND_HARDWARE_SIDE_EFFECTS_UNVERIFIED",
             "NO_DEVICE_BOOT_OR_WRITE_TRACE",
