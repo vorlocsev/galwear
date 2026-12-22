@@ -12,6 +12,11 @@ REPO=$2
 OUT=$3
 BASE=50db73fc799f20a7120a8b5f653b16cc123d856f
 ISOLATE=${R800_STORAGE_ISOLATION:-false}
+ANDROID15=${R800_ANDROID15_KCONFIG:-false}
+case "$ANDROID15" in
+    true|false) ;;
+    *) echo "Invalid Android 15 Kconfig mode" >&2; exit 2 ;;
+esac
 case "$ISOLATE" in
     true) [ -n "${R800_SMOKE_INITRAMFS_LIST:-}" ] || { echo "Storage isolation requires embedded /init"; exit 2; } ;;
     false) ;;
@@ -44,6 +49,10 @@ if [ "${R800_REPRO_KHEADERS:-0}" = 1 ]; then
 fi
 mkdir -p "$OUT"
 cp "$REPO/src/kernel/r800.config" "$OUT/.config"
+if [ "$ANDROID15" = true ]; then
+    python3 "$REPO/build/r800_android15_kconfig.py" prepare --config "$OUT/.config" \
+        --fragment "$REPO/src/kernel/r800-android15.config"
+fi
 
 # Only the temporary O= config is ever changed. By default this remains
 # the previously validated Image-only smoke build. Embedding experimental
@@ -90,6 +99,11 @@ export CLANG_TRIPLE=aarch64-linux-gnu-
 export CROSS_COMPILE=aarch64-linux-gnu-
 
 make -C "$SOURCE" O="$OUT" olddefconfig
+if [ "$ANDROID15" = true ]; then
+    python3 "$REPO/build/r800_android15_kconfig.py" verify --config "$OUT/.config" \
+        --fragment "$REPO/src/kernel/r800-android15.config" \
+        --report "$OUT/android15-kconfig-evidence.json"
+fi
 if [ -n "${R800_SMOKE_INITRAMFS_LIST:-}" ]; then
     # olddefconfig can silently correct invalid options. Confirm the exact
     # validated file is still selected before any kernel compilation.
