@@ -103,7 +103,8 @@ static int hall_sensor_probe(struct platform_device *pdev)
     if (ret)
         return ret;
     /* Historical board supplies a global regulator name, not a phandle. */
-    supply = regulator_get(NULL, supply_name);
+    /* Do not silently substitute a dummy regulator. */
+    supply = regulator_get_optional(NULL, supply_name);
     if (IS_ERR(supply))
         return PTR_ERR(supply);
     ret = devm_add_action_or_reset(dev, hall_regulator_put, supply);
