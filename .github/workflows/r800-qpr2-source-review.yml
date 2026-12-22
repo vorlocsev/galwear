@@ -5,6 +5,7 @@ on:
       - development/r800-qpr2-kernel-20261222
     paths:
       - 'build/r800_qpr2_source_probe.py'
+      - 'tests/test_qpr2_source_probe.py'
       - 'src/kernel/r800-qpr2-reference.json'
       - 'src/kernel/r800-wearos.patch'
       - '.github/workflows/r800-qpr2-source-review.yml'
@@ -19,6 +20,8 @@ jobs:
         with:
           persist-credentials: false
       - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Test patch migration classifier
+        run: python3 -m unittest discover -s tests -p test_qpr2_source_probe.py -v
       - name: Fetch pinned Google source and check historical R800 patch without applying
         run: |
           set -euo pipefail
