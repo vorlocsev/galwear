@@ -1,0 +1,59 @@
+name: SM-R800 Android 15 freezer consumer review
+on:
+  push:
+    branches:
+      - development/r800-factory-image-inventory-20261221
+    paths:
+      - '.github/workflows/r800-aosp15-freezer-review.yml'
+      - 'build/aosp15-priority-lock.json'
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Fetch and inspect exact source files
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' | tee "$RUNNER_TEMP/freezer-review.json"
+          import base64, hashlib, json, re, subprocess
+          from pathlib import Path
+          lock = json.loads(Path("build/aosp15-priority-lock.json").read_text())["projects"]
+          files = {
+              "platform/frameworks/base": [
+                  "services/core/java/com/android/server/am/CachedAppOptimizer.java",
+                  "services/core/jni/com_android_server_am_CachedAppOptimizer.cpp",
+              ],
+              "platform/frameworks/native": [
+                  "libs/binder/ProcessState.cpp",
+                  "libs/binder/IPCThreadState.cpp",
+              ],
+              "platform/bionic": ["libc/kernel/uapi/linux/android/binder.h"],
+          }
+          pattern = re.compile(r"\b(?:BINDER_FREEZE|BINDER_GET_FROZEN_INFO|BR_FROZEN_REPLY|BR_TRANSACTION_PENDING_FROZEN|BINDER_ENABLE_ONEWAY_SPAM_DETECTION|BR_ONEWAY_SPAM_SUSPECT|isFreezerSupported|isFreezerSupportedImpl|freezeBinder|freezeBinderImpl|getBinderFreezeInfo|FREEZER_BINDER_ENABLED|IPCThreadState::freeze|IPCThreadState::getProcessFreezeInfo)\b")
+          evidence = []
+          for project, paths in files.items():
+              sha = lock[project]
+              if not re.fullmatch(r"[a-f0-9]{40}", sha):
+                  raise ValueError("invalid pinned revision")
+              for path in paths:
+                  url = f"https://android.googlesource.com/{project}/+/{sha}/{path}?format=TEXT"
+                  encoded = subprocess.check_output(["curl", "--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https", "--max-time", "60", "--max-filesize", "2097152", url], timeout=70)
+                  data = base64.b64decode(b"".join(encoded.split()), validate=True)
+                  lines = data.decode("utf-8").splitlines()
+                  matches = []
+                  for i, line in enumerate(lines):
+                      if pattern.search(line):
+                          matches.append({"line": i+1, "context": [{"line": j+1, "text": lines[j]} for j in range(max(0,i-8), min(len(lines),i+9))]})
+                  evidence.append({"project":project,"revision":sha,"path":path,"sha256":hashlib.sha256(data).hexdigest(),"matches":matches})
+          print(json.dumps({"schema":1,"sources":evidence,"runtime_verified":False,"backport_required_verified":False,"safe_to_flash":False},indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r800-freezer-review
+          path: ${{ runner.temp }}/freezer-review.json
+          retention-days: 7
