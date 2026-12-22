@@ -288,3 +288,36 @@ result = dict(schema=1, experiment="panel_only", defined_symbols=sorted(required
 (report/"r800-panel-link.json").write_text(json.dumps(result, indent=2)+"\n")
 print(json.dumps(result, indent=2))
 PY
+
+# Fence-only delta on top of the panel link experiment. No hardware run.
+python3 "$repo/build/r800_qpr2_fence_prepare.py" --kernel "$kernel" \
+    --patch "$repo/src/kernel/r800-wearos.patch" --report "$report/r800-fence-source.json"
+grep -Fx CONFIG_SYNC_FILE=y "$out/.config"
+make -C "$kernel" "${args[@]}" -j4 Image
+readelf -h "$out/vmlinux" > "$report/r800-fence-linked-elf.txt"
+grep -Eq 'Machine:.*AArch64' "$report/r800-fence-linked-elf.txt"
+readelf -Ws "$out/vmlinux" > "$work/qpr2-fence-linked-symbols.txt"
+python3 - "$out" "$report" "$work/qpr2-fence-linked-symbols.txt" <<'PY'
+import hashlib, json, pathlib, sys
+out, report, sym = map(pathlib.Path, sys.argv[1:])
+def digest(p):
+    with p.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+symbols = {f[7] for line in sym.read_text().splitlines()
+           if len(f := line.split()) >= 8 and f[0].endswith(":") and f[6] != "UND"}
+required = {"decon_reserve_release_fences", "decon_install_release_fences",
+            "decon_cancel_release_fences", "panel_s6e36w3x01_ops"}
+assert required <= symbols, sorted(required-symbols)
+assert "decon_create_release_fences" not in symbols
+image = out/"arch/arm64/boot/Image"
+with image.open("rb") as f:
+    assert f.read(64)[56:60] == b"ARM\x64"
+result = dict(schema=1, experiment="panel_plus_fence", defined_symbols=sorted(required),
+    legacy_release_fence_function_absent=True, fence_changes_linked_into_image=True,
+    image_bytes=image.stat().st_size, image_sha256=digest(image),
+    vmlinux_sha256=digest(out/"vmlinux"), config_sha256=digest(out/".config"),
+    display_power_changes_applied=False, fd_fault_injection_tested=False,
+    surfaceflinger_tested=False, runtime_verified=False, safe_to_flash=False)
+(report/"r800-fence-link.json").write_text(json.dumps(result, indent=2)+"\n")
+print(json.dumps(result, indent=2))
+PY
