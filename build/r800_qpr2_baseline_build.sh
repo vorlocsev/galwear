@@ -130,6 +130,9 @@ python3 "$repo/build/r800_qpr2_mali_audit.py" --kernel "$kernel" --out "$out" \
     --pixel-dtb "$pixel_dtb" --r800-dtb "$out/r800-historical.dtb" \
     | tee "$report/r800-mali-audit.json"
 
+# Compare selected stock Mali UAPI binary layouts across both ARM ABIs.
+bash "$repo/build/r800_qpr2_mali_abi.sh" "$kernel" "$work/mali-abi" "$report"
+
 # Separate experimental driver gate. The original Google Image above remains the
 # control; never package or publish a kernel with the historical driver.
 python3 "$repo/build/r800_qpr2_detent_prepare.py" --kernel "$kernel" \
