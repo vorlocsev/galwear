@@ -5,6 +5,9 @@ on:
       - development/r800-qpr2-kernel-20261222
     paths:
       - 'build/r800_qpr2_baseline_build.sh'
+      - 'build/r800_qpr2_dtb_compare.py'
+      - 'tests/test_qpr2_dtb_compare.py'
+      - 'src/dt/r800.dts'
       - 'build/r800-qpr2-workspace-lock.json'
       - '.github/workflows/r800-qpr2-baseline-build.yml'
 permissions:
@@ -22,10 +25,15 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential bc bison flex libssl-dev libelf-dev libncurses-dev gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi lz4
+          sudo apt-get install -y --no-install-recommends build-essential bc bison flex libssl-dev libelf-dev libncurses-dev gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi lz4 device-tree-compiler
           df -h "$RUNNER_TEMP"
           bash -n build/r800_qpr2_baseline_build.sh
-      - name: Compile unmodified Google core kernel
+      - name: Validate DTB comparison with real compiled fixtures
+        run: |
+          command -v dtc
+          command -v fdtget
+          python3 -m unittest discover -s tests -p test_qpr2_dtb_compare.py -v
+      - name: Compile unmodified Google core kernel and compare board DTBs
         run: bash build/r800_qpr2_baseline_build.sh "$RUNNER_TEMP/qpr2-baseline" "$RUNNER_TEMP/qpr2-baseline-report"
       - uses: actions/upload-artifact@v4
         if: always()
