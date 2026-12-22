@@ -52,7 +52,21 @@ jobs:
           PY
           python3 "$GITHUB_WORKSPACE/build/aosp15-binder-consumer-audit.py" "$workspace" > "$RUNNER_TEMP/binder-consumers.json"
           python3 -c 'import json,sys; print({k:len(v) for k,v in json.load(open(sys.argv[1]))["occurrences"].items()})' "$RUNNER_TEMP/binder-consumers.json"
+      - name: Binder call-site evidence
+        run: |
+          python3 - "$RUNNER_TEMP/binder-consumers.json" <<'PY'
+          import json, sys
+          report = json.load(open(sys.argv[1]))
+          for feature, entries in report['occurrences'].items():
+              print(feature, len(entries))
+              for entry in entries[:12]:
+                  print(entry['path'], entry['line'])
+                  for line in entry['context']:
+                      print(line['line'], line['text'])
+          print('Excluded sources:', report['excluded_sources'])
+          PY
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: aosp15-selective-sync-evidence
           path: |
