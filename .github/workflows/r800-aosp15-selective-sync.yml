@@ -9,6 +9,7 @@ on:
       - 'build/aosp15-priority-lock.json'
       - 'build/aosp15-init.sh'
       - 'build/aosp15-effective-manifest.py'
+      - 'build/aosp15-binder-consumer-audit.py'
 permissions:
   contents: read
 jobs:
@@ -22,7 +23,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y repo
-      - name: Initialize and synchronize only two projects
+      - name: Initialize and synchronize three priority projects
         run: |
           set -euo pipefail
           workspace="$(mktemp -d "$RUNNER_TEMP/aosp15.XXXXXX")"
@@ -30,12 +31,12 @@ jobs:
           cd "$workspace"
           repo manifest -o "$RUNNER_TEMP/effective.xml"
           python3 "$GITHUB_WORKSPACE/build/aosp15-effective-manifest.py" "$RUNNER_TEMP/effective.xml" > "$RUNNER_TEMP/effective-evidence.json"
-          timeout 20m repo sync -c -j2 --fail-fast --no-manifest-update --no-clone-bundle frameworks/native system/libhidl
+          timeout 20m repo sync -c -j2 --fail-fast --no-manifest-update --no-clone-bundle frameworks/native system/libhidl frameworks/base
           python3 - "$GITHUB_WORKSPACE/build/aosp15-priority-lock.json" <<'PY' | tee "$RUNNER_TEMP/selective-sync.json"
           import json, pathlib, subprocess, sys
           lock = json.load(open(sys.argv[1]))["projects"]
           evidence = []
-          for path in ("frameworks/native", "system/libhidl"):
+          for path in ("frameworks/native", "system/libhidl", "frameworks/base"):
               actual = subprocess.check_output(["git", "-C", path, "rev-parse", "HEAD"], text=True).strip()
               expected = lock["platform/" + path]
               if actual != expected:
@@ -49,10 +50,13 @@ jobs:
                                 full_source_sync=False, soong_build_verified=False,
                                 safe_to_flash=False), indent=2))
           PY
+          python3 "$GITHUB_WORKSPACE/build/aosp15-binder-consumer-audit.py" "$workspace" > "$RUNNER_TEMP/binder-consumers.json"
+          python3 -c 'import json,sys; print({k:len(v) for k,v in json.load(open(sys.argv[1]))["occurrences"].items()})' "$RUNNER_TEMP/binder-consumers.json"
       - uses: actions/upload-artifact@v4
         with:
           name: aosp15-selective-sync-evidence
           path: |
             ${{ runner.temp }}/effective-evidence.json
             ${{ runner.temp }}/selective-sync.json
+            ${{ runner.temp }}/binder-consumers.json
           retention-days: 7
