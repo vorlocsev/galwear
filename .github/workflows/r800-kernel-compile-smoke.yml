@@ -32,6 +32,9 @@ on:
       - "src/initramfs/init-readonly.c"
       - "src/kernel/r800-wearos.patch"
       - "src/kernel/r800.config"
+      - "src/kernel/r800-android15.config"
+      - "build/r800_android15_kconfig.py"
+      - "tests/test_android15_kconfig.py"
   workflow_dispatch:
     inputs:
       embed_readonly_initramfs:
@@ -52,6 +55,7 @@ jobs:
     timeout-minutes: 50
     env:
       EMBED_INIT: ${{ (github.event_name == 'workflow_dispatch' && inputs.embed_readonly_initramfs || github.event_name == 'push' && (github.ref_name == 'development/r800-display-error-propagation-20261125' || github.ref_name == 'development/r800-factory-image-inventory-20261221')) && 'true' || 'false' }}
+      ANDROID15_KCONFIG: ${{ github.event_name == 'push' && github.ref_name == 'development/r800-factory-image-inventory-20261221' && 'true' || 'false' }}
       STORAGE_ISOLATION: ${{ (github.event_name == 'workflow_dispatch' && inputs.storage_isolation || github.event_name == 'push' && github.ref_name == 'development/r800-factory-image-inventory-20261221') && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v4
@@ -63,6 +67,7 @@ jobs:
         id: recipe
         run: |
           sh -n build/r800_kernel_compile_smoke.sh
+          python3 -m unittest discover -s tests -p 'test_android15_kconfig.py' -v
           python3 -m unittest discover -s tests -p 'test_storage_isolation.py' -v
           if [ "$STORAGE_ISOLATION" = true ] && [ "$EMBED_INIT" != true ]; then
             echo 'Storage isolation requires embedded /init' >&2
@@ -97,6 +102,7 @@ jobs:
           docker run --rm --pull=always \
             -e EMBED_INIT="$EMBED_INIT" \
             -e R800_STORAGE_ISOLATION="$STORAGE_ISOLATION" \
+            -e R800_ANDROID15_KCONFIG="$ANDROID15_KCONFIG" \
             -v "$GITHUB_WORKSPACE:/repo:ro" \
             -v "$RUNNER_TEMP/combined-exynos-src:/source" \
             -v "$RUNNER_TEMP:/scratch" \
@@ -348,6 +354,7 @@ jobs:
             ${{ runner.temp }}/r800-integrated-init/initramfs-evidence.json
             ${{ runner.temp }}/compiled-kernel/embedded-initramfs-gate.json
             ${{ runner.temp }}/compiled-kernel/storage-isolation-evidence.json
+            ${{ runner.temp }}/compiled-kernel/android15-kconfig-evidence.json
             ${{ runner.temp }}/compiled-kernel/embedded-cpio-audit.json
             ${{ runner.temp }}/embedded-link-evidence.json
             ${{ runner.temp }}/r800-init-qemu.txt
