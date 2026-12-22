@@ -7,6 +7,8 @@ on:
       - 'build/r800_qpr2_baseline_build.sh'
       - 'build/r800_qpr2_dtb_compare.py'
       - 'build/r800_qpr2_detent_prepare.py'
+      - 'build/r800_qpr2_touch_prepare.py'
+      - 'tests/test_qpr2_touch_prepare.py'
       - 'src/kernel/qpr2/tizen_detent.c'
       - 'src/kernel/qpr2/detent_state.h'
       - 'tests/qpr2_detent_state_test.c'
@@ -38,7 +40,9 @@ jobs:
           command -v dtc
           command -v fdtget
           python3 -m unittest discover -s tests -p test_qpr2_dtb_compare.py -v
-      - name: Build Google baseline, compare DTBs and compile historical and managed R800 detent objects
+      - name: Test touchscreen migration guards
+        run: python3 -m unittest discover -s tests -p test_qpr2_touch_prepare.py -v
+      - name: Build Google baseline, compare DTBs and compile R800 input objects
         run: bash build/r800_qpr2_baseline_build.sh "$RUNNER_TEMP/qpr2-baseline" "$RUNNER_TEMP/qpr2-baseline-report"
       - uses: actions/upload-artifact@v4
         if: always()
