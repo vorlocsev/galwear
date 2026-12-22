@@ -386,3 +386,35 @@ result = dict(schema=1, experiment="panel_fence_dsim_opt_in_timing",
 (report/"r800-dsim-timing-link.json").write_text(json.dumps(result, indent=2)+"\n")
 print(json.dumps(result, indent=2))
 PY
+
+# TE initialization experiment: exact board profile, off by default.
+python3 "$repo/build/r800_qpr2_te_prepare.py" --kernel "$kernel" \
+    --transport-report "$report/r800-dsim-source.json" --report "$report/r800-te-source.json"
+make -C "$kernel" "${args[@]}" -j4 Image
+readelf -h "$out/vmlinux" > "$report/r800-te-elf.txt"
+grep -Eq 'Machine:.*AArch64' "$report/r800-te-elf.txt"
+readelf -Ws "$out/vmlinux" > "$work/qpr2-te-symbols.txt"
+python3 - "$out" "$report" "$work/qpr2-te-symbols.txt" <<'PY'
+import hashlib, json, pathlib, sys
+out, report, sym = map(pathlib.Path, sys.argv[1:])
+def digest(p):
+    with p.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+symbols = {f[7] for line in sym.read_text().splitlines()
+           if len(f := line.split()) >= 8 and f[0].endswith(":") and f[6] != "UND"}
+required = {"r800_te_init", "r800_dsim_timing", "dsim_read_data", "dsim_write_data",
+            "panel_s6e36w3x01_ops", "decon_reserve_release_fences"}
+assert required <= symbols, sorted(required-symbols)
+image = out/"arch/arm64/boot/Image"
+with image.open("rb") as f:
+    assert f.read(64)[56:60] == b"ARM\x64"
+result = dict(schema=1, experiment="panel_fence_dsim_timing_te",
+    defined_symbols=sorted(required), te_experiment_linked=True,
+    image_bytes=image.stat().st_size, image_sha256=digest(image),
+    vmlinux_sha256=digest(out/"vmlinux"), config_sha256=digest(out/".config"),
+    enabled_by_default=False, power_sequence_changes_applied=False,
+    concurrency_verified=False, hardware_te_tested=False,
+    runtime_verified=False, safe_to_flash=False)
+(report/"r800-te-link.json").write_text(json.dumps(result, indent=2)+"\n")
+print(json.dumps(result, indent=2))
+PY
