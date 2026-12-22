@@ -5,6 +5,7 @@ on:
       - development/r800-factory-image-inventory-20261221
     paths:
       - 'build/aosp15-binder-uapi-audit.py'
+      - 'src/abi_probe/binder_layout.c'
       - 'build/aosp15-priority-lock.json'
       - 'build/r800_aosp_source_probe.sh'
       - 'src/kernel/r800-wearos.patch'
@@ -14,7 +15,7 @@ permissions:
 jobs:
   audit:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -33,6 +34,40 @@ jobs:
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 60 --max-filesize 2097152 "https://android.googlesource.com/platform/bionic/+/$sha/libc/kernel/uapi/linux/android/binder.h?format=TEXT" | base64 --decode > "$RUNNER_TEMP/android-binder.h"
           python3 build/aosp15-binder-uapi-audit.py "$RUNNER_TEMP/r800-kernel/include/uapi/linux/android/binder.h" "$RUNNER_TEMP/r800-kernel/drivers/android/binder.c" "$RUNNER_TEMP/android-binder.h" | tee "$RUNNER_TEMP/binder-uapi-audit.json"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+      - name: Cross-compile and compare baseline Binder ABI
+        run: |
+          set -euo pipefail
+          sdkmanager 'ndk;28.2.13676358'
+          bin="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          out="$RUNNER_TEMP/binder-layout"
+          mkdir "$out"
+          for target in armv7a-linux-androideabi35 aarch64-linux-android35; do
+            for origin in kernel android; do
+              header="$RUNNER_TEMP/android-binder.h"
+              if [[ "$origin" == kernel ]]; then
+                header="$RUNNER_TEMP/r800-kernel/include/uapi/linux/android/binder.h"
+              fi
+              "$bin/$target-clang" -std=gnu11 -Wall -Wextra -Werror -include "$header" -c src/abi_probe/binder_layout.c -o "$out/$target-$origin.o"
+              "$bin/llvm-objcopy" --dump-section ".galwear_binder_abi=$out/$target-$origin.bin" "$out/$target-$origin.o"
+              test "$(wc -c < "$out/$target-$origin.bin")" -eq 288
+              "$bin/llvm-readelf" -h "$out/$target-$origin.o"
+            done
+            cmp "$out/$target-kernel.bin" "$out/$target-android.bin"
+          done
+          python3 - "$out" <<'PY' | tee "$RUNNER_TEMP/binder-layout-evidence.json"
+          import hashlib, json, pathlib, struct, sys
+          root = pathlib.Path(sys.argv[1])
+          reports = {}
+          for target in ("armv7a-linux-androideabi35", "aarch64-linux-android35"):
+              data = (root / (target + "-kernel.bin")).read_bytes()
+              reports[target] = {"values": list(struct.unpack("<36Q", data)),
+                                 "sha256": hashlib.sha256(data).hexdigest(),
+                                 "selected_uapi_values_match": True}
+          print(json.dumps({"targets": reports, "runtime_tested": False, "safe_to_flash": False}, indent=2))
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -40,4 +75,5 @@ jobs:
           path: |
             ${{ runner.temp }}/kernel-preflight.json
             ${{ runner.temp }}/binder-uapi-audit.json
+            ${{ runner.temp }}/binder-layout-evidence.json
           retention-days: 7
