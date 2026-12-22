@@ -7,6 +7,8 @@ on:
       - 'build/aosp15-init.sh'
       - 'build/aosp15-reference.json'
       - 'build/aosp15-manifest-preflight.sh'
+      - 'build/aosp15-effective-manifest.py'
+      - 'build/aosp15-priority-lock.json'
       - '.github/workflows/r800-aosp15-repo-init.yml'
 permissions:
   contents: read
@@ -32,10 +34,15 @@ jobs:
           repo manifest -o "$RUNNER_TEMP/repo-effective-manifest.xml"
           sha256sum "$RUNNER_TEMP/repo-effective-manifest.xml"
           test ! -d frameworks/native
+      - name: Validate effective manifest priority entries
+        run: |
+          set -o pipefail
+          python3 build/aosp15-effective-manifest.py "$RUNNER_TEMP/repo-effective-manifest.xml" | tee "$RUNNER_TEMP/repo-priority-evidence.json"
       - uses: actions/upload-artifact@v4
         with:
           name: aosp15-repo-init-evidence
           path: |
             ${{ runner.temp }}/repo-init-evidence.txt
             ${{ runner.temp }}/repo-effective-manifest.xml
+            ${{ runner.temp }}/repo-priority-evidence.json
           retention-days: 7
