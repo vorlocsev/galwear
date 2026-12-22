@@ -9,6 +9,8 @@ on:
       - 'build/r800_qpr2_detent_prepare.py'
       - 'build/r800_qpr2_touch_prepare.py'
       - 'build/r800_qpr2_panel_prepare.py'
+      - 'build/r800_qpr2_panel_link.py'
+      - 'tests/test_qpr2_panel_link.py'
       - 'tests/test_qpr2_panel_prepare.py'
       - 'tests/test_qpr2_touch_prepare.py'
       - 'src/kernel/qpr2/tizen_detent.c'
@@ -46,7 +48,9 @@ jobs:
         run: python3 -m unittest discover -s tests -p test_qpr2_touch_prepare.py -v
       - name: Test AMOLED migration guards
         run: python3 -m unittest discover -s tests -p test_qpr2_panel_prepare.py -v
-      - name: Build Google baseline, compare DTBs and compile R800 input and display objects
+      - name: Test exact-ID panel registration
+        run: python3 -m unittest discover -s tests -p test_qpr2_panel_link.py -v
+      - name: Build Google baseline and validate R800 objects and isolated panel linkage
         run: bash build/r800_qpr2_baseline_build.sh "$RUNNER_TEMP/qpr2-baseline" "$RUNNER_TEMP/qpr2-baseline-report"
       - uses: actions/upload-artifact@v4
         if: always()
