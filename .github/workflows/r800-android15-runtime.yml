@@ -6,6 +6,7 @@ on:
     paths:
       - 'build/aosp15-emulator-runtime.sh'
       - 'src/abi_probe/binder_probe.c'
+      - 'src/abi_probe/binder_service_ping.c'
       - 'src/abi_probe/kernel_ipc_probe.c'
       - '.github/workflows/r800-android15-runtime.yml'
 permissions:
@@ -33,6 +34,9 @@ jobs:
             "$bin/llvm-readelf" -h "$RUNNER_TEMP/$probe"
             sha256sum "$RUNNER_TEMP/$probe"
           done
+          "$bin/x86_64-linux-android35-clang" -std=c11 -O2 -Wall -Wextra -Werror src/abi_probe/binder_service_ping.c -lbinder_ndk -ldl -o "$RUNNER_TEMP/binder_service_ping"
+          "$bin/llvm-readelf" -h "$RUNNER_TEMP/binder_service_ping"
+          sha256sum "$RUNNER_TEMP/binder_service_ping"
       - name: Enable KVM on disposable runner
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -54,5 +58,6 @@ jobs:
             ${{ runner.temp }}/runtime-fingerprint.txt
             ${{ runner.temp }}/kernel_ipc_probe.json
             ${{ runner.temp }}/binder_probe.json
+            ${{ runner.temp }}/binder_service_ping.json
             ${{ runner.temp }}/*.exit
           retention-days: 7
