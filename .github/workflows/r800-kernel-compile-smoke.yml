@@ -51,8 +51,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     env:
-      EMBED_INIT: ${{ (github.event_name == 'workflow_dispatch' && inputs.embed_readonly_initramfs || github.event_name == 'push' && github.ref_name == 'development/r800-display-error-propagation-20261125') && 'true' || 'false' }}
-      STORAGE_ISOLATION: ${{ github.event_name == 'workflow_dispatch' && inputs.storage_isolation && 'true' || 'false' }}
+      EMBED_INIT: ${{ (github.event_name == 'workflow_dispatch' && inputs.embed_readonly_initramfs || github.event_name == 'push' && (github.ref_name == 'development/r800-display-error-propagation-20261125' || github.ref_name == 'development/r800-factory-image-inventory-20261221')) && 'true' || 'false' }}
+      STORAGE_ISOLATION: ${{ (github.event_name == 'workflow_dispatch' && inputs.storage_isolation || github.event_name == 'push' && github.ref_name == 'development/r800-factory-image-inventory-20261221') && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v4
 
