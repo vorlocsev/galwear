@@ -181,3 +181,32 @@ result = dict(schema=1, driver="tizen_detent_managed", object_compiled=True,
 (report/"r800-detent-managed-compile.json").write_text(json.dumps(result, indent=2)+"\n")
 print(json.dumps(result, indent=2))
 PY
+
+# R800 touchscreen: historical source changes, distinct compile-only gate.
+python3 "$repo/build/r800_qpr2_touch_prepare.py" --kernel "$kernel" \
+    --patch "$repo/src/kernel/r800-wearos.patch" --report "$report/r800-touch-source.json"
+"$kernel/scripts/config" --file "$out/.config" --enable INPUT_TOUCHSCREEN --enable TOUCHSCREEN_ZXT_ZTM620
+make -C "$kernel" "${args[@]}" olddefconfig
+grep -Fx CONFIG_TOUCHSCREEN_ZXT_ZTM620=y "$out/.config"
+make -C "$kernel" "${args[@]}" -j4 drivers/input/touchscreen/zxt_ztm620_ts.o
+touch_obj="$out/drivers/input/touchscreen/zxt_ztm620_ts.o"
+test -s "$touch_obj"
+readelf -h "$touch_obj" > "$report/r800-touch-elf.txt"
+grep -Eq 'Machine:.*AArch64' "$report/r800-touch-elf.txt"
+readelf -Ws "$touch_obj" > "$report/r800-touch-symbols.txt"
+python3 - "$touch_obj" "$report" "$out/.config" <<'PY'
+import hashlib, json, pathlib, sys
+obj, report, config = map(pathlib.Path, sys.argv[1:])
+symbols = (report/"r800-touch-symbols.txt").read_text().splitlines()
+defined = {f[7] for line in symbols if len(f := line.split()) >= 8 and f[6] != "UND"}
+required = {"ztm620_probe", "ztm620_touch_work"}
+assert required <= defined, sorted(required - defined)
+result = dict(schema=1, driver="zxt_ztm620_ts", object_compiled=True,
+    object_sha256=hashlib.sha256(obj.read_bytes()).hexdigest(),
+    effective_config_sha256=hashlib.sha256(config.read_bytes()).hexdigest(),
+    defined_symbols=sorted(required),
+    firmware_upgrade_entry_blocked=True, firmware_safety_verified=False,
+    linked_into_image=False, runtime_verified=False, safe_to_flash=False)
+(report/"r800-touch-compile.json").write_text(json.dumps(result, indent=2)+"\n")
+print(json.dumps(result, indent=2))
+PY
