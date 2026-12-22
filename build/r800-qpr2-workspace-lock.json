@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "tag": "android-wear-15.0.0_r0.11",
+  "verification_run": 51113599712,
+  "verification_head": "cede78d5025236a965293399a8e5993dafad81ab",
+  "projects": [
+    {
+      "project": "kernel/exynos",
+      "path": "private/exynos-google-cw",
+      "revision": "5e0f4b78db1043d1eff0a4f45ae8912fe9c4e793"
+    },
+    {
+      "project": "kernel/exynos-modules/config",
+      "path": "private/exynos-google-cw-extra/config",
+      "revision": "8d327155966abad89782d64e2cee3e746626d9e7"
+    },
+    {
+      "project": "kernel/exynos-modules/devicetree",
+      "path": "private/exynos-google-cw-extra/devicetree",
+      "revision": "46dac39a9acde5f53f53367ef0bf7fcc841b2efa"
+    },
+    {
+      "project": "kernel/exynos-modules/drivers",
+      "path": "private/exynos-google-cw-extra/drivers",
+      "revision": "cfbf055cf2be87b2de5e71993edc1f080d9e3d3b"
+    },
+    {
+      "project": "kernel/build",
+      "path": "build",
+      "revision": "dbfab7e0de2e04316b526ef938b1140d7a5fd40d"
+    },
+    {
+      "project": "kernel/prebuilts/build-tools",
+      "path": "prebuilts/kernel-build-tools",
+      "revision": "ca5b087f88c0302ff66f59a6f26be663e92baf15"
+    },
+    {
+      "project": "platform/prebuilts/misc",
+      "path": "prebuilts-master/misc",
+      "revision": "70065c82a4223915cc9d2fb027bc0c3d04c0a1f5"
+    },
+    {
+      "project": "platform/prebuilts/clang/host/linux-x86",
+      "path": "prebuilts-master/clang/host/linux-x86",
+      "revision": "6e3223f76384455acde43affde3df0ea9df66c0d"
+    }
+  ],
+  "source_hashes": {
+    "private/exynos-google-cw-extra/config/build.config": "c65f2d4b48c0d49c14715b2245ca27d2254e6b3cb81fcc49e1f7402568807b91",
+    "private/exynos-google-cw-extra/config/r11_defconfig": "6b1cf0aa192655f195c9d17c3fa4074915c0b66fda0362ea7e7d829303614e20",
+    "private/exynos-google-cw-extra/devicetree/Makefile": "c7b88a374e6d89fe88f9aba3d6b33206aedf5b5b4a17d0f6c6eb74701d70e161",
+    "private/exynos-google-cw-extra/devicetree/r11.dts": "f2a4ed64d85642e8681f2360065e62c363c19b34bd5095c6da4db7ee266cd9e9",
+    "build/build.sh": "7207258eed5fa9cd46662bc2011e5424b4d5864e27723c46f15ec80577e18b01"
+  },
+  "layout": "GalWear reconstruction, not an official release manifest",
+  "layout_reference": "https://github.com/shinyquagsire23/kernel_manifest-r11btwifi/blob/main/default.xml",
+  "official_manifest_verified": false,
+  "workspace_synced": false,
+  "baseline_built": false,
+  "safe_to_flash": false
+}
