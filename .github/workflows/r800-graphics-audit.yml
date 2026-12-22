@@ -1,0 +1,28 @@
+name: SM-R800 graphics inventory (NON-RELEASE)
+on:
+  push:
+    branches:
+      - development/r800-qpr2-kernel-20261222
+    paths:
+      - 'tools/factory_image/graphics_audit.py'
+      - 'tools/factory_image/test_graphics_audit.py'
+      - '.github/workflows/r800-graphics-audit.yml'
+permissions:
+  contents: read
+jobs:
+  graphics-inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Install fixture compilers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabi gcc-aarch64-linux-gnu binutils
+      - name: Validate graphics inventory against synthetic ARM ELF and VINTF fixtures
+        run: python3 -m unittest discover -s tools/factory_image -p test_graphics_audit.py -v
+      - name: Validate syntax
+        run: python3 -m py_compile tools/factory_image/graphics_audit.py
