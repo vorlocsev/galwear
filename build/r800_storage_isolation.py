@@ -24,6 +24,11 @@ DISABLE = (
     # The R800 vendor WLAN driver assumes its SDIO bus is available.
     # Disable the driver as well as the bus in the isolation profile only.
     "CONFIG_BCMDHD", "CONFIG_BCMDHD_SDIO",
+    # Vendor debug-snapshot calls register_hook_logger in pstore/ram_core.c.
+    # With PSTORE disabled, remove the dependent feature, not the linker error.
+    "CONFIG_DEBUG_SNAPSHOT", "CONFIG_DEBUG_SNAPSHOT_SFRDUMP",
+    "CONFIG_DEBUG_SNAPSHOT_QUICKDUMP", "CONFIG_DEBUG_SNAPSHOT_CRASH_KEY",
+    "CONFIG_EXYNOS_DEBUG_TEST",
 )
 BASELINE_ENABLED = ("CONFIG_MMC", "CONFIG_SCSI", "CONFIG_MODULES", "CONFIG_PSTORE")
 RETAIN = ("CONFIG_ARM64", "CONFIG_BLK_DEV_INITRD", "CONFIG_BINFMT_ELF",
@@ -91,6 +96,7 @@ def verify(text: str) -> dict:
         "limitations": [
             "MMC_DISABLE_ALSO_REMOVES_SDIO_SUPPORT",
             "BCMDHD_WIFI_DISABLED_IN_ISOLATION_PROFILE",
+            "SAMSUNG_DEBUG_SNAPSHOT_DISABLED_IN_ISOLATION_PROFILE",
             "VENDOR_DIRECT_STORAGE_PATHS_NOT_EXHAUSTIVELY_AUDITED",
             "SBOOT_AND_HARDWARE_SIDE_EFFECTS_UNVERIFIED",
             "NO_DEVICE_BOOT_OR_WRITE_TRACE",
