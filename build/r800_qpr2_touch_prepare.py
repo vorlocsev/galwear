@@ -22,13 +22,20 @@ def inhibit_upgrade(source):
     if source.count(UPGRADE) != 1:
         raise ValueError("Unexpected firmware upgrade entry point")
     # Keep the original code type-checked, but make this entry point fail closed.
-    return source.replace(UPGRADE, UPGRADE +
-        "\t/* GalWear compile-only: no firmware programming authorized. */\n"
-        "\treturn false;\n", 1)
+    offset = source.index(UPGRADE) + len(UPGRADE)
+    marker = '\tdev_info(&client->dev, "%s\\n", __func__);'
+    end = source.index(marker, offset)
+    if end - offset > 1024:
+        raise ValueError("Unexpected upgrade prologue")
+    return (source[:end] +
+            "\t/* GalWear compile-only: no firmware programming authorized. */\n"
+            "\treturn false;\n" + source[end:])
 
 def select_driver(text):
     pattern = r"(?m)^(obj-\$\(CONFIG_TOUCHSCREEN_ZXT_ZTM620\)\s*\+=\s*)zxt_ztm620_ts_renaissance\.o\s*$"
     result, count = re.subn(pattern, r"\g<1>zxt_ztm620_ts.o", text)
+    if count == 0 and len(re.findall(r"(?m)^obj-\$\(CONFIG_TOUCHSCREEN_ZXT_ZTM620\)[ \t]*\+=[ \t]*zxt_ztm620_ts\.o[ \t]*$", text)) == 1:
+        return text
     if count != 1:
         raise ValueError("Unexpected QPR2 touchscreen Kbuild mapping")
     return result
