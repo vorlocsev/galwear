@@ -1,0 +1,32 @@
+name: SM-R800 official QPR2 source review (read-only)
+on:
+  push:
+    branches:
+      - development/r800-qpr2-kernel-20261222
+    paths:
+      - 'build/r800_qpr2_source_probe.py'
+      - 'src/kernel/r800-qpr2-reference.json'
+      - 'src/kernel/r800-wearos.patch'
+      - '.github/workflows/r800-qpr2-source-review.yml'
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Fetch pinned Google source and check historical R800 patch without applying
+        run: |
+          set -euo pipefail
+          python3 build/r800_qpr2_source_probe.py --repository "$GITHUB_WORKSPACE" --scratch "$RUNNER_TEMP/qpr2-kernel" --report "$RUNNER_TEMP/qpr2-source-review.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r800-qpr2-source-review
+          path: ${{ runner.temp }}/qpr2-source-review.json
+          retention-days: 7
+          if-no-files-found: warn
