@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""Experimental Android 15 blkio overlay; never modify the baseline defconfig."""
+"""Experimental Android 15 blkio and utilization clamp overlay; never modify the baseline defconfig."""
 import argparse
 import hashlib
 import json
 from pathlib import Path
 import re
 
-ALLOWED = {"CONFIG_BLK_CGROUP": "y", "CONFIG_CFQ_GROUP_IOSCHED": "y"}
-PREREQUISITES = ("CONFIG_BLOCK", "CONFIG_CGROUPS", "CONFIG_IOSCHED_CFQ")
+ALLOWED = {
+    "CONFIG_BLK_CGROUP": "y", "CONFIG_CFQ_GROUP_IOSCHED": "y",
+    "CONFIG_UCLAMP_TASK": "y", "CONFIG_UCLAMP_TASK_GROUP": "y",
+}
+PREREQUISITES = ("CONFIG_BLOCK", "CONFIG_CGROUPS", "CONFIG_IOSCHED_CFQ",
+                 "CONFIG_CPU_FREQ_GOV_SCHEDUTIL", "CONFIG_CGROUP_SCHED")
 
 def entries(text):
     result = {}
@@ -33,7 +37,7 @@ def verify(config, fragment):
     for key in (*PREREQUISITES, *required):
         if current.get(key, (0, "absent"))[1] != "y":
             raise ValueError("Required built-in missing: " + key)
-    return dict(schema=1, profile="android15_blkio_experimental",
+    return dict(schema=1, profile="android15_blkio_uclamp_experimental",
                 checked_builtin=list(PREREQUISITES) + list(required),
                 config_sha256=hashlib.sha256(config.encode()).hexdigest(),
                 fragment_sha256=hashlib.sha256(fragment.encode()).hexdigest(),
