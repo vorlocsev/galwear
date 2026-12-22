@@ -1,0 +1,31 @@
+name: SM-R800 QPR2 official workspace review
+on:
+  push:
+    branches:
+      - development/r800-qpr2-kernel-20261222
+    paths:
+      - 'build/r800_qpr2_workspace_probe.py'
+      - 'src/kernel/r800-qpr2-reference.json'
+      - '.github/workflows/r800-qpr2-workspace-review.yml'
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Resolve release tags and inspect Google workspace components
+        run: |
+          set -euo pipefail
+          python3 build/r800_qpr2_workspace_probe.py | tee "$RUNNER_TEMP/qpr2-workspace-review.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r800-qpr2-workspace-review
+          path: ${{ runner.temp }}/qpr2-workspace-review.json
+          retention-days: 7
+          if-no-files-found: warn
