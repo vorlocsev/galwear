@@ -133,6 +133,9 @@ python3 "$repo/build/r800_qpr2_mali_audit.py" --kernel "$kernel" --out "$out" \
 # Compare selected stock Mali UAPI binary layouts across both ARM ABIs.
 bash "$repo/build/r800_qpr2_mali_abi.sh" "$kernel" "$work/mali-abi" "$report"
 
+# Check legacy HWC ABI against the actual QPR2 kernel build environment.
+bash "$repo/build/r800_qpr2_decon_abi.sh" "$kernel" "$out" "$work/decon-abi" "$report" "$clang"
+
 # Separate experimental driver gate. The original Google Image above remains the
 # control; never package or publish a kernel with the historical driver.
 python3 "$repo/build/r800_qpr2_detent_prepare.py" --kernel "$kernel" \
