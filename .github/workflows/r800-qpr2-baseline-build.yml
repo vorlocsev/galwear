@@ -18,6 +18,8 @@ on:
       - 'build/r800_qpr2_panel_power_dt.py'
       - 'build/r800_qpr2_panel_power_candidates.py'
       - 'build/r800_qpr2_panel_candidate_dtb.py'
+      - 'build/r800_qpr2_mali_audit.py'
+      - 'tests/test_qpr2_mali_audit.py'
       - 'tests/test_qpr2_panel_candidate_dtb.py'
       - 'tests/test_qpr2_panel_power_candidates.py'
       - 'tests/test_qpr2_panel_power.py'
@@ -79,7 +81,9 @@ jobs:
         run: python3 -m unittest discover -s tests -p test_qpr2_panel_power_candidates.py -v
       - name: Test disabled panel binding candidate
         run: python3 -m unittest discover -s tests -p test_qpr2_panel_candidate_dtb.py -v
-      - name: Build Google baseline and validate R800 display linkage and power guards
+      - name: Test stock Mali driver audit
+        run: python3 -m unittest discover -s tests -p test_qpr2_mali_audit.py -v
+      - name: Build Google baseline, audit Mali and validate R800 display linkage
         run: bash build/r800_qpr2_baseline_build.sh "$RUNNER_TEMP/qpr2-baseline" "$RUNNER_TEMP/qpr2-baseline-report"
       - uses: actions/upload-artifact@v4
         if: always()
