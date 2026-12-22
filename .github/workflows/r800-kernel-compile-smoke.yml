@@ -245,6 +245,25 @@ jobs:
           (root / "embedded-link-evidence.json").write_text(json.dumps(report, indent=2) + "\n")
           PY
 
+      - name: Execute exact embedded init via QEMU user-mode (host kernel only)
+        if: env.EMBED_INIT == 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-user
+          init="$RUNNER_TEMP/r800-integrated-init/init"
+          report="$RUNNER_TEMP/r800-init-qemu.txt"
+          rc=0
+          timeout -k 3s 12s qemu-aarch64 "$init" > "$report" 2>&1 || rc=$?
+          cat "$report"
+          test "$rc" = 124
+          for probe in memfd_sealing eventfd futex; do
+            grep -Fx "r800-readonly-init: $probe=PASS" "$report"
+          done
+          grep -Fx 'r800-readonly-init: heartbeat 00000001' "$report"
+          ! grep -F '=FAIL' "$report"
+          printf 'qemu_user_runtime_passed=true\nr800_kernel_runtime_tested=false\nsafe_to_flash=false\n' >> "$report"
+
       - name: Audit historical NZIT capacity without packaging
         id: nzit
         run: |
@@ -331,6 +350,7 @@ jobs:
             ${{ runner.temp }}/compiled-kernel/storage-isolation-evidence.json
             ${{ runner.temp }}/compiled-kernel/embedded-cpio-audit.json
             ${{ runner.temp }}/embedded-link-evidence.json
+            ${{ runner.temp }}/r800-init-qemu.txt
             ${{ runner.temp }}/r800-nzit-layout.json
             ${{ runner.temp }}/r800-layout-dtc.txt
             ${{ runner.temp }}/r800-embedded-dtb/embedded-dtb-evidence.json
