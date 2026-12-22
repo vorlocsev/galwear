@@ -6,6 +6,8 @@ on:
     paths:
       - 'build/r800_qpr2_baseline_build.sh'
       - 'build/r800_qpr2_dtb_compare.py'
+      - 'build/r800_qpr2_detent_prepare.py'
+      - 'src/kernel/r800-wearos.patch'
       - 'tests/test_qpr2_dtb_compare.py'
       - 'src/dt/r800.dts'
       - 'build/r800-qpr2-workspace-lock.json'
@@ -33,7 +35,7 @@ jobs:
           command -v dtc
           command -v fdtget
           python3 -m unittest discover -s tests -p test_qpr2_dtb_compare.py -v
-      - name: Compile unmodified Google core kernel and compare board DTBs
+      - name: Build Google baseline, compare DTBs and compile experimental R800 detent object
         run: bash build/r800_qpr2_baseline_build.sh "$RUNNER_TEMP/qpr2-baseline" "$RUNNER_TEMP/qpr2-baseline-report"
       - uses: actions/upload-artifact@v4
         if: always()
