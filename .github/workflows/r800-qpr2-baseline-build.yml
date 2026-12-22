@@ -1,0 +1,36 @@
+name: SM-R800 QPR2 Google core baseline (NON-RELEASE)
+on:
+  push:
+    branches:
+      - development/r800-qpr2-kernel-20261222
+    paths:
+      - 'build/r800_qpr2_baseline_build.sh'
+      - 'build/r800-qpr2-workspace-lock.json'
+      - '.github/workflows/r800-qpr2-baseline-build.yml'
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Install host build prerequisites
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential bc bison flex libssl-dev libelf-dev libncurses-dev gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi lz4
+          df -h "$RUNNER_TEMP"
+          bash -n build/r800_qpr2_baseline_build.sh
+      - name: Compile unmodified Google core kernel
+        run: bash build/r800_qpr2_baseline_build.sh "$RUNNER_TEMP/qpr2-baseline" "$RUNNER_TEMP/qpr2-baseline-report"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qpr2-baseline-evidence
+          path: ${{ runner.temp }}/qpr2-baseline-report/
+          retention-days: 7
+          if-no-files-found: warn
