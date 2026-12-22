@@ -5,6 +5,7 @@ on:
     branches:
       - "development/r800-kernel-source-ci-20261124"
       - "development/r800-display-error-propagation-20261125"
+      - "development/r800-factory-image-inventory-20261221"
     paths:
       - ".github/workflows/r800-kernel-compile-smoke.yml"
       - ".github/workflows/r800-initramfs-smoke.yml"
@@ -140,6 +141,33 @@ jobs:
           test -s "$out/sound/core/pcm_native.o"
           test -s "$out/sound/core/pcm_lib.o"
           test -s "$out/arch/arm64/boot/Image"
+
+      - name: Verify Binder is compiled and linked for R800
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/compiled-kernel"
+          grep -Fx 'CONFIG_ANDROID_BINDER_IPC=y' "$out/.config"
+          grep -Fx 'CONFIG_COMPAT=y' "$out/.config"
+          grep -Fx 'CONFIG_ANDROID_BINDER_DEVICES="binder,hwbinder,vndbinder"' "$out/.config"
+          test -s "$out/drivers/android/binder.o"
+          readelf -h "$out/drivers/android/binder.o" | tee "$RUNNER_TEMP/r800-binder-object-elf.txt"
+          grep -E 'Machine:.*AArch64' "$RUNNER_TEMP/r800-binder-object-elf.txt"
+          readelf -Ws "$out/vmlinux" > "$RUNNER_TEMP/r800-vmlinux-symbols.txt"
+          python3 - "$out" "$RUNNER_TEMP/r800-vmlinux-symbols.txt" <<'PY' | tee "$RUNNER_TEMP/r800-binder-link.json"
+          import hashlib, json, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          names = {line.split()[-1] for line in pathlib.Path(sys.argv[2]).read_text().splitlines()
+                   if len(line.split()) >= 8 and line.split()[3] == "FUNC"
+                   and line.split()[6] != "UND"}
+          required = ("binder_open", "binder_ioctl")
+          missing = [name for name in required if name not in names]
+          report = dict(galwear_commit=__import__("os").environ["GITHUB_SHA"],
+                        required_symbols=list(required), missing_symbols=missing,
+                        binder_object_sha256=hashlib.sha256((root / "drivers/android/binder.o").read_bytes()).hexdigest(),
+                        binder_link_verified=not missing, runtime_tested=False, safe_to_flash=False)
+          print(json.dumps(report, indent=2))
+          raise SystemExit(bool(missing))
+          PY
 
       - name: Verify AArch64 ELF and raw Linux Image header
         id: arm64
@@ -296,6 +324,8 @@ jobs:
             ${{ runner.temp }}/r800-source-preflight.json
             ${{ runner.temp }}/r800-smoke-evidence.txt
             ${{ runner.temp }}/r800-effective-kconfig.json
+            ${{ runner.temp }}/r800-binder-link.json
+            ${{ runner.temp }}/r800-binder-object-elf.txt
             ${{ runner.temp }}/r800-integrated-init/initramfs-evidence.json
             ${{ runner.temp }}/compiled-kernel/embedded-initramfs-gate.json
             ${{ runner.temp }}/compiled-kernel/storage-isolation-evidence.json
