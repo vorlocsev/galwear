@@ -1,0 +1,58 @@
+name: SM-R800 AOSP 15 selective source sync
+on:
+  push:
+    branches:
+      - development/r800-factory-image-inventory-20261221
+    paths:
+      - '.github/workflows/r800-aosp15-selective-sync.yml'
+      - 'build/aosp15-reference.json'
+      - 'build/aosp15-priority-lock.json'
+      - 'build/aosp15-init.sh'
+      - 'build/aosp15-effective-manifest.py'
+permissions:
+  contents: read
+jobs:
+  selective-sync:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Install Repo
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y repo
+      - name: Initialize and synchronize only two projects
+        run: |
+          set -euo pipefail
+          workspace="$(mktemp -d "$RUNNER_TEMP/aosp15.XXXXXX")"
+          bash build/aosp15-init.sh "$workspace"
+          cd "$workspace"
+          repo manifest -o "$RUNNER_TEMP/effective.xml"
+          python3 "$GITHUB_WORKSPACE/build/aosp15-effective-manifest.py" "$RUNNER_TEMP/effective.xml" > "$RUNNER_TEMP/effective-evidence.json"
+          timeout 20m repo sync -c -j2 --fail-fast --no-manifest-update --no-clone-bundle frameworks/native system/libhidl
+          python3 - "$GITHUB_WORKSPACE/build/aosp15-priority-lock.json" <<'PY' | tee "$RUNNER_TEMP/selective-sync.json"
+          import json, pathlib, subprocess, sys
+          lock = json.load(open(sys.argv[1]))["projects"]
+          evidence = []
+          for path in ("frameworks/native", "system/libhidl"):
+              actual = subprocess.check_output(["git", "-C", path, "rev-parse", "HEAD"], text=True).strip()
+              expected = lock["platform/" + path]
+              if actual != expected:
+                  raise SystemExit("revision mismatch: " + path)
+              evidence.append(dict(path=path, head=actual, revision_verified=True))
+          for path in ("frameworks/native/libs/binder/ndk/Android.bp",
+                       "system/libhidl/Android.bp"):
+              if not pathlib.Path(path).is_file():
+                  raise SystemExit("missing source: " + path)
+          print(json.dumps(dict(projects=evidence, selected_checkout_verified=True,
+                                full_source_sync=False, soong_build_verified=False,
+                                safe_to_flash=False), indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aosp15-selective-sync-evidence
+          path: |
+            ${{ runner.temp }}/effective-evidence.json
+            ${{ runner.temp }}/selective-sync.json
+          retention-days: 7
