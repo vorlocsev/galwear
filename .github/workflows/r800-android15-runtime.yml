@@ -1,0 +1,73 @@
+name: SM-R800 Android 15 reference runtime (x86_64 emulator)
+on:
+  push:
+    branches:
+      - development/r800-factory-image-inventory-20261221
+    paths:
+      - 'src/abi_probe/binder_probe.c'
+      - 'src/abi_probe/kernel_ipc_probe.c'
+      - '.github/workflows/r800-android15-runtime.yml'
+permissions:
+  contents: read
+jobs:
+  emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+      - name: Compile reference x86_64 diagnostics
+        run: |
+          set -euo pipefail
+          sdkmanager 'ndk;28.2.13676358'
+          bin="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          for probe in kernel_ipc_probe binder_probe; do
+            "$bin/x86_64-linux-android35-clang" -std=c11 -O2 -Wall -Wextra -Werror "src/abi_probe/$probe.c" -o "$RUNNER_TEMP/$probe"
+            "$bin/llvm-readelf" -h "$RUNNER_TEMP/$probe"
+            sha256sum "$RUNNER_TEMP/$probe"
+          done
+      - name: Enable KVM on disposable runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: |
+            bash -euo pipefail -c '
+              [[ "$(adb shell getprop ro.kernel.qemu | tr -d "\r")" == 1 ]]
+              [[ "$(adb shell getprop ro.build.version.sdk | tr -d "\r")" == 35 ]]
+              [[ "$(adb shell getprop ro.product.cpu.abi | tr -d "\r")" == x86_64 ]]
+              adb shell getprop ro.build.fingerprint > "$RUNNER_TEMP/runtime-fingerprint.txt"
+              adb shell uname -a >> "$RUNNER_TEMP/runtime-fingerprint.txt"
+              adb shell getenforce >> "$RUNNER_TEMP/runtime-fingerprint.txt"
+              for probe in kernel_ipc_probe binder_probe; do
+                adb push "$RUNNER_TEMP/$probe" "/data/local/tmp/galwear-$probe"
+                adb shell chmod 700 "/data/local/tmp/galwear-$probe"
+                rc=0
+                timeout 20s adb shell "/data/local/tmp/galwear-$probe" > "$RUNNER_TEMP/$probe.json" || rc=$?
+                printf "%s\n" "$rc" > "$RUNNER_TEMP/$probe.exit"
+                cat "$RUNNER_TEMP/$probe.json"
+              done
+              python3 -c "import json,pathlib,os; p=pathlib.Path(os.environ[\"RUNNER_TEMP\"]); b=json.loads((p/\"binder_probe.json\").read_text()); assert b[\"pointer_bits\"]==64; n=next(n for n in b[\"nodes\"] if n[\"path\"]==\"/dev/binder\"); assert n[\"matches\"] and n[\"empty_exchange_passed\"], n; assert (p/\"binder_probe.exit\").read_text().strip() in (\"0\",\"1\"); assert (p/\"kernel_ipc_probe.exit\").read_text().strip()==\"0\"; print(\"reference_runtime_baseline_passed=true; r800_runtime_tested=false\")"
+            '
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android15-reference-runtime-evidence
+          path: |
+            ${{ runner.temp }}/runtime-fingerprint.txt
+            ${{ runner.temp }}/kernel_ipc_probe.json
+            ${{ runner.temp }}/binder_probe.json
+            ${{ runner.temp }}/*.exit
+          retention-days: 7
