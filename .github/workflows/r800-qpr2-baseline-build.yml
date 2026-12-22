@@ -58,9 +58,16 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential bc bison flex libssl-dev libelf-dev libncurses-dev gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi lz4 device-tree-compiler
+          sudo apt-get install -y --no-install-recommends build-essential bc bison flex libssl-dev libelf-dev libncurses-dev gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi libc6-dev-armel-cross binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi lz4 device-tree-compiler
           df -h "$RUNNER_TEMP"
           bash -n build/r800_qpr2_baseline_build.sh
+      - name: Preflight ARM32 HWC userspace headers and ABI probe
+        run: |
+          set -euo pipefail
+          dpkg-query -W libc6-dev-armel-cross
+          arm-linux-gnueabi-gcc -std=c11 -Wall -Wextra -Werror -I src/hal -c src/abi_probe/decon_ioctl_layout.c -o "$RUNNER_TEMP/decon-hwc-preflight.o"
+          readelf -h "$RUNNER_TEMP/decon-hwc-preflight.o" | tee "$RUNNER_TEMP/decon-hwc-preflight-elf.txt"
+          grep -Eq 'Machine:[[:space:]]+ARM$' "$RUNNER_TEMP/decon-hwc-preflight-elf.txt"
       - name: Validate DTB comparison with real compiled fixtures
         run: |
           command -v dtc
