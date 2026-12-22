@@ -210,3 +210,42 @@ result = dict(schema=1, driver="zxt_ztm620_ts", object_compiled=True,
 (report/"r800-touch-compile.json").write_text(json.dumps(result, indent=2)+"\n")
 print(json.dumps(result, indent=2))
 PY
+
+# Isolated AMOLED panel compile gate: no shared DSIM/DECON patches, no new Image.
+python3 "$repo/build/r800_qpr2_panel_prepare.py" --kernel "$kernel" \
+    --patch "$repo/src/kernel/r800-wearos.patch" --report "$report/r800-panel-source.json"
+"$kernel/scripts/config" --file "$out/.config" --enable FB --enable EXYNOS_DPU30 \
+    --enable EXYNOS_MIPI_DSIM --enable EXYNOS_COMMON_PANEL
+make -C "$kernel" "${args[@]}" olddefconfig
+for symbol in FB EXYNOS_DPU30 EXYNOS_MIPI_DSIM EXYNOS_COMMON_PANEL; do
+    grep -Fx "CONFIG_$symbol=y" "$out/.config"
+done
+panel_path=drivers/video/fbdev/exynos/dpu30/panels/panel-samsung-s6e36w3x01.o
+make -C "$kernel" "${args[@]}" -j4 "$panel_path"
+panel_obj="$out/$panel_path"
+test -s "$panel_obj"
+readelf -h "$panel_obj" > "$report/r800-panel-elf.txt"
+grep -Eq 'Machine:.*AArch64' "$report/r800-panel-elf.txt"
+readelf -Ws "$panel_obj" > "$report/r800-panel-symbols.txt"
+readelf -Ws "$out/vmlinux" > "$work/qpr2-baseline-vmlinux-symbols.txt"
+python3 - "$panel_obj" "$report" "$out/.config" "$work/qpr2-baseline-vmlinux-symbols.txt" <<'PY'
+import hashlib, json, pathlib, sys
+obj, report, config, baseline_symbols = map(pathlib.Path, sys.argv[1:])
+def entries(path):
+    return [f for line in path.read_text().splitlines()
+            if len(f := line.split()) >= 8 and f[0].endswith(":")]
+symbols = entries(report/"r800-panel-symbols.txt")
+defined = {f[7] for f in symbols if f[6] != "UND"}
+undefined = {f[7] for f in symbols if f[6] == "UND"}
+assert "panel_s6e36w3x01_ops" in defined
+baseline = {f[7] for f in entries(baseline_symbols) if f[6] != "UND"}
+result = dict(schema=1, panel="S6E36W3X01", object_compiled=True,
+    object_sha256=hashlib.sha256(obj.read_bytes()).hexdigest(),
+    effective_config_sha256=hashlib.sha256(config.read_bytes()).hexdigest(),
+    undefined_symbols=sorted(undefined), absent_from_baseline_vmlinux=sorted(undefined-baseline),
+    baseline_symbol_presence_only=True, panel_registered_in_dispatcher=False,
+    linked_into_image=False, panel_power_sequence_verified=False,
+    runtime_verified=False, safe_to_flash=False)
+(report/"r800-panel-compile.json").write_text(json.dumps(result, indent=2)+"\n")
+print(json.dumps(result, indent=2))
+PY
