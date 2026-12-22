@@ -1,0 +1,43 @@
+/* The exact Binder UAPI header is injected by the compiler with -include. */
+#include <stddef.h>
+#include <stdint.h>
+
+__attribute__((used, section(".galwear_binder_abi"), aligned(8)))
+const uint64_t galwear_binder_abi[] = {
+    sizeof(binder_size_t),
+    sizeof(binder_uintptr_t),
+    BINDER_CURRENT_PROTOCOL_VERSION,
+    sizeof(struct binder_version),
+    sizeof(struct binder_write_read),
+    offsetof(struct binder_write_read, write_size),
+    offsetof(struct binder_write_read, write_consumed),
+    offsetof(struct binder_write_read, write_buffer),
+    offsetof(struct binder_write_read, read_size),
+    offsetof(struct binder_write_read, read_consumed),
+    offsetof(struct binder_write_read, read_buffer),
+    sizeof(struct binder_transaction_data),
+    offsetof(struct binder_transaction_data, target),
+    offsetof(struct binder_transaction_data, cookie),
+    offsetof(struct binder_transaction_data, code),
+    offsetof(struct binder_transaction_data, flags),
+    offsetof(struct binder_transaction_data, sender_pid),
+    offsetof(struct binder_transaction_data, sender_euid),
+    offsetof(struct binder_transaction_data, data_size),
+    offsetof(struct binder_transaction_data, offsets_size),
+    offsetof(struct binder_transaction_data, data),
+    sizeof(struct flat_binder_object),
+    offsetof(struct flat_binder_object, cookie),
+    sizeof(struct binder_transaction_data_sg),
+    sizeof(struct binder_ptr_cookie),
+    BINDER_VERSION,
+    BINDER_WRITE_READ,
+    BINDER_SET_MAX_THREADS,
+    BINDER_SET_CONTEXT_MGR,
+    BINDER_SET_CONTEXT_MGR_EXT,
+    BC_TRANSACTION,
+    BC_REPLY,
+    BC_TRANSACTION_SG,
+    BC_REPLY_SG,
+    BR_TRANSACTION,
+    BR_REPLY,
+};
