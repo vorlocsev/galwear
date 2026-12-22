@@ -10,6 +10,8 @@ on:
       - 'build/r800_qpr2_touch_prepare.py'
       - 'build/r800_qpr2_panel_prepare.py'
       - 'build/r800_qpr2_panel_link.py'
+      - 'build/r800_qpr2_fence_prepare.py'
+      - 'tests/test_qpr2_fence_prepare.py'
       - 'tests/test_qpr2_panel_link.py'
       - 'tests/test_qpr2_panel_prepare.py'
       - 'tests/test_qpr2_touch_prepare.py'
@@ -50,7 +52,9 @@ jobs:
         run: python3 -m unittest discover -s tests -p test_qpr2_panel_prepare.py -v
       - name: Test exact-ID panel registration
         run: python3 -m unittest discover -s tests -p test_qpr2_panel_link.py -v
-      - name: Build Google baseline and validate R800 objects and isolated panel linkage
+      - name: Test isolated DECON fence migration
+        run: python3 -m unittest discover -s tests -p test_qpr2_fence_prepare.py -v
+      - name: Build Google baseline and validate R800 objects, panel and fence linkage
         run: bash build/r800_qpr2_baseline_build.sh "$RUNNER_TEMP/qpr2-baseline" "$RUNNER_TEMP/qpr2-baseline-report"
       - uses: actions/upload-artifact@v4
         if: always()
