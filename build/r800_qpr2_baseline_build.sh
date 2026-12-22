@@ -103,3 +103,23 @@ result = dict(schema=1, core_image_compiled=True, vmlinux_aarch64=True,
 (report/"baseline-build.json").write_text(json.dumps(result, indent=2)+"\n")
 print(json.dumps(result, indent=2))
 PY
+
+# Separate DTB gate: keep baseline core evidence even if board DTB compilation fails.
+make -C "$kernel" "${args[@]}" -j4 exynos/r11.dtb
+pixel_dtb="$out/arch/arm64/boot/dts/exynos/r11.dtb"
+test -s "$pixel_dtb"
+# Historical R800 DTS is compiled independently, without altering any source data.
+dtc -I dts -O dtb -o "$out/r800-historical.dtb" "$repo/src/dt/r800.dts" \
+    2>"$report/r800-dtc-diagnostics.txt"
+python3 "$repo/build/r800_qpr2_dtb_compare.py" "$pixel_dtb" "$out/r800-historical.dtb" > "$report/dtb-comparison.json"
+python3 - "$report/dtb-comparison.json" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+for name in ("pixel_watch", "r800"):
+    d = r[name]
+    print(name, d["model"], d["node_count"], d["sha256"])
+for key in ("common_enabled_compatible", "pixel_only_enabled_compatible", "r800_only_enabled_compatible"):
+    print(key, len(r[key]))
+print("R800-only enabled compatible strings:", r["r800_only_enabled_compatible"])
+assert not r["safe_to_flash"]
+PY
