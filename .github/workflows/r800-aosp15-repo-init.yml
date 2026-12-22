@@ -1,0 +1,41 @@
+name: SM-R800 AOSP 15 real Repo Init
+on:
+  push:
+    branches:
+      - development/r800-factory-image-inventory-20261221
+    paths:
+      - 'build/aosp15-init.sh'
+      - 'build/aosp15-reference.json'
+      - 'build/aosp15-manifest-preflight.sh'
+      - '.github/workflows/r800-aosp15-repo-init.yml'
+permissions:
+  contents: read
+jobs:
+  init:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Install distribution Repo launcher
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y repo
+          dpkg-query -W repo
+      - name: Initialize isolated AOSP workspace
+        run: |
+          set -euo pipefail
+          workspace="$(mktemp -d "$RUNNER_TEMP/aosp15.XXXXXX")"
+          bash build/aosp15-init.sh "$workspace" | tee "$RUNNER_TEMP/repo-init-evidence.txt"
+          cd "$workspace"
+          repo version
+          repo manifest -o "$RUNNER_TEMP/repo-effective-manifest.xml"
+          sha256sum "$RUNNER_TEMP/repo-effective-manifest.xml"
+          test ! -d frameworks/native
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aosp15-repo-init-evidence
+          path: |
+            ${{ runner.temp }}/repo-init-evidence.txt
+            ${{ runner.temp }}/repo-effective-manifest.xml
+          retention-days: 7
