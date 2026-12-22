@@ -423,6 +423,8 @@ PY
 # Missing bindings are evidence of a blocker, not permission to power the panel.
 python3 "$repo/build/r800_qpr2_panel_power_dt.py" "$out/r800-historical.dtb" \
     | tee "$report/r800-panel-power-dt.json"
+python3 "$repo/build/r800_qpr2_panel_power_candidates.py" "$out/r800-historical.dtb" \
+    | tee "$report/r800-panel-power-candidates.json"
 python3 "$repo/build/r800_qpr2_panel_power_prepare.py" --kernel "$kernel" \
     --registration-report "$report/r800-panel-registration.json" --report "$report/r800-panel-power-source.json"
 make -C "$kernel" "${args[@]}" -j4 Image
