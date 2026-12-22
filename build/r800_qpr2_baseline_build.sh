@@ -124,6 +124,12 @@ print("R800-only enabled compatible strings:", r["r800_only_enabled_compatible"]
 assert not r["safe_to_flash"]
 PY
 
+# Stock Mali evidence must be collected before modifying kernel sources or config.
+python3 "$repo/build/r800_qpr2_mali_audit.py" --kernel "$kernel" --out "$out" \
+    --config "$report/effective.config" --comparison "$report/dtb-comparison.json" \
+    --pixel-dtb "$pixel_dtb" --r800-dtb "$out/r800-historical.dtb" \
+    | tee "$report/r800-mali-audit.json"
+
 # Separate experimental driver gate. The original Google Image above remains the
 # control; never package or publish a kernel with the historical driver.
 python3 "$repo/build/r800_qpr2_detent_prepare.py" --kernel "$kernel" \
