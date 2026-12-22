@@ -1,0 +1,26 @@
+name: SM-R800 AOSP 15 build tools offline
+on:
+  push:
+    branches:
+      - development/r800-factory-image-inventory-20261221
+    paths:
+      - 'build/aosp15-*'
+      - 'build/test_aosp15*'
+      - 'tools/factory_image/**'
+      - '.github/workflows/r800-aosp15-tools.yml'
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Check shell syntax
+        run: |
+          for f in build/aosp15-*.sh; do bash -n "$f" || exit 1; done
+      - name: Test verifier
+        run: |
+          python3 -m unittest discover -s build -p 'test_aosp15*.py' -v
+          python3 -m py_compile build/aosp15-*.py
