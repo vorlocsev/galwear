@@ -175,6 +175,31 @@ jobs:
           raise SystemExit(bool(missing))
           PY
 
+      - name: Verify linked UClamp and cgroup v2 freezer implementation
+        if: env.ANDROID15_KCONFIG == 'true'
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/compiled-kernel"
+          grep -Fx 'CONFIG_UCLAMP_TASK=y' "$out/.config"
+          grep -Fx 'CONFIG_UCLAMP_TASK_GROUP=y' "$out/.config"
+          test -s "$out/kernel/sched/core.o"
+          test -s "$out/kernel/cgroup/freezer.o"
+          python3 - "$RUNNER_TEMP/r800-vmlinux-symbols.txt" <<'PY' | tee "$RUNNER_TEMP/r800-scheduler-link.json"
+          import json, pathlib, sys
+          symbols = {}
+          for line in pathlib.Path(sys.argv[1]).read_text().splitlines():
+              fields = line.split()
+              if len(fields) >= 8 and fields[6] != "UND":
+                  symbols.setdefault(fields[7], set()).add(fields[3])
+          checks = {
+              "cgroup_freeze_function": "FUNC" in symbols.get("cgroup_freeze", set()),
+              "sched_uclamp_used_key": "OBJECT" in symbols.get("sched_uclamp_used", set()),
+          }
+          print(json.dumps(dict(checks=checks, linked=all(checks.values()),
+                                runtime_verified=False, safe_to_flash=False), indent=2))
+          raise SystemExit(not all(checks.values()))
+          PY
+
       - name: Verify AArch64 ELF and raw Linux Image header
         id: arm64
         run: |
@@ -350,6 +375,7 @@ jobs:
             ${{ runner.temp }}/r800-smoke-evidence.txt
             ${{ runner.temp }}/r800-effective-kconfig.json
             ${{ runner.temp }}/r800-binder-link.json
+            ${{ runner.temp }}/r800-scheduler-link.json
             ${{ runner.temp }}/r800-binder-object-elf.txt
             ${{ runner.temp }}/r800-integrated-init/initramfs-evidence.json
             ${{ runner.temp }}/compiled-kernel/embedded-initramfs-gate.json
