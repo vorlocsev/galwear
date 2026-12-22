@@ -9,7 +9,8 @@ import struct
 import subprocess
 
 def get(dtb, *args):
-    return subprocess.check_output(["fdtget", *args[:1], str(dtb), *args[1:]],
+    n = 2 if args[0] == "-t" else 1
+    return subprocess.check_output(["fdtget", *args[:n], str(dtb), *args[n:]],
                                    text=True, timeout=10).strip()
 
 def inspect(dtb):
