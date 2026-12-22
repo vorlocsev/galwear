@@ -1,0 +1,52 @@
+name: SM-R800 Android 15 ARM64 translation experiment
+on:
+  push:
+    branches:
+      - development/r800-factory-image-inventory-20261221
+    paths:
+      - 'build/aosp15-arm64-translation-probe.sh'
+      - 'src/abi_probe/binder_service_ping.c'
+      - '.github/workflows/r800-android15-arm64-translation.yml'
+permissions:
+  contents: read
+jobs:
+  translation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+      - name: Compile ARM64 diagnostic client
+        run: |
+          set -euo pipefail
+          bash -n build/aosp15-arm64-translation-probe.sh
+          sdkmanager 'ndk;28.2.13676358'
+          bin="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          "$bin/aarch64-linux-android35-clang" -std=c11 -O2 -Wall -Wextra -Werror src/abi_probe/binder_service_ping.c -lbinder_ndk -ldl -o "$RUNNER_TEMP/arm64-ping"
+          "$bin/llvm-readelf" -h -l -d "$RUNNER_TEMP/arm64-ping" | tee "$RUNNER_TEMP/arm64-translation-elf.txt"
+          grep -E 'Machine:.*AArch64' "$RUNNER_TEMP/arm64-translation-elf.txt"
+          sha256sum "$RUNNER_TEMP/arm64-ping"
+      - name: Enable KVM on disposable runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash build/aosp15-arm64-translation-probe.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: arm64-translation-evidence-only
+          path: ${{ runner.temp }}/arm64-translation*
+          retention-days: 7
