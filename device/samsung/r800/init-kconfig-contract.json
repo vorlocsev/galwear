@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "source_review": {
+    "run_id": 50967712602,
+    "head": "0fe12637b1e3a3c47779601595a00da5cda96ab3",
+    "system_core": "fc7bc8c4bfb4c6095e34ea784509dae56f25b486"
+  },
+  "first_stage_builtin": [
+    "TMPFS",
+    "UNIX98_PTYS",
+    "PROC_FS",
+    "SYSFS",
+    "SECURITY_SELINUX"
+  ],
+  "second_stage_review": [
+    "CGROUPS",
+    "MEMCG",
+    "CPUSETS",
+    "CGROUP_CPUACCT",
+    "CGROUP_SCHED",
+    "CGROUP_FREEZER",
+    "CGROUP_PIDS",
+    "CGROUP_DEVICE",
+    "CGROUP_BPF",
+    "BPF_SYSCALL",
+    "SECCOMP_FILTER"
+  ],
+  "storage_candidates": [
+    "EXT4_FS",
+    "EROFS_FS",
+    "BLK_DEV_DM",
+    "DM_VERITY",
+    "DM_VERITY_AVB",
+    "DM_CRYPT",
+    "EXT4_ENCRYPTION"
+  ],
+  "unresolved": [
+    "Exact retail PIT and partition capacities",
+    "Pixel Watch image inventory and filesystem types",
+    "R800 fstab source and AVB trust chain",
+    "SELinux policy compatibility",
+    "Effective cgroup controller requirements from pinned libprocessgroup sources"
+  ],
+  "source_review_only": true,
+  "android_init_runtime_verified": false,
+  "safe_to_flash": false
+}
