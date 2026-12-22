@@ -152,3 +152,32 @@ result = dict(schema=1, driver="tizen_detent", object_compiled=True,
 (report/"r800-detent-compile.json").write_text(json.dumps(result, indent=2)+"\n")
 print(json.dumps(result, indent=2))
 PY
+
+# Compile the resource-managed replacement separately; retain historical object evidence.
+cc -std=c99 -Wall -Wextra -Werror "$repo/tests/qpr2_detent_state_test.c" -o "$work/detent-state-test"
+"$work/detent-state-test"
+cp "$repo/src/kernel/qpr2/tizen_detent.c" "$kernel/drivers/input/misc/tizen_detent.c"
+cp "$repo/src/kernel/qpr2/detent_state.h" "$kernel/drivers/input/misc/detent_state.h"
+rm -- "$obj"
+make -C "$kernel" "${args[@]}" -j4 drivers/input/misc/tizen_detent.o
+test -s "$obj"
+readelf -h "$obj" > "$report/r800-detent-managed-elf.txt"
+grep -Eq 'Machine:.*AArch64' "$report/r800-detent-managed-elf.txt"
+readelf -Ws "$obj" > "$report/r800-detent-managed-symbols.txt"
+python3 - "$obj" "$report" "$repo/src/kernel/qpr2" <<'PY'
+import hashlib, json, pathlib, sys
+obj, report, sources = map(pathlib.Path, sys.argv[1:])
+symbols = (report/"r800-detent-managed-symbols.txt").read_text().splitlines()
+defined = {f[7] for line in symbols if len(f := line.split()) >= 8 and f[6] != "UND"}
+required = {"hall_sensor_probe", "hall_sensor_detect_handler", "hall_sensor_remove"}
+assert required <= defined, sorted(required - defined)
+result = dict(schema=1, driver="tizen_detent_managed", object_compiled=True,
+    state_host_tests_passed=True,
+    source_sha256={p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                   for p in (sources/"tizen_detent.c", sources/"detent_state.h")},
+    object_sha256=hashlib.sha256(obj.read_bytes()).hexdigest(),
+    linked_into_image=False, suspend_wake_enabled=False,
+    runtime_verified=False, safe_to_flash=False)
+(report/"r800-detent-managed-compile.json").write_text(json.dumps(result, indent=2)+"\n")
+print(json.dumps(result, indent=2))
+PY
