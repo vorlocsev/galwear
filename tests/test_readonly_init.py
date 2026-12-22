@@ -20,12 +20,32 @@ class ReadonlyInitTests(unittest.TestCase):
     def setUp(self):
         self.src = SRC.read_text(encoding="utf-8")
 
-    def test_only_console_write_and_nanosleep_syscalls(self):
-        # The two hard-coded AArch64 x8 syscall numbers. No open/mount/ioctl.
+    def test_only_console_and_local_ipc_syscalls(self):
+        # Direct wrappers: stdout write and nanosleep.
         numbers = [int(x) for x in re.findall(
             r'register\s+s64\s+x8\s+asm\("x8"\)\s*=\s*(\d+)\s*;', self.src)]
         self.assertEqual(numbers, [64, 101])
-        self.assertEqual(self.src.count('asm volatile("svc #0"'), 2)
+        self.assertEqual(self.src.count('asm volatile("svc #0"'), 3)
+        self.assertEqual(self.src.count('asm("x8")'), 3)
+        # Reject any variable syscall number at a call site, and pin arguments
+        # of the anonymous-memory and process-local IPC operations.
+        calls = re.findall(r'\bsyscall4\(([^()]*(?:\([^()]*\)[^()]*)*)\)', self.src)
+        calls = [re.sub(r'\s+', '', call) for call in calls]
+        self.assertEqual(calls, [
+            "s64number,s64a,s64b,s64c,s64d",
+            "279,(s64)name,3,0,0",
+            "46,fd,4096,0,0",
+            "25,fd,1033,6,0",
+            "25,fd,1034,0,0",
+            "57,fd,0,0,0",
+            "19,1,02004000,0,0",
+            "63,fd,(s64)&value,sizeof(value),0",
+            "57,fd,0,0,0",
+            "98,(s64)&word,128,0,0",
+            "98,(s64)&word,129,1,0",
+        ])
+        self.assertEqual(self.src.count("syscall4("), len(calls))
+        self.assertIn('register s64 x8 asm("x8") = number;', self.src)
 
     def test_no_e_mmc_or_factory_partition_paths(self):
         for token in ("mmcblk", "/data/", "/dev/block/", "CSA", "EFS", "CM.bin",
