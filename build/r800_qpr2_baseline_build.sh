@@ -123,3 +123,32 @@ for key in ("common_enabled_compatible", "pixel_only_enabled_compatible", "r800_
 print("R800-only enabled compatible strings:", r["r800_only_enabled_compatible"])
 assert not r["safe_to_flash"]
 PY
+
+# Separate experimental driver gate. The original Google Image above remains the
+# control; never package or publish a kernel with the historical driver.
+python3 "$repo/build/r800_qpr2_detent_prepare.py" --kernel "$kernel" \
+    --patch "$repo/src/kernel/r800-wearos.patch" --report "$report/r800-detent-source.json"
+"$kernel/scripts/config" --file "$out/.config" --enable INPUT_MISC --enable INPUT_TIZEN_DETENT
+make -C "$kernel" "${args[@]}" olddefconfig
+grep -Fx CONFIG_INPUT_TIZEN_DETENT=y "$out/.config"
+make -C "$kernel" "${args[@]}" -j4 drivers/input/misc/tizen_detent.o
+obj="$out/drivers/input/misc/tizen_detent.o"
+test -s "$obj"
+readelf -h "$obj" > "$report/r800-detent-elf.txt"
+grep -Eq 'Machine:.*AArch64' "$report/r800-detent-elf.txt"
+readelf -Ws "$obj" > "$report/r800-detent-symbols.txt"
+python3 - "$obj" "$report" "$out/.config" <<'PY'
+import hashlib, json, pathlib, sys
+obj, report, config = map(pathlib.Path, sys.argv[1:])
+symbols = (report/"r800-detent-symbols.txt").read_text().splitlines()
+defined = {f[7] for line in symbols if len(f := line.split()) >= 8 and f[6] != "UND"}
+required = {"hall_sensor_probe", "hall_sensor_detect_handler"}
+assert required <= defined, sorted(required - defined)
+result = dict(schema=1, driver="tizen_detent", object_compiled=True,
+    object_sha256=hashlib.sha256(obj.read_bytes()).hexdigest(),
+    effective_config_sha256=hashlib.sha256(config.read_bytes()).hexdigest(),
+    defined_symbols=sorted(required), linked_into_image=False,
+    runtime_verified=False, safe_to_flash=False)
+(report/"r800-detent-compile.json").write_text(json.dumps(result, indent=2)+"\n")
+print(json.dumps(result, indent=2))
+PY
