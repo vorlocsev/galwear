@@ -1691,6 +1691,398 @@
           "git_blob": "d63fe4ae07bd6024cf09e982e95ded19baf81e18"
         }
       ]
+    },
+    {
+      "path": "external/aac",
+      "commit": "e54365361535b070c2db7374cec45c159c7d0e7a",
+      "definitions": [
+        {
+          "module": "libFraunhoferAAC",
+          "path": "Android.bp",
+          "git_blob": "6060256ff5b98570756f51aa390529605e7dcb88"
+        }
+      ]
+    },
+    {
+      "path": "external/sandboxed-api",
+      "commit": "ec63e07ab9515d95e79c211197c445ef84cefa6a",
+      "definitions": [
+        {
+          "module": "sandboxed_api_sandbox2",
+          "path": "Android.bp",
+          "git_blob": "982c851feac149aa0e5c484ccba33f767bdbf557"
+        }
+      ]
+    },
+    {
+      "path": "external/zucchini",
+      "commit": "a03ca8b91e029cd15055c20c78c2e087c84792e4",
+      "definitions": [
+        {
+          "module": "libzucchini",
+          "path": "Android.bp",
+          "git_blob": "254a3d480be9858518a6f070baa376b760e9171f"
+        }
+      ]
+    },
+    {
+      "path": "external/liblc3",
+      "commit": "49fe348c0058011ee60b6957cdd9d52742df84bc",
+      "definitions": [
+        {
+          "module": "liblc3",
+          "path": "Android.bp",
+          "git_blob": "40477531c47bd4714d9fcc805cfddf69f5469ca9"
+        }
+      ]
+    },
+    {
+      "path": "external/regex-re2",
+      "commit": "ccdc9c3e24c519bfa4832a66aa2e83a52c19f295",
+      "definitions": [
+        {
+          "module": "libregex_re2",
+          "path": "Android.bp",
+          "git_blob": "15b8abf4fbf10b90573098675b97b4e94f360424"
+        }
+      ]
+    },
+    {
+      "path": "external/cn-cbor",
+      "commit": "254b1274ba1d768fbd68f5671e61c44001b5d4a8",
+      "definitions": [
+        {
+          "module": "libcn-cbor",
+          "path": "Android.bp",
+          "git_blob": "72b92699404970918012c6b6565bb3a66dd6acff"
+        }
+      ]
+    },
+    {
+      "path": "external/libldac",
+      "commit": "aef9bcd9217ad2365ebc8e70efaf94b64e04df14",
+      "definitions": [
+        {
+          "module": "libldacBT_abr",
+          "path": "Android.bp",
+          "git_blob": "3ce7a9d9a836dd4a80d0f5e8a6d93ee6a5ac4507"
+        },
+        {
+          "module": "libldacBT_enc",
+          "path": "Android.bp",
+          "git_blob": "3ce7a9d9a836dd4a80d0f5e8a6d93ee6a5ac4507"
+        }
+      ]
+    },
+    {
+      "path": "external/python/portpicker",
+      "commit": "ed8dd239218d2458b037dc1bbac155d6383f831b",
+      "definitions": [
+        {
+          "module": "py-portpicker",
+          "path": "src/Android.bp",
+          "git_blob": "5c1e52375717316ed80d8721cdc11edd27589709"
+        }
+      ]
+    },
+    {
+      "path": "external/python/setuptools",
+      "commit": "782835ffa5c6590cb65df67bf62dae5ba0c92773",
+      "definitions": [
+        {
+          "module": "py-setuptools",
+          "path": "Android.bp",
+          "git_blob": "d5d02298cca84d642c7efd15ad1f047d164f1502"
+        }
+      ]
+    },
+    {
+      "path": "external/tpm2-tss",
+      "commit": "758e9fba6fc9adbf15340f70c73baee7b168b1c9",
+      "definitions": [
+        {
+          "module": "tpm2-tss2-esys",
+          "path": "Android.bp",
+          "git_blob": "b35ded7b7874aab5b1b729a4b5c0c75e025c588b"
+        },
+        {
+          "module": "tpm2-tss2-mu",
+          "path": "Android.bp",
+          "git_blob": "b35ded7b7874aab5b1b729a4b5c0c75e025c588b"
+        },
+        {
+          "module": "tpm2-tss2-rc",
+          "path": "Android.bp",
+          "git_blob": "b35ded7b7874aab5b1b729a4b5c0c75e025c588b"
+        },
+        {
+          "module": "tpm2-tss2-tcti",
+          "path": "Android.bp",
+          "git_blob": "b35ded7b7874aab5b1b729a4b5c0c75e025c588b"
+        }
+      ]
+    },
+    {
+      "path": "tools/asuite",
+      "commit": "c2e18aaa1096c836b086f94603d04f4eb9cf37f5",
+      "definitions": [
+        {
+          "module": "asuite_cc_client",
+          "path": "atest/Android.bp",
+          "git_blob": "c5fda1f800b12f0f28e1cf8e8894c3f2ca4648a4"
+        }
+      ]
+    },
+    {
+      "path": "external/dynamic_depth",
+      "commit": "a62be0856e8e1158f43b03e41bbad10f4d005fde",
+      "definitions": [
+        {
+          "module": "libdynamic_depth-public_headers",
+          "path": "Android.bp",
+          "git_blob": "b1eda201da64525574330125180bcadcb543b3a4"
+        },
+        {
+          "module": "libdynamic_depth-internal_headers",
+          "path": "Android.bp",
+          "git_blob": "b1eda201da64525574330125180bcadcb543b3a4"
+        },
+        {
+          "module": "libdynamic_depth",
+          "path": "Android.bp",
+          "git_blob": "b1eda201da64525574330125180bcadcb543b3a4"
+        }
+      ]
+    },
+    {
+      "path": "external/flac",
+      "commit": "600f14f40d737144c998e2ec7a483122d3776fbc",
+      "definitions": [
+        {
+          "module": "libFLAC",
+          "path": "src/libFLAC/Android.bp",
+          "git_blob": "a08fae0dedea81d91bc7fe6435fff737f3131bb1"
+        }
+      ]
+    },
+    {
+      "path": "external/openscreen",
+      "commit": "3f982cf4871df8771c9d4abe6e9a6f8d829b2736",
+      "definitions": [
+        {
+          "module": "libopenscreen-platform-impl",
+          "path": "Android.bp",
+          "git_blob": "cef50828ca125f5ca141203847abc7c5cc56bcc1"
+        },
+        {
+          "module": "libopenscreen-discovery",
+          "path": "Android.bp",
+          "git_blob": "cef50828ca125f5ca141203847abc7c5cc56bcc1"
+        }
+      ]
+    },
+    {
+      "path": "external/python/watchdog",
+      "commit": "978bd319321584c48b119726e24003acef5f745e",
+      "definitions": [
+        {
+          "module": "watchdog",
+          "path": "src/watchdog/Android.bp",
+          "git_blob": "b00c72bef4429441d2827256aa0d11d78a67b9f7"
+        }
+      ]
+    },
+    {
+      "path": "external/apache-commons-compress",
+      "commit": "ba8755cb0ae00084b4d58129cd522613d3299f27",
+      "definitions": [
+        {
+          "module": "apache-commons-compress",
+          "path": "Android.bp",
+          "git_blob": "5aa121f83576b1ad17ddeaab6845f168343bc2f5"
+        }
+      ]
+    },
+    {
+      "path": "external/google-breakpad",
+      "commit": "9712c20fc9bbfbac4935993a2ca0b3958c5adad2",
+      "definitions": [
+        {
+          "module": "breakpad_client",
+          "path": "Android.bp",
+          "git_blob": "fa6177a8cc52fd64c2d492c2eaaecf83550515c0"
+        }
+      ]
+    },
+    {
+      "path": "external/libnl",
+      "commit": "4dc78e53d49367fa8e61b07018507c90983a077d",
+      "definitions": [
+        {
+          "module": "libnl",
+          "path": "Android.bp",
+          "git_blob": "9f8e3ee24fb2c5392e5d59bdf37a938783fa458e"
+        }
+      ]
+    },
+    {
+      "path": "external/python/markupsafe",
+      "commit": "bfc17ff56d4ca56d002a2be59311ecd0614da3e4",
+      "definitions": [
+        {
+          "module": "py-markupsafe",
+          "path": "src/Android.bp",
+          "git_blob": "e03c7ac9e8c47095fafa07588de19e46d24cba44"
+        }
+      ]
+    },
+    {
+      "path": "external/python/pyserial",
+      "commit": "bee1c61bcc963e883cbdae3badcf874bbd36d2d8",
+      "definitions": [
+        {
+          "module": "pyserial",
+          "path": "serial/Android.bp",
+          "git_blob": "dc32fb3a5d79eceed946120d823437e5a018a8c8"
+        }
+      ]
+    },
+    {
+      "path": "external/scrypt",
+      "commit": "cd192fa97f712aaa0b7692ec7c6cc9c7ad6c8620",
+      "definitions": [
+        {
+          "module": "libscrypt_static",
+          "path": "Android.bp",
+          "git_blob": "ae10e2388ccca73a6d21ca9a204b2fbfd11d1502"
+        }
+      ]
+    },
+    {
+      "path": "external/curl",
+      "commit": "6236dae45794135f37c4eb022389c904c8b0090d",
+      "definitions": [
+        {
+          "module": "libcurl",
+          "path": "Android.bp",
+          "git_blob": "054e3dd18d7dab380a5d103c2c196dd1135532bc"
+        }
+      ]
+    },
+    {
+      "path": "external/mdnsresponder",
+      "commit": "48a54d368dc4fa860885eef7b70b6c53499e7c25",
+      "definitions": [
+        {
+          "module": "libmdnssd",
+          "path": "Android.bp",
+          "git_blob": "46dab6b801d5f8d3e38cfabc5ab0e9c42610da6e"
+        }
+      ]
+    },
+    {
+      "path": "external/scudo",
+      "commit": "76559068c068bd27e82aff38fac3bfc865233bca",
+      "definitions": [
+        {
+          "module": "libscudo",
+          "path": "Android.bp",
+          "git_blob": "ce57fa591bb189e93c2726beb3dbbb4e84e9fd13"
+        }
+      ]
+    },
+    {
+      "path": "packages/modules/ConfigInfrastructure",
+      "commit": "2b856aedab46c4d2a519a4774c92ad53aa5031bb",
+      "definitions": [
+        {
+          "module": "libaconfigd_protos_rust",
+          "path": "aconfigd/proto/Android.bp",
+          "git_blob": "61c3b204fec8518f0df1b8e47c555e6905a94217"
+        }
+      ]
+    },
+    {
+      "path": "external/bazelbuild-remote-apis",
+      "commit": "ae21b2b400d1606a797985382019aea74177085c",
+      "definitions": [
+        {
+          "module": "remote-execution-java-grpc",
+          "path": "build/bazel/remote/execution/v2/Android.bp",
+          "git_blob": "a9893a27814b8747e495d4f7eeb5738204293d23"
+        },
+        {
+          "module": "remote-execution-java-proto",
+          "path": "build/bazel/remote/execution/v2/Android.bp",
+          "git_blob": "a9893a27814b8747e495d4f7eeb5738204293d23"
+        }
+      ]
+    },
+    {
+      "path": "external/libexif",
+      "commit": "735d6239c16e246968a03ef6e2db00d67bad6cdc",
+      "definitions": [
+        {
+          "module": "libexif",
+          "path": "Android.bp",
+          "git_blob": "27b0895ca35d7a800cf1a58c2351363fbae4e9cf"
+        }
+      ]
+    },
+    {
+      "path": "external/ms-tpm-20-ref",
+      "commit": "5c591343844d1f9da7da26467c4bf7efc8a7a413",
+      "definitions": [
+        {
+          "module": "ms-tpm-20-ref-lib",
+          "path": "Android.bp",
+          "git_blob": "c38ede43fbff5f1a375799481ffa0a17e96b7c4d"
+        }
+      ]
+    },
+    {
+      "path": "external/python/timeout-decorator",
+      "commit": "750c37cb48b76444c8fba410aaea44d4f45365de",
+      "definitions": [
+        {
+          "module": "py-timeout-decorator",
+          "path": "timeout_decorator/Android.bp",
+          "git_blob": "05d30e20be70f0c84d25bdbe82b00bc2c9cf9989"
+        }
+      ]
+    },
+    {
+      "path": "external/cpu_features",
+      "commit": "eca53ba6d2e951e174b64682eaf56a36b8204c89",
+      "definitions": [
+        {
+          "module": "libcpu_features",
+          "path": "Android.bp",
+          "git_blob": "57e3804f7ea46625c1b467beef306a23fceffa99"
+        }
+      ]
+    },
+    {
+      "path": "external/python/bumble",
+      "commit": "dc2dae60d6a837b1863e6dc513f73152dd5f1865",
+      "definitions": [
+        {
+          "module": "bumble",
+          "path": "Android.bp",
+          "git_blob": "c5a7c8c7598152557651a9f202fde2c4e52b0609"
+        }
+      ]
+    },
+    {
+      "path": "external/vulkan-headers",
+      "commit": "902771965e4c6d39c75c62130a6a330c08b024db",
+      "definitions": [
+        {
+          "module": "vulkan_headers",
+          "path": "Android.bp",
+          "git_blob": "cfb8cce9a0520d566119dbbf80e265339f8bdc4f"
+        }
+      ]
     }
   ],
   "full_manifest_synced": false,
