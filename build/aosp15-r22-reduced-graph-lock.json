@@ -864,6 +864,17 @@
       ]
     },
     {
+      "path": "external/aws-crt-java",
+      "commit": "3c7ae9de214676c52d19f01067dc1a404272dc11",
+      "definitions": [
+        {
+          "module": "aws-crt-java",
+          "path": "Android.bp",
+          "git_blob": "fc843ae5e37421859da6bf2c33202a70b5857b48"
+        }
+      ]
+    },
+    {
       "path": "prebuilts/clang/host/linux-x86",
       "commit": "96266255abde668f1bf100bf2c47363b96b7a21e"
     }
@@ -872,12 +883,13 @@
   "graph_verified": false,
   "safe_to_flash": false,
   "latest_graph_evidence": {
-    "run": 51210380677,
-    "head": "77506c8cb28777df6281283be14b6ace8f25a722",
-    "checked_out_projects": 208,
+    "run": 51234476391,
+    "head": "e711a28527e6d8d029fad5c9c3ec11fe47b09a67",
+    "checked_out_projects": 210,
     "undefined_modules": [
-      "jackson-core",
-      "slf4j-api"
+      "aws-crt-java",
+      "google-api-common",
+      "proto-google-common-protos"
     ],
     "graph_exit": 1
   }
