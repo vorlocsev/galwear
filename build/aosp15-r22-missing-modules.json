@@ -2,7 +2,6 @@
   "run": 51360313348,
   "head": "3116044c355b4f015ea0bc3b34d549729ac1a158",
   "modules": [
-    "([^",
     "EddParser.py",
     "PFWScriptGenerator.py",
     "absl-py",
