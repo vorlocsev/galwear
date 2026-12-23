@@ -60,7 +60,7 @@ def main(root):
     assert manifest.find("default").get("revision") == tag
     projects = {p.get("path",p.get("name")):p for p in manifest.findall("project")}
     entries = lock["projects"]
-    assert len(entries)==212 and len({e["path"] for e in entries})==212
+    assert len(entries)==213 and len({e["path"] for e in entries})==213
     rows = []
     for entry in entries:
         path, expected = entry["path"], entry["commit"]
