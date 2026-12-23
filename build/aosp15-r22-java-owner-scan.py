@@ -30,8 +30,9 @@ def main(root):
         raise ValueError('Manifest blob mismatch')
     manifest = ET.fromstring(raw)
     mapping = {p.get('path',p.get('name')):p.get('name') for p in manifest.findall('project')}
+    candidates = sorted(set(PROJECTS) | {p.get('path',p.get('name')) for p in manifest.findall('project') if 'tradefed' in p.get('groups','').split(',') and p.get('path','').startswith(('external/','tools/'))})
     results = []
-    for i, project in enumerate(PROJECTS):
+    for i, project in enumerate(candidates):
         dest = root/str(i)
         dest.mkdir()
         git(dest,"init","-q")
@@ -55,4 +56,7 @@ def main(root):
 if __name__=="__main__":
     if len(sys.argv)!=3:
         raise SystemExit("usage: scan.py <new-scratch> <report>")
-    Path(sys.argv[2]).write_text(json.dumps(main(Path(sys.argv[1])),indent=2)+"\n")
+    report = main(Path(sys.argv[1]))
+    Path(sys.argv[2]).write_text(json.dumps(report,indent=2)+"\n")
+    if report['missing']:
+        raise SystemExit('Unresolved modules: '+', '.join(report['missing']))
