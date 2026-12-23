@@ -893,6 +893,17 @@
           "git_blob": "3b4d0690778061f1046a1a3e7b0a3237632125e7"
         }
       ]
+    },
+    {
+      "path": "external/aws-eventstream-java",
+      "commit": "3990ee4244bcecb5cb057ac1935381dd16da2e31",
+      "definitions": [
+        {
+          "module": "aws-eventstream-java",
+          "path": "Android.bp",
+          "git_blob": "1d5c52660cdd118e4b9b05be193d1d291678b29a"
+        }
+      ]
     }
   ],
   "full_manifest_synced": false,
