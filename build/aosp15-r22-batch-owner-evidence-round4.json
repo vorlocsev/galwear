@@ -1,0 +1,35 @@
+{
+  "run": 51439999010,
+  "head": "50f1129a35527e0c47f7b5b44e277c46b5b6f100",
+  "projects": [
+    {
+      "project": "external/libdivsufsort",
+      "revision": "30b9430b2d8672faf9045aa522d63599a84e8e49",
+      "scanned": 1,
+      "matches": [
+        {
+          "module": "libdivsufsort",
+          "path": "Android.bp",
+          "git_blob": "44c637d84c2f8f51250c7e76f284c4fb1210446d"
+        },
+        {
+          "module": "libdivsufsort64",
+          "path": "Android.bp",
+          "git_blob": "44c637d84c2f8f51250c7e76f284c4fb1210446d"
+        }
+      ]
+    },
+    {
+      "project": "external/bzip2",
+      "revision": "0ac9a9daea5cce2e775d5da949508593e2ee9206",
+      "scanned": 1,
+      "matches": [
+        {
+          "module": "libbz",
+          "path": "Android.bp",
+          "git_blob": "d63fe4ae07bd6024cf09e982e95ded19baf81e18"
+        }
+      ]
+    }
+  ]
+}
