@@ -14,6 +14,7 @@ on:
       - 'build/r800_qpr2_hwc_soong_verify.py'
       - 'tests/test_qpr2_hwc_soong_verify.py'
       - 'build/aosp15-kms-owner-audit.py'
+      - 'build/aosp15-kms-owners-lock.json'
       - 'tests/test_qpr2_hwc_soong_stage.py'
       - 'src/hal/Android.bp'
       - 'build/aosp15-priority-lock.json'
