@@ -5,6 +5,9 @@ on:
       - development/r800-qpr2-kernel-20261222
     paths:
       - 'build/r800_qpr2_composer_preflight.py'
+      - 'build/r800_qpr2_composer_matrix.py'
+      - 'tests/test_qpr2_composer_matrix.py'
+      - 'device/samsung/r800/experiments/composer/manifest-candidate.xml'
       - 'build/r800_qpr2_hwc_api35.sh'
       - 'build/aosp15-priority-lock.json'
       - 'src/hal/hwcomposer_r800.c'
@@ -32,7 +35,7 @@ jobs:
             git -C "$dir" fetch --depth=1 --filter=blob:none --no-tags origin refs/tags/android-15.0.0_r1
             if [[ "$project" == hardware/interfaces ]]; then
               expected=488942f82bd1bc9ad1cb65a02c71421dc3a6a3d6
-              git -C "$dir" sparse-checkout set --cone graphics/composer
+              git -C "$dir" sparse-checkout set --cone graphics/composer compatibility_matrices
             else
               expected=f7274fca5e36082674740bc6c976f73c4578d009
               git -C "$dir" sparse-checkout set --cone services/surfaceflinger/DisplayHardware
@@ -40,6 +43,12 @@ jobs:
             test "$(git -C "$dir" rev-parse 'FETCH_HEAD^{commit}')" = "$expected"
             git -C "$dir" checkout --detach "$expected"
           done
+      - name: Test Composer matrix candidate
+        run: python3 -m unittest discover -s tests -p test_qpr2_composer_matrix.py -v
+      - name: Audit actual Android 15 framework Composer matrices
+        run: |
+          set -euo pipefail
+          python3 build/r800_qpr2_composer_matrix.py device/samsung/r800/experiments/composer/manifest-candidate.xml "$RUNNER_TEMP/interfaces/compatibility_matrices" | tee "$RUNNER_TEMP/composer-matrix.json"
       - name: Audit Composer source and service candidates
         run: |
           set -euo pipefail
@@ -47,7 +56,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: composer-source-metadata
-          path: ${{ runner.temp }}/composer-source.json
+          path: |
+            ${{ runner.temp }}/composer-source.json
+            ${{ runner.temp }}/composer-matrix.json
           retention-days: 7
           if-no-files-found: error
   hwc-api35:
