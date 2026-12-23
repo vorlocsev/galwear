@@ -1,0 +1,31 @@
+// NON-RELEASE: explicit compilation target, not a product package.
+// No init_rc, vintf_fragments, or service registration.
+cc_library_shared {
+    name: "galwear_r800_hwc_compile_probe",
+    stem: "hwcomposer.r800",
+    vendor: true,
+    compile_multilib: "32",
+    arch: {
+        arm: {
+            cflags: ["-mfpu=neon"],
+        },
+        x86: {
+            enabled: false,
+        },
+        x86_64: {
+            enabled: false,
+        },
+        arm64: {
+            enabled: false,
+        },
+    },
+    srcs: ["hwcomposer_r800.c"],
+    local_include_dirs: ["include"],
+    shared_libs: ["liblog", "libdl", "libm"],
+    c_std: "gnu11",
+    cflags: [
+        "-Werror=implicit-function-declaration",
+        "-Werror=incompatible-pointer-types",
+    ],
+    installable: false,
+}
