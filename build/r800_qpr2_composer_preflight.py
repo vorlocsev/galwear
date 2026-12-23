@@ -43,7 +43,37 @@ def inspect(root, native, lock):
                     sha256=hashlib.sha256(data).hexdigest(), markers=found, modules=modules)
     loader_candidates = sorted(k for k,v in evidence.items()
         if "HWC2On1Adapter" in v["markers"] and "hw_get_module" in v["markers"])
-    return dict(schema=1, source_revisions=results,
+    # Keep narrow line-numbered evidence for loader dispatch and service
+    # discovery, rather than treating a filename or marker as compatibility.
+    targets = {
+        "loader_2_1": graphics/"2.1/utils/passthrough/include/composer-passthrough/2.1/HwcLoader.h",
+        "loader_2_4": graphics/"2.4/utils/passthrough/include/composer-passthrough/2.4/HwcLoader.h",
+        "service_2_1": graphics/"2.1/default/service.cpp",
+        "service_2_4": graphics/"2.4/default/service.cpp",
+        "hidl_client": sf/"HidlComposerHal.cpp",
+        "aidl_client": sf/"AidlComposerHal.cpp",
+        "client_selector": sf/"ComposerHal.cpp",
+    }
+    patterns = re.compile(r"HWC2On1Adapter|hw_get_module|HWC_DEVICE_API_VERSION|"
+                          r"HARDWARE_MODULE_API_VERSION|HwcLoader|registerAsService|"
+                          r"getService\s*\(|castFrom\s*\(|isDeclared\s*\(|"
+                          r"waitForService\s*\(|loadHwc|loadComposer|IComposer/default")
+    dispatch = {}
+    for name, file in targets.items():
+        if not file.is_file():
+            dispatch[name] = dict(present=False, matches=[])
+            continue
+        data = file.read_bytes()
+        lines = data.decode("utf-8", errors="replace").splitlines()
+        hits = [i for i,line in enumerate(lines) if patterns.search(line)]
+        indices = sorted({j for i in hits for j in range(max(0,i-2),min(len(lines),i+3))})
+        dispatch[name] = dict(present=True, sha256=hashlib.sha256(data).hexdigest(),
+                              matches=[dict(line=j+1, text=lines[j][:240]) for j in indices[:180]],
+                              evidence_truncated=len(indices)>180)
+    return dict(schema=2, source_revisions=results,
+                dispatch_evidence=dispatch,
+                candidate_service_for_review="android.hardware.graphics.composer@2.1-service",
+                candidate_selection_final=False,
                 adapter_source_present=any("HWC2On1Adapter" in v["markers"] for v in evidence.values()),
                 legacy_loader_candidates=loader_candidates,
                 hidl_client_source_present=any(k.startswith("native:") and "HidlComposer" in v["markers"] for k,v in evidence.items()),
