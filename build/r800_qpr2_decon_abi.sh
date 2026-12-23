@@ -36,7 +36,9 @@ labels = ("ioctl", "ioctl_size", "ioctl_direction", "max_windows",
           "frame_size", "rect_size", "dpp_size", "retire_fence", "fd_odma",
           "config", "state", "fd_idma", "acq_fence", "rel_fence", "plane_alpha",
           "blending", "channel", "format", "dpp_parm", "block_area",
-          "transparent_area", "opaque_area", "src", "dst", "protection", "compression")
+          "transparent_area", "opaque_area", "src", "dst", "protection", "compression",
+          "state_disabled", "state_buffer", "format_rgba8888", "blend_none",
+          "vsync_ioctl", "power_ioctl", "power_doze", "power_doze_suspend")
 def digest(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
 def decode(name):
@@ -51,7 +53,9 @@ forward = bool(re.search(r"static int decon_compat_ioctl\s*\([^{}]+\)\s*\{\s*arg
 result = dict(schema=1, compared_fields=len(labels), kernel=kernel, hwc=hwc,
               differences=diff, kernel_header_sha256=digest(driver/"decon.h"),
               hwc_header_sha256=digest(header), compat_forwarding_source_matches=forward,
-              selected_layout_matches=not diff, pixel_format_values_verified=False,
+              selected_layout_matches=not diff, pixel_format_values_verified=kernel["format_rgba8888"]==hwc["format_rgba8888"],
+              power_vsync_constants_match=all(kernel[k]==hwc[k] for k in
+                ("vsync_ioctl","power_ioctl","power_doze","power_doze_suspend")),
               hwc_service_registration_verified=False, ioctl_executed=False,
               runtime_verified=False, safe_to_flash=False)
 (report/"r800-decon-hwc-abi.json").write_text(json.dumps(result,indent=2)+"\n")
