@@ -1,0 +1,33 @@
+name: SM-R800 r22 batch owner discovery
+on:
+  push:
+    branches: [development/r800-qpr2-kernel-20261222]
+    paths:
+      - 'build/aosp15-r22-batch-owner-scan.py'
+      - 'build/aosp15-r22-missing-modules.json'
+      - '.github/workflows/r800-r22-batch-owner-scan.yml'
+permissions:
+  contents: read
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Discover exact module definitions
+        run: python3 build/aosp15-r22-batch-owner-scan.py "$RUNNER_TEMP/scan" "$RUNNER_TEMP/owners.json" ${{ matrix.shard }} 8
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: owners-${{ matrix.shard }}
+          path: ${{ runner.temp }}/owners.json
+          if-no-files-found: warn
+          retention-days: 7
