@@ -941,10 +941,6 @@ static int r800_set(hwc_composer_device_1_t *dev, size_t n, hwc_display_contents
  * running 60 Hz timer (the old scheme) drifts against the panel and makes
  * frames miss their slot.
  */
-#define R800_S3CFB_SET_VSYNC_INT _IOW('F', 206, uint32_t)
-#define R800_S3CFB_POWER_MODE _IOW('F', 223, uint32_t)
-#define R800_DISP_PWR_DOZE 1
-#define R800_DISP_PWR_DOZE_SUSPEND 3
 #define R800_VSYNC_NODE "/sys/devices/platform/148b0000.decon_f/vsync"
 
 static int64_t mono_ns(void)
