@@ -1,0 +1,30 @@
+{
+  "run": 51456086871,
+  "head": "fa61efc9332b970e0ce6df1bc51428f5f5b81cd9",
+  "projects": [
+    {
+      "project": "external/jacoco",
+      "revision": "7e63c1270baf9bfa84f5b6aecf17bd0c1a75af94",
+      "scanned": 1,
+      "matches": [
+        {
+          "module": "jacocoagent",
+          "path": "Android.bp",
+          "git_blob": "ec99392281be37beb2c843b754897b643805351d"
+        }
+      ]
+    },
+    {
+      "project": "external/xz-java",
+      "revision": "21943e31f48dee19de75c78c0efeb8417c9a67d0",
+      "scanned": 1,
+      "matches": [
+        {
+          "module": "xz-java",
+          "path": "Android.bp",
+          "git_blob": "c3c678f669388d1970dee99179fd1dd773267cee"
+        }
+      ]
+    }
+  ]
+}
