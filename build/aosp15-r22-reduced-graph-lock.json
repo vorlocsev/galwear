@@ -1,0 +1,852 @@
+{
+  "schema": 1,
+  "tag": "android-15.0.0_r22",
+  "manifest_commit": "5cf1dd6e4bc2717e9101c076b55039835f6e33c6",
+  "manifest_default_xml_git_blob": "6d78327a7e330fb8084a095637f87952afd9ec26",
+  "previous_graph_run": 50876343158,
+  "previous_graph_head": "5608b33c572b6c68876e16aa1296c606c9d92ddb",
+  "owner_evidence_run": 51208747892,
+  "projects": [
+    {
+      "path": "build/make",
+      "commit": "9ebd801cfa66227660c8441e0b5767cd117f19ac"
+    },
+    {
+      "path": "build/soong",
+      "commit": "333d2b3687b3a337dbcca9d65000bca186795e39"
+    },
+    {
+      "path": "build/blueprint",
+      "commit": "1fa6dee971e1612fa5cc0aa5ca2d35a22e2c34a3"
+    },
+    {
+      "path": "build/release",
+      "commit": "fbad0c3e31f2a037e01db6279fac63a19ff7655d"
+    },
+    {
+      "path": "prebuilts/go/linux-x86",
+      "commit": "ca01d12c22a71f397e6c9e8a1049253faf90ed6f"
+    },
+    {
+      "path": "external/golang-protobuf",
+      "commit": "1c12ee1efe575feb122dbf939ff15148a3b3e8f2"
+    },
+    {
+      "path": "external/starlark-go",
+      "commit": "4947cdc739c985f6d86941e22894f5cefe7c9e9a"
+    },
+    {
+      "path": "prebuilts/bazel/common",
+      "commit": "e24e8ba7c6deed0e2e9c36ad6f255437acd98e0d"
+    },
+    {
+      "path": "external/go-cmp",
+      "commit": "88d15eac089d7f20c739ff1001d56b91872b21a1"
+    },
+    {
+      "path": "external/spdx-tools",
+      "commit": "ba677afa8f67bb56cbc794f4d0e378e0da058e16"
+    },
+    {
+      "path": "system/tools/aidl",
+      "commit": "f75a6047c41184db82dc79d2476cad6c8c9bef71"
+    },
+    {
+      "path": "system/tools/hidl",
+      "commit": "7082569b7f3b031364f8d947aff1e5ccd02380e6"
+    },
+    {
+      "path": "system/tools/sysprop",
+      "commit": "21f1e9da8f56185ca9ff24f498d39f56c785cb8f"
+    },
+    {
+      "path": "hardware/interfaces",
+      "commit": "4d7e907c777eeecc4c5bd7cf640a754fac206ff7"
+    },
+    {
+      "path": "bionic",
+      "commit": "8d67ca893c1523eb926b9080dbe4e2ffd2a27ba1"
+    },
+    {
+      "path": "frameworks/native",
+      "commit": "38e8c45f13ce32b0dcecb25141ffecaf386fa17f"
+    },
+    {
+      "path": "system/apex",
+      "commit": "33f3758387333dbd2962d7edbd98681940d895da"
+    },
+    {
+      "path": "kernel/configs",
+      "commit": "1d3556b860e096874ddca674556f5d20fb3a73b0"
+    },
+    {
+      "path": "system/sepolicy",
+      "commit": "e4a36f4174b17bbab9dc043f4a65dc8d87377290"
+    },
+    {
+      "path": "system/libvintf",
+      "commit": "70a7ec852fcefd15a4fb57f8f183a8b1c3aacb08"
+    },
+    {
+      "path": "packages/modules/common",
+      "commit": "aa44413f98c183239d17366bcd8b803f90acd946"
+    },
+    {
+      "path": "system/tools/xsdc",
+      "commit": "b4b44c75510153c7183ec6ed444e8c52d5ddf977"
+    },
+    {
+      "path": "packages/modules/NeuralNetworks",
+      "commit": "12611c3a9a5254f8383ed2c00829cfffaca7319a"
+    },
+    {
+      "path": "frameworks/av",
+      "commit": "ec779b8e0859a360c3d303172224686826e6e0e1"
+    },
+    {
+      "path": "packages/modules/Media",
+      "commit": "67a6716fa66f5bfa44f98e7c3c0e29cfce8c975c"
+    },
+    {
+      "path": "frameworks/base",
+      "commit": "074fbb7d6da4b79338a06b33b8191d2fcf7f4167"
+    },
+    {
+      "path": "system/media",
+      "commit": "b9df5ad1c9ac98a7fefaac271a55f7ae3db05414"
+    },
+    {
+      "path": "test/app_compat/csuite",
+      "commit": "b799cd6d6d049de68d5e0a41697f31c478843a1e"
+    },
+    {
+      "path": "frameworks/hardware/interfaces",
+      "commit": "686b56a9107312142308ee0693344b6e0c87c5cd"
+    },
+    {
+      "path": "system/hardware/interfaces",
+      "commit": "6b5df51c3a48139fd3a00d648d2b28c79a96b551"
+    },
+    {
+      "path": "cts",
+      "commit": "fb4f6dfebc9ddcd442544386885f7a3173fdda0d"
+    },
+    {
+      "path": "packages/modules/Connectivity",
+      "commit": "64cd443febd3ee0fd5c90b47089d82b96850c1e9"
+    },
+    {
+      "path": "packages/modules/Wifi",
+      "commit": "d903337d93ddbbf979d7e7a28241392233d79aca"
+    },
+    {
+      "path": "frameworks/libs/modules-utils",
+      "commit": "e43902f3132a6c60d4fb2bb3ef687db506371cec"
+    },
+    {
+      "path": "system/netd",
+      "commit": "8542734a0dd1db395a4d42aae09c37f3c3c3e7a1"
+    },
+    {
+      "path": "system/bpf",
+      "commit": "55039e042b8390f50b0bdd70c11a2419f6d8fd50"
+    },
+    {
+      "path": "packages/modules/DnsResolver",
+      "commit": "1f9421eb0f173da2f359a19de142e4334ea99050"
+    },
+    {
+      "path": "test/suite_harness",
+      "commit": "8d67acbb51654426643133605e1bb1406fa29c8c"
+    },
+    {
+      "path": "platform_testing",
+      "commit": "dd0948b35e70be4c0246aabd6c72554a5eb8b22a"
+    },
+    {
+      "path": "external/skia",
+      "commit": "c8dee2aa9b3f27cf6c858bd81872bdeb2c07ed17"
+    },
+    {
+      "path": "packages/services/Car",
+      "commit": "33010b871f146ac7148a1d0ae983b061668ec44d"
+    },
+    {
+      "path": "system/extras",
+      "commit": "288bf5226967eb3dac5cce6c939ccc2a7f2b4fe5"
+    },
+    {
+      "path": "packages/modules/NetworkStack",
+      "commit": "1ffa4fc11b61815c6563c8d03b3d02d493fea233"
+    },
+    {
+      "path": "device/google/cuttlefish",
+      "commit": "6b140b74d9ec0b55ce230ff11994c627768d7419"
+    },
+    {
+      "path": "packages/apps/DocumentsUI",
+      "commit": "7708fc82ad2bf1670604eecb2307f89870310974"
+    },
+    {
+      "path": "packages/modules/Virtualization",
+      "commit": "342fd86e60b29efdc28703697342e4d6376afce3"
+    },
+    {
+      "path": "device/generic/goldfish",
+      "commit": "d9d060482a6d8a0f572ba5a931ca13d58935291a"
+    },
+    {
+      "path": "device/generic/goldfish-opengl",
+      "commit": "8669af429db8862a99f8def761db42fd8a1b4e0b"
+    },
+    {
+      "path": "external/wpa_supplicant_8",
+      "commit": "03f9172ca588f91df233974f4258bab95191f931"
+    },
+    {
+      "path": "system/security",
+      "commit": "e1997b9af69e3155ead6e072d106a0077849ffba"
+    },
+    {
+      "path": "external/crosvm",
+      "commit": "bb4ee6a4ae7042d18b07a98463b9c8b875e44b39"
+    },
+    {
+      "path": "external/mesa3d",
+      "commit": "6104692788411f58d303aa86923a9ff6ecaded22"
+    },
+    {
+      "path": "external/wayland",
+      "commit": "84e872a0dc482bffdb63672969dd03a827d67c73"
+    },
+    {
+      "path": "external/wayland-protocols",
+      "commit": "6c119a463dd5c45dd05bbe67429293292dde15ee"
+    },
+    {
+      "path": "art",
+      "commit": "795d594fd825385562da6b089ea9b2033f3abf5a"
+    },
+    {
+      "path": "libcore",
+      "commit": "89a6322812dc8573315e60046e7959c50dad91d4"
+    },
+    {
+      "path": "prebuilts/module_sdk/art",
+      "commit": "c3a3f8110c7425991db548da68e390a07e623c8f"
+    },
+    {
+      "path": "prebuilts/sdk",
+      "commit": "344a7f5ef16c479e7a7f54ee6567a9d112f9e72b"
+    },
+    {
+      "path": "frameworks/opt/car/services",
+      "commit": "3fe80c1563bcaceefaedd74f907104ca7c74870a"
+    },
+    {
+      "path": "external/elfutils",
+      "commit": "7304104da70ce23c86437a01be71edd1a2d7f37e"
+    },
+    {
+      "path": "external/okhttp",
+      "commit": "ab625e417e7950f52094c019474d2a9e9f14a68c"
+    },
+    {
+      "path": "external/bouncycastle",
+      "commit": "4e4b8e5883c385eeacd42791bab3326d1395de26"
+    },
+    {
+      "path": "external/apache-xml",
+      "commit": "1212f9a0ffdc28482b8821715d2222bf16dc14e2"
+    },
+    {
+      "path": "hardware/st/nfc",
+      "commit": "3e3416b75f1dcc054232866db768371f72ea2d30"
+    },
+    {
+      "path": "external/openthread",
+      "commit": "cfb92d1480a9e65faed56933e9c12405f45898b4"
+    },
+    {
+      "path": "packages/modules/ThreadNetwork",
+      "commit": "6a500bc10eb6ab14d3536855e678ff37b09711e7"
+    },
+    {
+      "path": "packages/modules/StatsD",
+      "commit": "22e0c83690394e9a16114c3665c44f7752633b72"
+    },
+    {
+      "path": "system/update_engine",
+      "commit": "5a9231315b4521097b8dc3750bc806fcafe0c72f"
+    },
+    {
+      "path": "system/vold",
+      "commit": "f40fafd4c6c2594924d919feffc1a1fd6e3b30f3"
+    },
+    {
+      "path": "system/connectivity/wificond",
+      "commit": "4ca47f5e656fe90e5cd3e19ef3780181ba511a15"
+    },
+    {
+      "path": "external/ot-br-posix",
+      "commit": "4a64e381480ef79f0532b2421e44e6ee336b8e0d"
+    },
+    {
+      "path": "external/erofs-utils",
+      "commit": "33b1fccf6a0fada2c2875d400ed01119b7676ee5"
+    },
+    {
+      "path": "hardware/libhardware",
+      "commit": "e01b6f769022e40d0923dee176e8dc7cd1d52984"
+    },
+    {
+      "path": "system/linkerconfig",
+      "commit": "e5eeaa8e05bc25a862c0c861bda7c8a6bfb42dad"
+    },
+    {
+      "path": "system/libhidl",
+      "commit": "8222fbe171c3d6fadfe95119c180cf3010c392a8"
+    },
+    {
+      "path": "system/libhwbinder",
+      "commit": "77b80299c8bdfeca3ae6d0ce27ae1ad3db289be3"
+    },
+    {
+      "path": "external/hamcrest",
+      "commit": "13e4719e1a36da4ffe406e4545ee2b1694a8da4f"
+    },
+    {
+      "path": "external/doclava",
+      "commit": "feeed43c7c55e85932c547a3cefc559df175227c"
+    },
+    {
+      "path": "external/jsilver",
+      "commit": "650b9f7487be23191c9a5c1efcd9aa92af8ddcb8"
+    },
+    {
+      "path": "tools/platform-compat",
+      "commit": "b7bfe76a3376ed14ad4000514e7f5aa4f0ee949d"
+    },
+    {
+      "path": "external/jazzer-api",
+      "commit": "33edd6723662ea34453766bfdca85dbfdd5342b8"
+    },
+    {
+      "path": "external/minigbm",
+      "commit": "d95af8df99a05bcb8679a54dc3ab8e5cd312b38e"
+    },
+    {
+      "path": "packages/modules/Bluetooth",
+      "commit": "6003569aeed2d30c3efbd106519d5c72040137e5"
+    },
+    {
+      "path": "external/sqlite",
+      "commit": "a3141fd39888aecc864dfb08485df64ff6c387f9"
+    },
+    {
+      "path": "external/conscrypt",
+      "commit": "cd0cc2e34ba52cdf454361820a14d744e4bd531d"
+    },
+    {
+      "path": "external/javaparser",
+      "commit": "f0340d8e30c177f9125cc02e7b512609509b136e"
+    },
+    {
+      "path": "external/truth",
+      "commit": "b3996a89512f34bffd8f9a69f0bc726f1b19016a"
+    },
+    {
+      "path": "external/jsr305",
+      "commit": "b04680f1c99af11485d01a884cf292a99837b6c5"
+    },
+    {
+      "path": "prebuilts/r8",
+      "commit": "f1fd37cb3c4ec94650f99d456d82ac1dac2c58ba"
+    },
+    {
+      "path": "external/google-smali",
+      "commit": "37f5703ca959d1ce24046e7595880d209e15c133"
+    },
+    {
+      "path": "external/libchrome",
+      "commit": "635a864187cb8b6c713ff48b7e790a6b21769273"
+    },
+    {
+      "path": "external/javapoet",
+      "commit": "53ff1f6b77a38363a61ff037dc7178de5baa7db4"
+    },
+    {
+      "path": "tools/metalava",
+      "commit": "115816f9299ab6ddd6b9673b81f34e707f6bacab"
+    },
+    {
+      "path": "prebuilts/cmake/linux-x86",
+      "commit": "e57c88d59d7d8408a32b16425158fd2aa64e2b3e"
+    },
+    {
+      "path": "external/libchrome-gestures",
+      "commit": "aed3e5085e770be5b69ce25295ecf6ddf906af95"
+    },
+    {
+      "path": "external/error_prone",
+      "commit": "b74d98a7c41acf48a623a553cea15f54b99b91e1"
+    },
+    {
+      "path": "external/ow2-asm",
+      "commit": "2835e6bb194a25e32dae2cc0628d8f988b82bfc0"
+    },
+    {
+      "path": "external/javassist",
+      "commit": "f1fbf3c2ab775ce834e0af96b7a85bdc7a0eac65"
+    },
+    {
+      "path": "external/grpc-grpc-java",
+      "commit": "e07d83d3ffcef9ecfc9f7f475418ec639ff0e5fe"
+    },
+    {
+      "path": "external/mockito",
+      "commit": "ceffa222020788e9b81e120db61d5f29c922f983"
+    },
+    {
+      "path": "external/objenesis",
+      "commit": "7181e2660d4ca83872eb23293fdced5fc95e6a42"
+    },
+    {
+      "path": "external/opencensus-java",
+      "commit": "a24ffb47c3166327784aa05b149974e82e8f71b8"
+    },
+    {
+      "path": "external/apache-commons-bcel",
+      "commit": "0c56280ab0842982c46a149f7b9eaa497e31e292"
+    },
+    {
+      "path": "external/jcommander",
+      "commit": "a08d2110a8b64131f653e339ce254e7787650edd"
+    },
+    {
+      "path": "external/perfmark",
+      "commit": "27e8546d0ef5f99cf83d5252272c7dd38d18d29a"
+    },
+    {
+      "path": "external/libusb",
+      "commit": "86b64dcb59b3a0b37502ecd56e119234366a6f7e"
+    },
+    {
+      "path": "external/jemalloc_new",
+      "commit": "1208bc7e437ced7eb82efac44ba17e3beba411da"
+    },
+    {
+      "path": "system/keymint",
+      "commit": "9860b7637a5f185913c70aa0caabe3ecb78441e4"
+    },
+    {
+      "path": "external/escapevelocity",
+      "commit": "d396a58ff57b0a501fa89b1f08ee8f4bb5aa1e48"
+    },
+    {
+      "path": "external/googleapis",
+      "commit": "d5c09012810ac0c9f33fe448fb6da8260d444cc9"
+    },
+    {
+      "path": "prebuilts/tools",
+      "commit": "6774467a9462441f7cd7fbc651979727f762377a",
+      "sparse_paths": [
+        "common/m2",
+        "common/api-versions",
+        "common/netbeans-visual",
+        "common/google-api-java-client/1.33.2"
+      ]
+    },
+    {
+      "path": "external/robolectric",
+      "commit": "e6ba16074e6af37d123cb567d575f496bf0a58ee"
+    },
+    {
+      "path": "external/kotlinx.atomicfu",
+      "commit": "68017707106cb9da9fed635c150bc497c09c160f"
+    },
+    {
+      "path": "prebuilts/gradle-plugin",
+      "commit": "fb9990eb91552a3181c2e47ccf5e64cc320e2e3f"
+    },
+    {
+      "path": "external/libdrm",
+      "commit": "7688df22e49036ff52a766b7101da3a49edadb8c"
+    },
+    {
+      "path": "external/grpc-grpc",
+      "commit": "cc02d7e222339f7a4f6ba5f422e6413f4bd931f2"
+    },
+    {
+      "path": "external/liburing",
+      "commit": "25da2bea747f3a93b4c30fd9708b0618ef55a0e6"
+    },
+    {
+      "path": "external/boringssl",
+      "commit": "8fb009dc861624b67b6cdb62ea21f0f22d0c584b"
+    },
+    {
+      "path": "external/avb",
+      "commit": "d289c2ba6de359471b23d594623b906876bc48a0"
+    },
+    {
+      "path": "system/gsid",
+      "commit": "4e2b41f188908a2ae9d9a2089f1f10779d080021"
+    },
+    {
+      "path": "external/open-dice",
+      "commit": "60b67249c2e226f42f35cc6cfe66c6048e0bae6b"
+    },
+    {
+      "path": "libnativehelper",
+      "commit": "0797b24ee566c78eb48500180cb4bf71f81c8aab"
+    },
+    {
+      "path": "external/rust/crates/libsqlite3-sys",
+      "commit": "e94b22ebd1266432ce835c4d79c84db4eb8a1dc7"
+    },
+    {
+      "path": "external/e2fsprogs",
+      "commit": "6a54128f25917bfc36a8a6e9d722c04a0b4641b6"
+    },
+    {
+      "path": "external/icu",
+      "commit": "0e209d3975ff4a8c132096b14b0e9364a753506e"
+    },
+    {
+      "path": "external/perfetto",
+      "commit": "6dbdd20afdafa5e3ca9b8809fa73465d530080dc"
+    },
+    {
+      "path": "prebuilts/cmdline-tools",
+      "commit": "ec4b0377db3938a8cbcb4033b9a97789ce658793"
+    },
+    {
+      "path": "external/testng",
+      "commit": "83a54b2f2026052c38867f4cde56111edcd60b56"
+    },
+    {
+      "path": "external/antlr",
+      "commit": "16467b971bd3e2009fad32dd79016f2c7e421deb"
+    },
+    {
+      "path": "external/rust/cxx",
+      "commit": "686b428d8a630aecfd8328389cd8e6ef304e6f72"
+    },
+    {
+      "path": "external/snakeyaml",
+      "commit": "ac2a7c1bf4e14d82f3bd566dcc2d76d5b42faf34"
+    },
+    {
+      "path": "external/guice",
+      "commit": "dc5640d1ceac12a29404866b9a53df952a7a6c47"
+    },
+    {
+      "path": "external/jsr330",
+      "commit": "3ff81872dd771505ae446579ad46cd1fa54f7475"
+    },
+    {
+      "path": "external/kotlinx.metadata",
+      "commit": "e3839ab0d060dbb8e2ac0dbcb68707696fa46b1d"
+    },
+    {
+      "path": "external/kotlinx.serialization",
+      "commit": "57b5a4a64c534cf7f27ac9427ceab07f3d8ed3d8"
+    },
+    {
+      "path": "sdk",
+      "commit": "1789df15502f1991eff51ff970dce5df8404dd56"
+    },
+    {
+      "path": "external/tagsoup",
+      "commit": "5c387116e235ff706ba0baf63a9883b72c872490"
+    },
+    {
+      "path": "external/junit-params",
+      "commit": "b2c653efad15baf736c94ef04454e05088f2cbb7"
+    },
+    {
+      "path": "external/kotlinpoet",
+      "commit": "3c321d951dd070fb96f8ba59e952ffc3131379a0"
+    },
+    {
+      "path": "external/connectedappssdk",
+      "commit": "27eda0084a137a3c4c52875b384c53ea95161e62"
+    },
+    {
+      "path": "external/jspecify",
+      "commit": "2167191df2fa07300797f1ac5b707370b5f38c48"
+    },
+    {
+      "path": "external/libffi",
+      "commit": "1fd5a2e1d639cd1ddf29dd0c484c123bbd850c21"
+    },
+    {
+      "path": "external/sonivox",
+      "commit": "f81fb7c475c4b71ff83bdcc517de2a8c174e4e5c"
+    },
+    {
+      "path": "external/abseil-cpp",
+      "commit": "9356374a3709195abf420251b3e825997ff56c0f"
+    },
+    {
+      "path": "external/google-java-format",
+      "commit": "10816b529e1d7005ca788e7b4c5efd1c72957e26"
+    },
+    {
+      "path": "external/zstd",
+      "commit": "01826a4963a0d8a59bc3812d29bdf0fb76416722"
+    },
+    {
+      "path": "external/libepoxy",
+      "commit": "706d0b42ae4182339789e08d473a0b312ecdc60f"
+    },
+    {
+      "path": "hardware/google/gfxstream",
+      "commit": "63dddb4bc70202d60fe42d372850a268132ed1ad"
+    },
+    {
+      "path": "external/virglrenderer",
+      "commit": "bbecb9d118dfdb95f99bd754f8fa9be01f189df3"
+    },
+    {
+      "path": "frameworks/layoutlib",
+      "commit": "fc3927be90a325f95c74a9043993a80ef388dc46"
+    },
+    {
+      "path": "external/google-auth-library-java",
+      "commit": "af546375c95127f07cb26dd492629ccb2e8b1be1"
+    },
+    {
+      "path": "system/libziparchive",
+      "commit": "adcb0a6279ea715828f9bc5e351569419e478774"
+    },
+    {
+      "path": "system/libprocinfo",
+      "commit": "e7c5e80fc9b28c04f5db9de8d2855377d05126c5"
+    },
+    {
+      "path": "external/tinyxml2",
+      "commit": "7485b22521f577cf944e5687361548d8993d8d2c"
+    },
+    {
+      "path": "external/libxml2",
+      "commit": "7c5688314b92172186c154356a6374bf7684c3ca"
+    },
+    {
+      "path": "system/gatekeeper",
+      "commit": "e582193eb076ba33b8e166dadabb22babbe4aebd"
+    },
+    {
+      "path": "system/keymaster",
+      "commit": "789431f29546679ab5188a97751fb38e3018d44d"
+    },
+    {
+      "path": "external/gwp_asan",
+      "commit": "b302aa5039729da396909ef03e815160dab4448c"
+    },
+    {
+      "path": "external/google-benchmark",
+      "commit": "dbb99499c3810fa1611fa2242a2fc446be01a57c"
+    },
+    {
+      "path": "external/arm-optimized-routines",
+      "commit": "412f47f9e737e10ed5cc46ec6a8d7fa2264f8a14"
+    },
+    {
+      "path": "external/llvm-libc",
+      "commit": "71db0c75aadcf003ffe3238005f61d7618a3fead"
+    },
+    {
+      "path": "external/libbpf",
+      "commit": "f7c14bbac8cf49633f2740db462ea43457973ec4"
+    },
+    {
+      "path": "external/expat",
+      "commit": "6be67779651aebaf20f11e5663acd1ae59e93f66"
+    },
+    {
+      "path": "external/libpng",
+      "commit": "a67afe4df73cf47866eedc69947994b8ff839aba"
+    },
+    {
+      "path": "external/libjpeg-turbo",
+      "commit": "dfc6aa5c1cfd4bc4e2018dc74aa96e29ee49c6da"
+    },
+    {
+      "path": "external/webp",
+      "commit": "b2055c353e87c8814eb2b6b1b11112a1562253bd"
+    },
+    {
+      "path": "hardware/google/aemu",
+      "commit": "74d788955a0db11838a60b1d0dceb4cfcdd1b5e4"
+    },
+    {
+      "path": "system/testing/gtest_extras",
+      "commit": "105502b69d72716ee0ea48acaf0d93d00036f982"
+    },
+    {
+      "path": "external/rust/crates/openssl",
+      "commit": "0fc7fb1cb36f88b5a752c94130f5e5e49f895120"
+    },
+    {
+      "path": "external/lz4",
+      "commit": "27162e4e17433d5aa7cb38e7b6a433a09405fc7f"
+    },
+    {
+      "path": "external/arm-trusted-firmware",
+      "commit": "54fd6939e177f8ff529b10183254802c76df6d08"
+    },
+    {
+      "path": "external/fec",
+      "commit": "638691a093b4f9473cd6ee8f3e0139deef159a86"
+    },
+    {
+      "path": "tools/apksig",
+      "commit": "7bbbfb8d33ab710321c31da7a57038ad95607045"
+    },
+    {
+      "path": "tools/tradefederation/core",
+      "commit": "d3b7896ca40f4b5813b645eb868d918974d4a7a7"
+    },
+    {
+      "path": "external/junit",
+      "commit": "cf4566a71d1ceff9434d496a1a618cf8c03b0ae3"
+    },
+    {
+      "path": "external/okio",
+      "commit": "f9742813c14b702d71392179818a9e591da8620c"
+    },
+    {
+      "path": "prebuilts/rust",
+      "commit": "b40554a23088fb75aa6945dfe8e65169c8484da3"
+    },
+    {
+      "path": "prebuilts/gcc/linux-x86/host/x86_64-w64-mingw32-4.8",
+      "commit": "97914b44bb197db77d851df67a29868665b4b578"
+    },
+    {
+      "path": "external/kotlinc",
+      "commit": "db694bcbe6ddf7a54139cd11aad3e01286b7b463"
+    },
+    {
+      "path": "external/kotlinx.coroutines",
+      "commit": "7a7160fed73afa6648ef8aa100d4a336fe921d9a"
+    },
+    {
+      "path": "external/rust/android-crates-io",
+      "commit": "f60105c8b2e14be839495a57a22e0c704e4679aa"
+    },
+    {
+      "path": "external/auto",
+      "commit": "1c2bbba85eccddce6de79cbbf1645fda32e723f0"
+    },
+    {
+      "path": "external/guava",
+      "commit": "fb5080426417cab6bd44d0ed3f37e47d42859579"
+    },
+    {
+      "path": "external/apache-commons-math",
+      "commit": "d3fac44428dd0296a04a50c6827e3205b8dbea8a"
+    },
+    {
+      "path": "external/gson",
+      "commit": "a8de600362638ea28fd6cb3225451dc706d269bb"
+    },
+    {
+      "path": "prebuilts/misc",
+      "commit": "847dbab7980efcc7f5706bb9c6d844b91a680afd"
+    },
+    {
+      "path": "prebuilts/build-tools",
+      "commit": "cda5da8d549138a6648c5ee6d7a49cf8f4a657be"
+    },
+    {
+      "path": "prebuilts/jdk/jdk21",
+      "commit": "ebc610a5337cd3f144943573ca01f072cc416182"
+    },
+    {
+      "path": "system/core",
+      "commit": "00c7fec1bb09f3284aad6a6f96d2f63dfc3650ad"
+    },
+    {
+      "path": "prebuilts/vndk/v30",
+      "commit": "5f9884aa352825291757dfd6694b874ad8c1805e"
+    },
+    {
+      "path": "prebuilts/vndk/v31",
+      "commit": "1a059a5a203352d3e0c2fd3ccff5719cc37fc340"
+    },
+    {
+      "path": "prebuilts/vndk/v32",
+      "commit": "e1ba8043f8368220b412c18ee8392850ab009aae"
+    },
+    {
+      "path": "prebuilts/vndk/v33",
+      "commit": "d79ad875113d34c9665a65b8a33dcf7a4fb7dcf1"
+    },
+    {
+      "path": "prebuilts/vndk/v34",
+      "commit": "c8a125b446f5bb1e6a1ef0816f429f95508d74db"
+    },
+    {
+      "path": "toolchain/pgo-profiles",
+      "commit": "9cb1bd80a1c19d9e545b00c0767d354ba81e1676"
+    },
+    {
+      "path": "system/libbase",
+      "commit": "8f0ba417480079999ba552f1087ae592091b9d02"
+    },
+    {
+      "path": "system/logging",
+      "commit": "598139dc91b21518d67c408eaea2644226490971"
+    },
+    {
+      "path": "external/selinux",
+      "commit": "2d543d20722ada2425b5bdab9d0d1d29470e7bba"
+    },
+    {
+      "path": "external/libcap",
+      "commit": "2810ac1b38eead2603277920c78344c84ddf3aff"
+    },
+    {
+      "path": "external/pcre",
+      "commit": "22dc650d8ae982c6770746019a6f94af92b0f024"
+    },
+    {
+      "path": "external/jsoncpp",
+      "commit": "4484440890e2bc6e07362b4feaf15601abfe0071"
+    },
+    {
+      "path": "external/fmtlib",
+      "commit": "5c90c05cd622c0a81b57953a4d343e0e489f2e08"
+    },
+    {
+      "path": "external/protobuf",
+      "commit": "1b3f573f81763fcece89efc2b6a5209149e44ab8"
+    },
+    {
+      "path": "external/zlib",
+      "commit": "86ee64e75fa5f8bce2c8c356138035642429cd05"
+    },
+    {
+      "path": "external/googletest",
+      "commit": "481dde660366d6f317d242b6974ef1b20adb843c"
+    },
+    {
+      "path": "external/google-cloud-java",
+      "commit": "55e87721aa1bc457b326496a7ca40f3ea1a63287"
+    },
+    {
+      "path": "external/aws-sdk-java-v2",
+      "commit": "8a52c7834d808308836a99fc2a6e0ed8db339086"
+    },
+    {
+      "path": "prebuilts/clang/host/linux-x86",
+      "commit": "96266255abde668f1bf100bf2c47363b96b7a21e"
+    }
+  ],
+  "full_manifest_synced": false,
+  "graph_verified": false,
+  "safe_to_flash": false
+}
