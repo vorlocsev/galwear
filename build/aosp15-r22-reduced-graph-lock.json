@@ -1664,6 +1664,33 @@
           "git_blob": "076cfe9f16039e1e1e18b1b458cfd7da1922b0b9"
         }
       ]
+    },
+    {
+      "path": "external/libdivsufsort",
+      "commit": "30b9430b2d8672faf9045aa522d63599a84e8e49",
+      "definitions": [
+        {
+          "module": "libdivsufsort",
+          "path": "Android.bp",
+          "git_blob": "44c637d84c2f8f51250c7e76f284c4fb1210446d"
+        },
+        {
+          "module": "libdivsufsort64",
+          "path": "Android.bp",
+          "git_blob": "44c637d84c2f8f51250c7e76f284c4fb1210446d"
+        }
+      ]
+    },
+    {
+      "path": "external/bzip2",
+      "commit": "0ac9a9daea5cce2e775d5da949508593e2ee9206",
+      "definitions": [
+        {
+          "module": "libbz",
+          "path": "Android.bp",
+          "git_blob": "d63fe4ae07bd6024cf09e982e95ded19baf81e18"
+        }
+      ]
     }
   ],
   "full_manifest_synced": false,
