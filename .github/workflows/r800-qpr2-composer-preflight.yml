@@ -1,0 +1,71 @@
+name: SM-R800 Android 15 Composer preflight (NON-RELEASE)
+on:
+  push:
+    branches:
+      - development/r800-qpr2-kernel-20261222
+    paths:
+      - 'build/r800_qpr2_composer_preflight.py'
+      - 'build/r800_qpr2_hwc_api35.sh'
+      - 'build/aosp15-priority-lock.json'
+      - 'src/hal/hwcomposer_r800.c'
+      - 'src/hal/r800_decon_abi.h'
+      - 'src/hal/include/**'
+      - '.github/workflows/r800-qpr2-composer-preflight.yml'
+permissions:
+  contents: read
+jobs:
+  composer-source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Fetch exact Android 15 reference trees
+        run: |
+          set -euo pipefail
+          for project in hardware/interfaces frameworks/native; do
+            dir="$RUNNER_TEMP/${project##*/}"
+            git init -q "$dir"
+            git -C "$dir" remote add origin "https://android.googlesource.com/platform/$project"
+            git -C "$dir" fetch --depth=1 --filter=blob:none --no-tags origin refs/tags/android-15.0.0_r1
+            if [[ "$project" == hardware/interfaces ]]; then
+              expected=488942f82bd1bc9ad1cb65a02c71421dc3a6a3d6
+              git -C "$dir" sparse-checkout set --cone graphics/composer
+            else
+              expected=f7274fca5e36082674740bc6c976f73c4578d009
+              git -C "$dir" sparse-checkout set --cone services/surfaceflinger/DisplayHardware
+            fi
+            test "$(git -C "$dir" rev-parse 'FETCH_HEAD^{commit}')" = "$expected"
+            git -C "$dir" checkout --detach "$expected"
+          done
+      - name: Audit Composer source and service candidates
+        run: |
+          set -euo pipefail
+          python3 build/r800_qpr2_composer_preflight.py --interfaces "$RUNNER_TEMP/interfaces" --native "$RUNNER_TEMP/native" --lock build/aosp15-priority-lock.json | tee "$RUNNER_TEMP/composer-source.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: composer-source-metadata
+          path: ${{ runner.temp }}/composer-source.json
+          retention-days: 7
+          if-no-files-found: error
+  hwc-api35:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Compile HWC with Android NDK r27c API 35
+        run: |
+          set -euo pipefail
+          sdkmanager "ndk;27.2.12479018"
+          bash build/r800_qpr2_hwc_api35.sh "$GITHUB_WORKSPACE" "$ANDROID_HOME/ndk/27.2.12479018" "$RUNNER_TEMP/hwc-api35"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hwc-api35-metadata
+          path: ${{ runner.temp }}/hwc-api35/hwc-api35.json
+          retention-days: 7
+          if-no-files-found: error
