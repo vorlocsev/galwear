@@ -62,7 +62,21 @@ def main():
     root=Path(sys.argv[1])
     root.mkdir()
     records=[inspect(root/tag,tag) for tag in TAGS]
-    print(json.dumps(dict(schema=1,references=records,full_dependency_graph_verified=False,
+    lock=json.loads(Path(__file__).with_name("aosp15-kms-owners-lock.json").read_text())
+    for record in records:
+        expected=lock["references"][record["tag"]]
+        if record["manifest_revision"]!=expected["manifest_revision"]:
+            raise ValueError("Manifest revision differs from verified lock")
+        for project, revision in expected["projects"].items():
+            actual=record["projects"][project]
+            if not actual["manifest_project_present"] or actual["revision"]!=revision:
+                raise ValueError("Provider revision differs from verified lock: "+project)
+        for name, spec in lock["modules"].items():
+            actual=record["projects"][spec["project"]]["modules"][name]
+            if actual != [dict(path=spec["path"],sha256=spec["sha256"])]:
+                raise ValueError("Provider definition differs from verified lock: "+name)
+
+    print(json.dumps(dict(schema=1,references=records,verified_owner_lock_matches=True,full_dependency_graph_verified=False,
                           mixed_revisions_used_for_build=False,soong_build_verified=False,
                           safe_to_flash=False),indent=2))
 
