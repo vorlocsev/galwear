@@ -49,6 +49,13 @@ struct r800_win_config_data {
 	struct r800_win_config config[R800_MAX_DECON_WIN + 1];
 };
 #define R800_S3CFB_WIN_CONFIG _IOW('F', 209, struct r800_win_config_data)
+#define R800_S3CFB_SET_VSYNC_INT _IOW('F', 206, uint32_t)
+#define R800_S3CFB_POWER_MODE _IOW('F', 223, uint32_t)
+#define R800_DISP_PWR_DOZE 1
+#define R800_DISP_PWR_DOZE_SUSPEND 3
+_Static_assert(R800_S3CFB_SET_VSYNC_INT == 0x400446ceUL, "DECON vsync ABI");
+_Static_assert(R800_S3CFB_POWER_MODE == 0x400446dfUL, "DECON power ABI");
+
 
 _Static_assert(sizeof(struct r800_win_rect) == 16, "DECON rect ABI");
 _Static_assert(sizeof(struct r800_frame) == 24, "DECON frame ABI");
