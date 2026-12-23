@@ -2083,6 +2083,28 @@
           "git_blob": "cfb8cce9a0520d566119dbbf80e265339f8bdc4f"
         }
       ]
+    },
+    {
+      "path": "external/jacoco",
+      "commit": "7e63c1270baf9bfa84f5b6aecf17bd0c1a75af94",
+      "definitions": [
+        {
+          "module": "jacocoagent",
+          "path": "Android.bp",
+          "git_blob": "ec99392281be37beb2c843b754897b643805351d"
+        }
+      ]
+    },
+    {
+      "path": "external/xz-java",
+      "commit": "21943e31f48dee19de75c78c0efeb8417c9a67d0",
+      "definitions": [
+        {
+          "module": "xz-java",
+          "path": "Android.bp",
+          "git_blob": "c3c678f669388d1970dee99179fd1dd773267cee"
+        }
+      ]
     }
   ],
   "full_manifest_synced": false,
