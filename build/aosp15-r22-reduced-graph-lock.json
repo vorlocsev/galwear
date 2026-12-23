@@ -1523,6 +1523,147 @@
           "git_blob": "ca7c1d99708d9536f8bde537979af4337c243876"
         }
       ]
+    },
+    {
+      "path": "system/teeui",
+      "commit": "20bfefbe1966c142a35ae1ab84a8af250b3fd403",
+      "definitions": [
+        {
+          "module": "libteeui",
+          "path": "libteeui/Android.bp",
+          "git_blob": "b349a1088a1aeef9ed0358a8c3ad1f081301ccbd"
+        }
+      ]
+    },
+    {
+      "path": "external/puffin",
+      "commit": "07fb1d065b7cfb4729786fadd42a612532d2f466",
+      "definitions": [
+        {
+          "module": "libpuffdiff",
+          "path": "Android.bp",
+          "git_blob": "fdaab475adc5bc37e22b0fc2d3006b4f5c52089a"
+        },
+        {
+          "module": "libpuffpatch",
+          "path": "Android.bp",
+          "git_blob": "fdaab475adc5bc37e22b0fc2d3006b4f5c52089a"
+        }
+      ]
+    },
+    {
+      "path": "system/tools/mkbootimg",
+      "commit": "ca3fa710f8bcbb9d3e6a3929ba3ecc841aca0677",
+      "definitions": [
+        {
+          "module": "bootimg_headers",
+          "path": "Android.bp",
+          "git_blob": "cb02c0fe77c2b2d7554d65f7d0a743ba44f40bbf"
+        }
+      ]
+    },
+    {
+      "path": "external/google-fruit",
+      "commit": "a65addddcf69f38db5b288d787b6b7571a57bb8f",
+      "definitions": [
+        {
+          "module": "libfruit",
+          "path": "Android.bp",
+          "git_blob": "f68b771fe2e07431ea52c2ff5c2bcd24d4aed00d"
+        }
+      ]
+    },
+    {
+      "path": "external/libwebsockets",
+      "commit": "1c60b9aca93fdbc9b5f19b2d2194c91294b22281",
+      "definitions": [
+        {
+          "module": "libwebsockets",
+          "path": "Android.bp",
+          "git_blob": "2f5ea2ba287df85dbb179868f12cdf783b55b94f"
+        }
+      ]
+    },
+    {
+      "path": "external/vixl",
+      "commit": "f5c631da2f1efdd72b5fd1e20510e4042af13d77",
+      "definitions": [
+        {
+          "module": "libvixl",
+          "path": "Android.bp",
+          "git_blob": "ea33a68719db397c151bfd6e6f74ba75ccec18b9"
+        },
+        {
+          "module": "libvixld",
+          "path": "Android.bp",
+          "git_blob": "ea33a68719db397c151bfd6e6f74ba75ccec18b9"
+        }
+      ]
+    },
+    {
+      "path": "frameworks/proto_logging",
+      "commit": "64c55175f22a2714b5ba1250098ad9bbc12ec7cd",
+      "definitions": [
+        {
+          "module": "libbt-platform-protos-lite",
+          "path": "stats/enums/bluetooth/Android.bp",
+          "git_blob": "a7f726e50aada7def0fc58cbcce3180e2be1f2d6"
+        }
+      ]
+    },
+    {
+      "path": "external/bsdiff",
+      "commit": "a3a45f308bd90ef1a6e6a5e8fb92fe449b895909",
+      "definitions": [
+        {
+          "module": "libbsdiff",
+          "path": "Android.bp",
+          "git_blob": "43cf1117b73298d3ccfdaa92142edb8e113b4b94"
+        },
+        {
+          "module": "libbspatch",
+          "path": "Android.bp",
+          "git_blob": "43cf1117b73298d3ccfdaa92142edb8e113b4b94"
+        }
+      ]
+    },
+    {
+      "path": "external/libbrillo",
+      "commit": "1a96fba65179ea7d3f56207137718607415c5953",
+      "definitions": [
+        {
+          "module": "libbrillo",
+          "path": "Android.bp",
+          "git_blob": "b999c6815c854e5422d640e60d9213202c86807d"
+        },
+        {
+          "module": "libbrillo-stream",
+          "path": "Android.bp",
+          "git_blob": "b999c6815c854e5422d640e60d9213202c86807d"
+        }
+      ]
+    },
+    {
+      "path": "external/gflags",
+      "commit": "08ab5237c114d5c0eac1090c56f941d3f639d7d3",
+      "definitions": [
+        {
+          "module": "libgflags",
+          "path": "Android.bp",
+          "git_blob": "ff2b82de04f3dfaeb22225ebff53307a6e8455bc"
+        }
+      ]
+    },
+    {
+      "path": "packages/modules/adb",
+      "commit": "a877adddefdf011bfb5d4045919c6df3d3727ed3",
+      "definitions": [
+        {
+          "module": "libadb_host",
+          "path": "Android.bp",
+          "git_blob": "076cfe9f16039e1e1e18b1b458cfd7da1922b0b9"
+        }
+      ]
     }
   ],
   "full_manifest_synced": false,
