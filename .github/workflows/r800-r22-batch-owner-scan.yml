@@ -1,5 +1,6 @@
 name: SM-R800 r22 batch owner discovery
 on:
+  workflow_dispatch:
   push:
     branches: [development/r800-qpr2-kernel-20261222]
     paths:
