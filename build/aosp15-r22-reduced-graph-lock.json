@@ -1375,6 +1375,154 @@
           "git_blob": "10268b0b8c0d10b62c2be1b1fb356d2ca5509b09"
         }
       ]
+    },
+    {
+      "path": "external/fft2d",
+      "commit": "fa0ad63f8b666836f56a823de546390a6e4ff4b6",
+      "definitions": [
+        {
+          "module": "libfft2d",
+          "path": "Android.bp",
+          "git_blob": "7c18f624f013944677ce7bcc34b035ea041ede3d"
+        }
+      ]
+    },
+    {
+      "path": "external/gemmlowp",
+      "commit": "5f39d1b313f0528e11bae88b3029b54b9e1033e7",
+      "definitions": [
+        {
+          "module": "gemmlowp_headers",
+          "path": "Android.bp",
+          "git_blob": "e273be03b15d48dc60b26f0072075771cdfaf7a2"
+        }
+      ]
+    },
+    {
+      "path": "external/rnnoise",
+      "commit": "1295d6828459cc82c3c29cc5d7d297215250a74b",
+      "definitions": [
+        {
+          "module": "rnnoise_rnn_vad",
+          "path": "Android.bp",
+          "git_blob": "6c673682dca3965b4cd478546146717e81eba926"
+        }
+      ]
+    },
+    {
+      "path": "external/ruy",
+      "commit": "bb86c7ed5fb1b98a7eac808e443a46cc8b90dfc0",
+      "definitions": [
+        {
+          "module": "libruy_static",
+          "path": "Android.bp",
+          "git_blob": "495f65b3e49804cdb1c0a0613fd27ccfaa49a878"
+        },
+        {
+          "module": "libruy_headers",
+          "path": "Android.bp",
+          "git_blob": "495f65b3e49804cdb1c0a0613fd27ccfaa49a878"
+        }
+      ]
+    },
+    {
+      "path": "external/compiler-rt",
+      "commit": "7c3d14c8b49c529e04be81a3ce6f5cc23712e4c6",
+      "definitions": [
+        {
+          "module": "libcompiler_rt-extras",
+          "path": "Android.bp",
+          "git_blob": "9a0f624930044e44a9d552fe8d4beaff62383e39"
+        }
+      ]
+    },
+    {
+      "path": "external/libopus",
+      "commit": "a58d3d2adb790c104798cd88c8a3aff4fa8b82cc",
+      "definitions": [
+        {
+          "module": "libopus",
+          "path": "Android.bp",
+          "git_blob": "7c2ff7b44919732e4ab8e053638d3fe5125e17e4"
+        }
+      ]
+    },
+    {
+      "path": "external/libyuv",
+      "commit": "4e366538070a3a6c5c163c31b791eab742e1657a",
+      "definitions": [
+        {
+          "module": "libyuv",
+          "path": "Android.bp",
+          "git_blob": "506184e03c30ce14fda686fcccdbece460bdc101"
+        }
+      ]
+    },
+    {
+      "path": "external/pffft",
+      "commit": "3f1979aa0d7ad34fcf3763de7b7b8f8cd67e5bdd",
+      "definitions": [
+        {
+          "module": "libpffft",
+          "path": "Android.bp",
+          "git_blob": "49694e3e67ee99bde06353b31bc7e3175fe3c941"
+        }
+      ]
+    },
+    {
+      "path": "external/FP16",
+      "commit": "5f32b7105932ea8520a0e8811c640f936367d707",
+      "definitions": [
+        {
+          "module": "fp16_headers",
+          "path": "Android.bp",
+          "git_blob": "ee98f6f008f25d0e34172c2c27d52080a19ba3a3"
+        }
+      ]
+    },
+    {
+      "path": "external/flatbuffers",
+      "commit": "890232f25432b36107d06881e0a25aaa6b473652",
+      "definitions": [
+        {
+          "module": "flatbuffer_headers",
+          "path": "Android.bp",
+          "git_blob": "5f63853a8adec9b4731bdaaec36f9bbac2ffb575"
+        }
+      ]
+    },
+    {
+      "path": "external/libvpx",
+      "commit": "fb1b10ab9aebc7c7068eedab379b749d7e3900be",
+      "definitions": [
+        {
+          "module": "libvpx",
+          "path": "Android.bp",
+          "git_blob": "47b10c392397270a8b59190e1e020a36e304d72c"
+        }
+      ]
+    },
+    {
+      "path": "external/libaom",
+      "commit": "77c1e3ccc04c968bd2bc212e87364f250e820521",
+      "definitions": [
+        {
+          "module": "libaom",
+          "path": "Android.bp",
+          "git_blob": "620e4476424d5baa01c09d1e8e62a9e37150f80f"
+        }
+      ]
+    },
+    {
+      "path": "external/libsrtp2",
+      "commit": "90e502c7aef8d77d0622bb67d75435c6190cfc1a",
+      "definitions": [
+        {
+          "module": "libsrtp2",
+          "path": "Android.bp",
+          "git_blob": "ca7c1d99708d9536f8bde537979af4337c243876"
+        }
+      ]
     }
   ],
   "full_manifest_synced": false,
