@@ -842,11 +842,43 @@
       "commit": "8a52c7834d808308836a99fc2a6e0ed8db339086"
     },
     {
+      "path": "external/jackson-core",
+      "commit": "944f89f84d71c7cfddf0d16e984cab583aa14be3",
+      "definitions": [
+        {
+          "module": "jackson-core",
+          "path": "Android.bp",
+          "git_blob": "cdd1be9b4eed653b3ab25993119297397851c56b"
+        }
+      ]
+    },
+    {
+      "path": "external/slf4j",
+      "commit": "d4cc4a21ff30dee54251e974d02850809c70b030",
+      "definitions": [
+        {
+          "module": "slf4j-api",
+          "path": "slf4j-api/Android.bp",
+          "git_blob": "a47edb0b33030bd53e142af5844c50f768c1bb81"
+        }
+      ]
+    },
+    {
       "path": "prebuilts/clang/host/linux-x86",
       "commit": "96266255abde668f1bf100bf2c47363b96b7a21e"
     }
   ],
   "full_manifest_synced": false,
   "graph_verified": false,
-  "safe_to_flash": false
+  "safe_to_flash": false,
+  "latest_graph_evidence": {
+    "run": 51210380677,
+    "head": "77506c8cb28777df6281283be14b6ace8f25a722",
+    "checked_out_projects": 208,
+    "undefined_modules": [
+      "jackson-core",
+      "slf4j-api"
+    ],
+    "graph_exit": 1
+  }
 }
