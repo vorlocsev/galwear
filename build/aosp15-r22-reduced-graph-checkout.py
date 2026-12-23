@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import sys
 import urllib.request
+import urllib.error
+import time
 import xml.etree.ElementTree as ET
 
 BASE = "https://android.googlesource.com/"
@@ -38,9 +40,20 @@ def main(root):
     tag = "refs/tags/" + lock["tag"]
     assert tag == "refs/tags/android-15.0.0_r22"
     assert kms["references"][lock["tag"]]["manifest_revision"] == lock["manifest_commit"]
-    with urllib.request.urlopen(BASE+"platform/manifest/+/"+lock["manifest_commit"]+
-                                "/default.xml?format=TEXT", timeout=60) as response:
-        raw = base64.b64decode(response.read())
+    url = BASE+"platform/manifest/+/"+lock["manifest_commit"]+"/default.xml?format=TEXT"
+    for attempt in range(5):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as response:
+                raw = base64.b64decode(response.read(), validate=True)
+            break
+        except (urllib.error.URLError, TimeoutError) as exc:
+            if isinstance(exc, urllib.error.HTTPError) and exc.code not in (408, 429, 500, 502, 503, 504):
+                raise
+            if attempt == 4:
+                raise
+            delay = 2 ** (attempt + 1)
+            print(f"Manifest request failed: {exc}; retry in {delay}s", flush=True)
+            time.sleep(delay)
     blob = hashlib.sha1(b"blob "+str(len(raw)).encode()+b"\0"+raw).hexdigest()
     assert blob == lock["manifest_default_xml_git_blob"]
     manifest = ET.fromstring(raw)
