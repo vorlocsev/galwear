@@ -10,6 +10,10 @@ on:
       - 'device/samsung/r800/experiments/composer/manifest-candidate.xml'
       - 'build/r800_qpr2_hwc_api35.sh'
       - 'build/r800_qpr2_hwc_soong_stage.py'
+      - 'build/r800_qpr2_hwc_soong_build.sh'
+      - 'build/r800_qpr2_hwc_soong_verify.py'
+      - 'tests/test_qpr2_hwc_soong_verify.py'
+      - 'build/aosp15-kms-owner-audit.py'
       - 'tests/test_qpr2_hwc_soong_stage.py'
       - 'src/hal/Android.bp'
       - 'build/aosp15-priority-lock.json'
@@ -88,5 +92,32 @@ jobs:
         with:
           name: hwc-api35-metadata
           path: ${{ runner.temp }}/hwc-api35/hwc-api35.json
+          retention-days: 7
+          if-no-files-found: error
+
+  soong-preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Install synthetic ELF fixture tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-arm-linux-gnueabi gcc-aarch64-linux-gnu binutils
+      - name: Check strict Soong entrypoint and output verifier
+        run: |
+          bash -n build/r800_qpr2_hwc_soong_build.sh
+          python3 -m unittest discover -s tests -p test_qpr2_hwc_soong_verify.py -v
+      - name: Verify missing apksig module ownership against AOSP references
+        run: |
+          set -euo pipefail
+          python3 build/aosp15-kms-owner-audit.py "$RUNNER_TEMP/kms-owner-source" | tee "$RUNNER_TEMP/kms-owners.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apksig-module-owner-metadata
+          path: ${{ runner.temp }}/kms-owners.json
           retention-days: 7
           if-no-files-found: error
