@@ -1,0 +1,30 @@
+name: SM-R800 r22 Java owner discovery
+on:
+  push:
+    branches:
+      - staging/r800-r22-aws-crt-20261223
+    paths:
+      - 'build/aosp15-r22-java-owner-scan.py'
+      - '.github/workflows/r800-r22-java-owner-scan.yml'
+permissions:
+  contents: read
+jobs:
+  discover:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Scan exact Android 15 r22 module definitions
+        run: |
+          set -euo pipefail
+          python3 build/aosp15-r22-java-owner-scan.py "$RUNNER_TEMP/java-scan" "$RUNNER_TEMP/java-owners.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: java-owner-evidence
+          path: ${{ runner.temp }}/java-owners.json
+          if-no-files-found: warn
+          retention-days: 7
