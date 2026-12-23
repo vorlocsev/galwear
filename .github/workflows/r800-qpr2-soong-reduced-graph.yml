@@ -17,7 +17,6 @@ jobs:
     env:
       GIT_TERMINAL_PROMPT: '0'
       GIT_CONFIG_NOSYSTEM: '1'
-      GIT_CONFIG_GLOBAL: /dev/null
       GOPROXY: 'off'
       GOSUMDB: 'off'
       GOTOOLCHAIN: local
@@ -27,12 +26,16 @@ jobs:
         with:
           persist-credentials: false
       - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-      - name: Fetch 208 pinned r22 reference projects
+      - name: Fetch 210 pinned r22 reference projects
+        env:
+          GIT_CONFIG_GLOBAL: /dev/null
         run: |
           set -euo pipefail
           mkdir "$RUNNER_TEMP/r22-evidence"
           python3 build/aosp15-r22-reduced-graph-checkout.py "$RUNNER_TEMP/r22-tree" "$RUNNER_TEMP/r22-evidence/checkout.json"
       - name: Generate actual Soong Ninja graph
+        env:
+          GIT_CONFIG_GLOBAL: /dev/null
         run: |
           set -eo pipefail
           export TOP="$RUNNER_TEMP/r22-tree"
