@@ -877,6 +877,22 @@
     {
       "path": "prebuilts/clang/host/linux-x86",
       "commit": "96266255abde668f1bf100bf2c47363b96b7a21e"
+    },
+    {
+      "path": "external/sdk-platform-java",
+      "commit": "882aa7c72c3cd3b66e72a261bdd69b93f7de7670",
+      "definitions": [
+        {
+          "module": "google-api-common",
+          "path": "api-common-java/Android.bp",
+          "git_blob": "eb4a05697643108c3b338a1125f376804d72ce50"
+        },
+        {
+          "module": "proto-google-common-protos",
+          "path": "java-common-protos/proto-google-common-protos/Android.bp",
+          "git_blob": "3b4d0690778061f1046a1a3e7b0a3237632125e7"
+        }
+      ]
     }
   ],
   "full_manifest_synced": false,
@@ -892,5 +908,9 @@
       "proto-google-common-protos"
     ],
     "graph_exit": 1
+  },
+  "java_owner_discovery": {
+    "run": 51242299939,
+    "head": "01ac084b48a1ae4efb2963b4f650286b67300f1a"
   }
 }
