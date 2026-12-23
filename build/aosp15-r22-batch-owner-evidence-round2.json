@@ -1,0 +1,167 @@
+{
+  "run": 51381953699,
+  "head": "65ee4f7a68ed846812be8939a93bcb1fc6d54db5",
+  "projects": [
+    {
+      "project": "external/fft2d",
+      "revision": "fa0ad63f8b666836f56a823de546390a6e4ff4b6",
+      "scanned": 1,
+      "matches": [
+        {
+          "module": "libfft2d",
+          "path": "Android.bp",
+          "git_blob": "7c18f624f013944677ce7bcc34b035ea041ede3d"
+        }
+      ]
+    },
+    {
+      "project": "external/gemmlowp",
+      "revision": "5f39d1b313f0528e11bae88b3029b54b9e1033e7",
+      "scanned": 2,
+      "matches": [
+        {
+          "module": "gemmlowp_headers",
+          "path": "Android.bp",
+          "git_blob": "e273be03b15d48dc60b26f0072075771cdfaf7a2"
+        }
+      ]
+    },
+    {
+      "project": "external/rnnoise",
+      "revision": "1295d6828459cc82c3c29cc5d7d297215250a74b",
+      "scanned": 1,
+      "matches": [
+        {
+          "module": "rnnoise_rnn_vad",
+          "path": "Android.bp",
+          "git_blob": "6c673682dca3965b4cd478546146717e81eba926"
+        }
+      ]
+    },
+    {
+      "project": "external/ruy",
+      "revision": "bb86c7ed5fb1b98a7eac808e443a46cc8b90dfc0",
+      "scanned": 1,
+      "matches": [
+        {
+          "module": "libruy_static",
+          "path": "Android.bp",
+          "git_blob": "495f65b3e49804cdb1c0a0613fd27ccfaa49a878"
+        },
+        {
+          "module": "libruy_headers",
+          "path": "Android.bp",
+          "git_blob": "495f65b3e49804cdb1c0a0613fd27ccfaa49a878"
+        }
+      ]
+    },
+    {
+      "project": "external/compiler-rt",
+      "revision": "7c3d14c8b49c529e04be81a3ce6f5cc23712e4c6",
+      "scanned": 1,
+      "matches": [
+        {
+          "module": "libcompiler_rt-extras",
+          "path": "Android.bp",
+          "git_blob": "9a0f624930044e44a9d552fe8d4beaff62383e39"
+        }
+      ]
+    },
+    {
+      "project": "external/libopus",
+      "revision": "a58d3d2adb790c104798cd88c8a3aff4fa8b82cc",
+      "scanned": 2,
+      "matches": [
+        {
+          "module": "libopus",
+          "path": "Android.bp",
+          "git_blob": "7c2ff7b44919732e4ab8e053638d3fe5125e17e4"
+        }
+      ]
+    },
+    {
+      "project": "external/libyuv",
+      "revision": "4e366538070a3a6c5c163c31b791eab742e1657a",
+      "scanned": 2,
+      "matches": [
+        {
+          "module": "libyuv",
+          "path": "Android.bp",
+          "git_blob": "506184e03c30ce14fda686fcccdbece460bdc101"
+        }
+      ]
+    },
+    {
+      "project": "external/pffft",
+      "revision": "3f1979aa0d7ad34fcf3763de7b7b8f8cd67e5bdd",
+      "scanned": 1,
+      "matches": [
+        {
+          "module": "libpffft",
+          "path": "Android.bp",
+          "git_blob": "49694e3e67ee99bde06353b31bc7e3175fe3c941"
+        }
+      ]
+    },
+    {
+      "project": "external/FP16",
+      "revision": "5f32b7105932ea8520a0e8811c640f936367d707",
+      "scanned": 1,
+      "matches": [
+        {
+          "module": "fp16_headers",
+          "path": "Android.bp",
+          "git_blob": "ee98f6f008f25d0e34172c2c27d52080a19ba3a3"
+        }
+      ]
+    },
+    {
+      "project": "external/flatbuffers",
+      "revision": "890232f25432b36107d06881e0a25aaa6b473652",
+      "scanned": 2,
+      "matches": [
+        {
+          "module": "flatbuffer_headers",
+          "path": "Android.bp",
+          "git_blob": "5f63853a8adec9b4731bdaaec36f9bbac2ffb575"
+        }
+      ]
+    },
+    {
+      "project": "external/libvpx",
+      "revision": "fb1b10ab9aebc7c7068eedab379b749d7e3900be",
+      "scanned": 1,
+      "matches": [
+        {
+          "module": "libvpx",
+          "path": "Android.bp",
+          "git_blob": "47b10c392397270a8b59190e1e020a36e304d72c"
+        }
+      ]
+    },
+    {
+      "project": "external/libaom",
+      "revision": "77c1e3ccc04c968bd2bc212e87364f250e820521",
+      "scanned": 1,
+      "matches": [
+        {
+          "module": "libaom",
+          "path": "Android.bp",
+          "git_blob": "620e4476424d5baa01c09d1e8e62a9e37150f80f"
+        }
+      ]
+    },
+    {
+      "project": "external/libsrtp2",
+      "revision": "90e502c7aef8d77d0622bb67d75435c6190cfc1a",
+      "scanned": 1,
+      "matches": [
+        {
+          "module": "libsrtp2",
+          "path": "Android.bp",
+          "git_blob": "ca7c1d99708d9536f8bde537979af4337c243876"
+        }
+      ]
+    }
+  ]
+}
