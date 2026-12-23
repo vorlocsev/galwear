@@ -904,6 +904,17 @@
           "git_blob": "1d5c52660cdd118e4b9b05be193d1d291678b29a"
         }
       ]
+    },
+    {
+      "path": "external/threetenbp",
+      "commit": "761b3f507e07ae42b4ad4333aa5dc559de53e1fb",
+      "definitions": [
+        {
+          "module": "threetenbp",
+          "path": "Android.bp",
+          "git_blob": "8489dfced4078de93d90a990fd3d05e86d4bf9a7"
+        }
+      ]
     }
   ],
   "full_manifest_synced": false,
