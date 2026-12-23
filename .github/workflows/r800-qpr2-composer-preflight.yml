@@ -9,6 +9,9 @@ on:
       - 'tests/test_qpr2_composer_matrix.py'
       - 'device/samsung/r800/experiments/composer/manifest-candidate.xml'
       - 'build/r800_qpr2_hwc_api35.sh'
+      - 'build/r800_qpr2_hwc_soong_stage.py'
+      - 'tests/test_qpr2_hwc_soong_stage.py'
+      - 'src/hal/Android.bp'
       - 'build/aosp15-priority-lock.json'
       - 'src/hal/hwcomposer_r800.c'
       - 'src/hal/r800_decon_abi.h'
@@ -43,6 +46,8 @@ jobs:
             test "$(git -C "$dir" rev-parse 'FETCH_HEAD^{commit}')" = "$expected"
             git -C "$dir" checkout --detach "$expected"
           done
+      - name: Test isolated HWC Soong source staging
+        run: python3 -m unittest discover -s tests -p test_qpr2_hwc_soong_stage.py -v
       - name: Test Composer matrix candidate
         run: python3 -m unittest discover -s tests -p test_qpr2_composer_matrix.py -v
       - name: Audit actual Android 15 framework Composer matrices
