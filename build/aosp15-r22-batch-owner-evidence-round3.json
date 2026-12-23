@@ -1,0 +1,158 @@
+{
+  "run": 51393377481,
+  "head": "37591827683f41f25883690ecdc6bbe0487cf34b",
+  "projects": [
+    {
+      "project": "system/teeui",
+      "revision": "20bfefbe1966c142a35ae1ab84a8af250b3fd403",
+      "scanned": 7,
+      "matches": [
+        {
+          "module": "libteeui",
+          "path": "libteeui/Android.bp",
+          "git_blob": "b349a1088a1aeef9ed0358a8c3ad1f081301ccbd"
+        }
+      ]
+    },
+    {
+      "project": "external/puffin",
+      "revision": "07fb1d065b7cfb4729786fadd42a612532d2f466",
+      "scanned": 1,
+      "matches": [
+        {
+          "module": "libpuffdiff",
+          "path": "Android.bp",
+          "git_blob": "fdaab475adc5bc37e22b0fc2d3006b4f5c52089a"
+        },
+        {
+          "module": "libpuffpatch",
+          "path": "Android.bp",
+          "git_blob": "fdaab475adc5bc37e22b0fc2d3006b4f5c52089a"
+        }
+      ]
+    },
+    {
+      "project": "system/tools/mkbootimg",
+      "revision": "ca3fa710f8bcbb9d3e6a3929ba3ecc841aca0677",
+      "scanned": 3,
+      "matches": [
+        {
+          "module": "bootimg_headers",
+          "path": "Android.bp",
+          "git_blob": "cb02c0fe77c2b2d7554d65f7d0a743ba44f40bbf"
+        }
+      ]
+    },
+    {
+      "project": "external/google-fruit",
+      "revision": "a65addddcf69f38db5b288d787b6b7571a57bb8f",
+      "scanned": 1,
+      "matches": [
+        {
+          "module": "libfruit",
+          "path": "Android.bp",
+          "git_blob": "f68b771fe2e07431ea52c2ff5c2bcd24d4aed00d"
+        }
+      ]
+    },
+    {
+      "project": "external/libwebsockets",
+      "revision": "1c60b9aca93fdbc9b5f19b2d2194c91294b22281",
+      "scanned": 1,
+      "matches": [
+        {
+          "module": "libwebsockets",
+          "path": "Android.bp",
+          "git_blob": "2f5ea2ba287df85dbb179868f12cdf783b55b94f"
+        }
+      ]
+    },
+    {
+      "project": "external/vixl",
+      "revision": "f5c631da2f1efdd72b5fd1e20510e4042af13d77",
+      "scanned": 1,
+      "matches": [
+        {
+          "module": "libvixl",
+          "path": "Android.bp",
+          "git_blob": "ea33a68719db397c151bfd6e6f74ba75ccec18b9"
+        },
+        {
+          "module": "libvixld",
+          "path": "Android.bp",
+          "git_blob": "ea33a68719db397c151bfd6e6f74ba75ccec18b9"
+        }
+      ]
+    },
+    {
+      "project": "frameworks/proto_logging",
+      "revision": "64c55175f22a2714b5ba1250098ad9bbc12ec7cd",
+      "scanned": 18,
+      "matches": [
+        {
+          "module": "libbt-platform-protos-lite",
+          "path": "stats/enums/bluetooth/Android.bp",
+          "git_blob": "a7f726e50aada7def0fc58cbcce3180e2be1f2d6"
+        }
+      ]
+    },
+    {
+      "project": "external/bsdiff",
+      "revision": "a3a45f308bd90ef1a6e6a5e8fb92fe449b895909",
+      "scanned": 1,
+      "matches": [
+        {
+          "module": "libbsdiff",
+          "path": "Android.bp",
+          "git_blob": "43cf1117b73298d3ccfdaa92142edb8e113b4b94"
+        },
+        {
+          "module": "libbspatch",
+          "path": "Android.bp",
+          "git_blob": "43cf1117b73298d3ccfdaa92142edb8e113b4b94"
+        }
+      ]
+    },
+    {
+      "project": "external/libbrillo",
+      "revision": "1a96fba65179ea7d3f56207137718607415c5953",
+      "scanned": 1,
+      "matches": [
+        {
+          "module": "libbrillo",
+          "path": "Android.bp",
+          "git_blob": "b999c6815c854e5422d640e60d9213202c86807d"
+        },
+        {
+          "module": "libbrillo-stream",
+          "path": "Android.bp",
+          "git_blob": "b999c6815c854e5422d640e60d9213202c86807d"
+        }
+      ]
+    },
+    {
+      "project": "external/gflags",
+      "revision": "08ab5237c114d5c0eac1090c56f941d3f639d7d3",
+      "scanned": 1,
+      "matches": [
+        {
+          "module": "libgflags",
+          "path": "Android.bp",
+          "git_blob": "ff2b82de04f3dfaeb22225ebff53307a6e8455bc"
+        }
+      ]
+    },
+    {
+      "project": "packages/modules/adb",
+      "revision": "a877adddefdf011bfb5d4045919c6df3d3727ed3",
+      "scanned": 16,
+      "matches": [
+        {
+          "module": "libadb_host",
+          "path": "Android.bp",
+          "git_blob": "076cfe9f16039e1e1e18b1b458cfd7da1922b0b9"
+        }
+      ]
+    }
+  ]
+}
