@@ -1,0 +1,85 @@
+name: SM-R800 Android 15 r22 reduced Soong graph (NON-RELEASE)
+on:
+  push:
+    branches:
+      - development/r800-qpr2-kernel-20261222
+    paths:
+      - 'build/aosp15-r22-reduced-graph-lock.json'
+      - 'build/aosp15-r22-reduced-graph-checkout.py'
+      - 'build/aosp15-kms-owners-lock.json'
+      - '.github/workflows/r800-qpr2-soong-reduced-graph.yml'
+permissions:
+  contents: read
+jobs:
+  strict-graph:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GIT_TERMINAL_PROMPT: '0'
+      GIT_CONFIG_NOSYSTEM: '1'
+      GIT_CONFIG_GLOBAL: /dev/null
+      GOPROXY: 'off'
+      GOSUMDB: 'off'
+      GOTOOLCHAIN: local
+      ALLOW_MISSING_DEPENDENCIES: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Fetch 208 pinned r22 reference projects
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/r22-evidence"
+          python3 build/aosp15-r22-reduced-graph-checkout.py "$RUNNER_TEMP/r22-tree" "$RUNNER_TEMP/r22-evidence/checkout.json"
+      - name: Generate actual Soong Ninja graph
+        run: |
+          set -eo pipefail
+          export TOP="$RUNNER_TEMP/r22-tree"
+          export OUT_DIR="$TOP/out"
+          export TARGET_PRODUCT=aosp_arm64
+          export TARGET_RELEASE=aosp_current
+          export TARGET_BUILD_VARIANT=userdebug
+          export TARGET_BUILD_TYPE=release
+          unset SOONG_ALLOW_MISSING_DEPENDENCIES
+          cd "$TOP"
+          test -x build/soong/soong_ui.bash
+          test -x prebuilts/go/linux-x86/bin/go
+          source build/soong/scripts/microfactory.bash
+          soong_build_go soong_ui android/soong/cmd/soong_ui
+          soong_build_go soong_build android/soong/cmd/soong_build
+          sha256sum "$OUT_DIR/soong_ui" "$OUT_DIR/soong_build"
+          set +e
+          timeout 600 build/soong/soong_ui.bash --make-mode -j2 nothing 2>&1 | tee "$OUT_DIR/galwear-graph-probe.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          python3 - "$OUT_DIR" "$rc" "$RUNNER_TEMP/r22-evidence" <<'PY'
+          import collections, hashlib, json, pathlib, re, sys
+          out, rc, evidence = pathlib.Path(sys.argv[1]), int(sys.argv[2]), pathlib.Path(sys.argv[3])
+          raw = (out/"galwear-graph-probe.log").read_text(errors="replace")
+          clean = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw)
+          missing = collections.Counter(re.findall(r'depends on undefined module "([^"]+)"', clean))
+          graphs = []
+          for path in sorted((out/"soong").glob("build*.ninja")):
+              if path.is_file() and path.stat().st_size:
+                  with path.open("rb") as f:
+                      digest = hashlib.file_digest(f, "sha256").hexdigest()
+                  graphs.append(dict(path=path.name, bytes=path.stat().st_size, sha256=digest))
+          passed = rc==0 and bool(graphs) and not missing
+          report = dict(tag="android-15.0.0_r22", reference_product="aosp_arm64",
+                        graph_exit=rc, undefined_modules=dict(sorted(missing.items())),
+                        graph_candidates=graphs, ninja_graph_generated=passed,
+                        full_manifest_synced=False, hwc_soong_build_verified=False,
+                        safe_to_flash=False)
+          (evidence/"graph.json").write_text(json.dumps(report,indent=2)+"\n")
+          print(json.dumps(report,indent=2))
+          if not passed:
+              raise SystemExit("Strict reduced graph remains blocked")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r22-reduced-soong-graph-evidence
+          path: ${{ runner.temp }}/r22-evidence/
+          retention-days: 7
+          if-no-files-found: warn
