@@ -47,7 +47,7 @@ def main(root):
     assert manifest.find("default").get("revision") == tag
     projects = {p.get("path",p.get("name")):p for p in manifest.findall("project")}
     entries = lock["projects"]
-    assert len(entries)==208 and len({e["path"] for e in entries})==208
+    assert len(entries)==210 and len({e["path"] for e in entries})==210
     rows = []
     for entry in entries:
         path, expected = entry["path"], entry["commit"]
@@ -88,6 +88,12 @@ def main(root):
         git(dest,"checkout","--detach",actual)
         if git(dest,"status","--porcelain","--untracked-files=no"):
             raise RuntimeError("Modified checkout: "+path)
+        for spec in entry.get("definitions", []):
+            bp=relative(spec["path"])
+            if git(dest,"hash-object",str(bp))!=spec["git_blob"]:
+                raise RuntimeError("Module definition blob mismatch: "+spec["module"])
+            if spec["module"] not in re.findall(r'\bname\s*:\s*"([^"]+)"',(dest/bp).read_text()):
+                raise RuntimeError("Module definition missing: "+spec["module"])
         for name,spec in kms["modules"].items():
             if spec["project"]==path:
                 assert expected==kms["references"][lock["tag"]]["projects"][path]
