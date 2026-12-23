@@ -1,42 +1,14 @@
 {
-  "run": 51383249746,
-  "head": "6b90dd5b47013b88bddba7ff217488115a86300a",
+  "run": 51433273737,
+  "head": "997e5260204d2ae43875cf0290d5b3488e329558",
   "modules": [
-    "bootimg_headers",
-    "libadb_host",
-    "libbrillo",
-    "libbrillo-stream",
-    "libbsdiff",
-    "libbspatch",
-    "libbt-platform-protos-lite",
-    "libfruit",
-    "libgflags",
-    "libpuffdiff",
-    "libpuffpatch",
-    "libteeui",
-    "libvixl",
-    "libvixld",
-    "libvts_vintf_test_common",
-    "libwebsockets",
-    "platform_tools_version"
+    "libbz",
+    "libdivsufsort",
+    "libdivsufsort64"
   ],
   "occurrences": {
-    "libgflags": 7,
-    "libvixl": 1,
-    "libvixld": 1,
-    "libvts_vintf_test_common": 1,
-    "bootimg_headers": 2,
-    "libadb_host": 1,
-    "libteeui": 1,
-    "libwebsockets": 1,
-    "libfruit": 1,
-    "libbrillo-stream": 4,
-    "libbrillo": 4,
-    "libbt-platform-protos-lite": 2,
-    "platform_tools_version": 1,
-    "libbsdiff": 1,
-    "libpuffdiff": 1,
-    "libbspatch": 1,
-    "libpuffpatch": 1
+    "libbz": 2,
+    "libdivsufsort64": 1,
+    "libdivsufsort": 1
   }
 }
