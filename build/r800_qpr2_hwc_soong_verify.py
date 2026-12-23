@@ -44,7 +44,8 @@ def verify(output, manifest, target):
                             bytes=path.stat().st_size,needed=needed,hmi_exported=True))
     return dict(schema=1,module=MODULE,reference_lunch_target=target,
                 resolved_manifest_sha256=sha(manifest),verified_elf_outputs=records,
-                soong_build_verified=True,installed_product_library_found=False,
+                soong_output_elf_checks_passed=True,soong_invocation_independently_verified=False,
+                installed_product_library_found=False,
                 hwc_service_registered=False,runtime_verified=False,safe_to_flash=False)
 
 if __name__ == "__main__":
