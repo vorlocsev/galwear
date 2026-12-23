@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Read-only exact module-name discovery; no dependency substitution."""
 import json
+import base64
+import hashlib
+import urllib.request
+import xml.etree.ElementTree as ET
 import re
 import subprocess
 import sys
@@ -18,12 +22,20 @@ def git(root, *args):
 
 def main(root):
     root.mkdir()
+    lock = json.loads(Path(__file__).with_name('aosp15-r22-reduced-graph-lock.json').read_text())
+    url = 'https://android.googlesource.com/platform/manifest/+/'+lock['manifest_commit']+'/default.xml?format=TEXT'
+    with urllib.request.urlopen(url, timeout=60) as response:
+        raw = base64.b64decode(response.read())
+    if hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()!=lock['manifest_default_xml_git_blob']:
+        raise ValueError('Manifest blob mismatch')
+    manifest = ET.fromstring(raw)
+    mapping = {p.get('path',p.get('name')):p.get('name') for p in manifest.findall('project')}
     results = []
     for i, project in enumerate(PROJECTS):
         dest = root/str(i)
         dest.mkdir()
         git(dest,"init","-q")
-        git(dest,"remote","add","origin","https://android.googlesource.com/platform/"+project)
+        git(dest,"remote","add","origin","https://android.googlesource.com/"+mapping[project])
         git(dest,"-c","protocol.version=2","fetch","--depth=1","--filter=blob:none","--no-tags","origin",TAG)
         revision = git(dest,"rev-parse","FETCH_HEAD^{commit}").decode().strip()
         paths = git(dest,"ls-tree","-r","--name-only",revision).decode().splitlines()
