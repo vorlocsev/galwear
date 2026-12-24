@@ -2105,6 +2105,17 @@
           "git_blob": "c3c678f669388d1970dee99179fd1dd773267cee"
         }
       ]
+    },
+    {
+      "path": "external/python/pyee",
+      "commit": "edea49cf2e82aaa88e33735406bc7de10b7179bb",
+      "definitions": [
+        {
+          "module": "pyee",
+          "path": "Android.bp",
+          "git_blob": "33439fa6d6cfa88c475f8ffde2aacec9433008f0"
+        }
+      ]
     }
   ],
   "full_manifest_synced": false,
