@@ -2171,6 +2171,22 @@
           "git_blob": "49fe6f1357077fe41ccd741f3ba305246576c0a7"
         }
       ]
+    },
+    {
+      "path": "external/pigweed",
+      "commit": "61c4878ac05f98d0ceed94b57d316916de578985",
+      "definitions": [
+        {
+          "module": "pw_rpc_generate_nanopb_rpc_header",
+          "path": "pw_rpc/Android.bp",
+          "git_blob": "aa4a362a731acd6b70adefa21c6720e24adf1f35"
+        },
+        {
+          "module": "pw_rpc_generate_nanopb_proto",
+          "path": "pw_rpc/Android.bp",
+          "git_blob": "aa4a362a731acd6b70adefa21c6720e24adf1f35"
+        }
+      ]
     }
   ],
   "full_manifest_synced": false,
