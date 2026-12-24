@@ -1,0 +1,23 @@
+{
+  "run": 51512569451,
+  "head": "1efd0e7294f1eec18d4a95d6c5416bc7724080e0",
+  "projects": [
+    {
+      "project": "external/pigweed",
+      "revision": "61c4878ac05f98d0ceed94b57d316916de578985",
+      "scanned": 65,
+      "matches": [
+        {
+          "module": "pw_rpc_generate_nanopb_rpc_header",
+          "path": "pw_rpc/Android.bp",
+          "git_blob": "aa4a362a731acd6b70adefa21c6720e24adf1f35"
+        },
+        {
+          "module": "pw_rpc_generate_nanopb_proto",
+          "path": "pw_rpc/Android.bp",
+          "git_blob": "aa4a362a731acd6b70adefa21c6720e24adf1f35"
+        }
+      ]
+    }
+  ]
+}
