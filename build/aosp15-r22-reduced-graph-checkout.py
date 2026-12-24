@@ -94,7 +94,17 @@ def main(root):
                 raise RuntimeError("Partial clone not confirmed")
             git(dest,"sparse-checkout","set","--cone",*[str(relative(p)) for p in sparse])
         else:
-            git(dest,"fetch","--depth=1","--no-tags",upstream,tag)
+            for attempt in range(3):
+                try:
+                    print(f"Fetching {path}: attempt {attempt+1}/3", flush=True)
+                    git(dest,"fetch","--depth=1","--no-tags",upstream,tag)
+                    break
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+                    if attempt == 2:
+                        raise
+                    delay = 5 * (2 ** attempt)
+                    print(f"Fetch failed for {path}: {exc}; retry in {delay}s", flush=True)
+                    time.sleep(delay)
         actual = git(dest,"rev-parse","FETCH_HEAD^{commit}")
         if actual!=expected:
             raise RuntimeError("Revision mismatch: "+path)
