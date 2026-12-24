@@ -1,0 +1,18 @@
+{
+  "run": 51496607204,
+  "head": "5d794e2fe7d17311f6fa5691338e3ae7f59e12b1",
+  "projects": [
+    {
+      "project": "external/python/pyee",
+      "revision": "edea49cf2e82aaa88e33735406bc7de10b7179bb",
+      "scanned": 1,
+      "matches": [
+        {
+          "module": "pyee",
+          "path": "Android.bp",
+          "git_blob": "33439fa6d6cfa88c475f8ffde2aacec9433008f0"
+        }
+      ]
+    }
+  ]
+}
