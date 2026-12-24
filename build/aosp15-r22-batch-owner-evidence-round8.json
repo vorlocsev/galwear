@@ -1,0 +1,66 @@
+{
+  "run": 51506978061,
+  "head": "97be3c96bdcb41374c1f7950ba8a2682e7df7834",
+  "projects": [
+    {
+      "project": "external/libphonenumber",
+      "revision": "e3ee85ea7a059d2c4cb054859ee23ab42559378c",
+      "scanned": 1,
+      "matches": [
+        {
+          "module": "libphonenumber-platform",
+          "path": "Android.bp",
+          "git_blob": "b4ca44d7fa9c911ce6fc83a41687bf912a9bbb2f"
+        }
+      ]
+    },
+    {
+      "project": "frameworks/opt/telephony",
+      "revision": "1340da9fbb1290ad27ba819a98e9c42132834bf4",
+      "scanned": 5,
+      "matches": [
+        {
+          "module": "telephony_flags",
+          "path": "flags/Android.bp",
+          "git_blob": "edcfc3fdc613bebbc9ce267260d985e1fb8dba83"
+        }
+      ]
+    },
+    {
+      "project": "packages/modules/Uwb",
+      "revision": "d88b2a81d27f9d404ebfb88703b08b1539f03047",
+      "scanned": 34,
+      "matches": [
+        {
+          "module": "ranging_aconfig_flags",
+          "path": "ranging/flags/Android.bp",
+          "git_blob": "10b0dcda6a88f244adcd707911d45aae614231fe"
+        }
+      ]
+    },
+    {
+      "project": "external/rappor",
+      "revision": "2abb31345f6c95944768b5222a9a5ed3fc68cc00",
+      "scanned": 1,
+      "matches": [
+        {
+          "module": "rappor",
+          "path": "Android.bp",
+          "git_blob": "99a16fab91d65011a60aa8d90e4086d707c899b0"
+        }
+      ]
+    },
+    {
+      "project": "system/chre",
+      "revision": "84e339476a462649f82315436d70fd732297a399",
+      "scanned": 21,
+      "matches": [
+        {
+          "module": "chre_flags",
+          "path": "Android.bp",
+          "git_blob": "49fe6f1357077fe41ccd741f3ba305246576c0a7"
+        }
+      ]
+    }
+  ]
+}
