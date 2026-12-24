@@ -1,12 +1,32 @@
 {
-  "run": 51507998756,
-  "head": "843ec05e009cb6c9d6ccebe6785d3934cc9c9470",
+  "run": 51611418380,
+  "head": "e97694f1c1d9572e48289f19bede0d7277c05ab7",
   "modules": [
-    "pw_rpc_generate_nanopb_proto",
-    "pw_rpc_generate_nanopb_rpc_header"
+    "adb_py",
+    "emboss_compiler",
+    "google-api-services-compute",
+    "google-api-services-storage",
+    "libimage_io",
+    "libprotobuf-c-nano",
+    "libvts_vintf_test_common",
+    "pn532-python",
+    "py-google-api-python-client",
+    "py-httplib2",
+    "py-oauth2client",
+    "telecom_flags"
   ],
   "occurrences": {
-    "pw_rpc_generate_nanopb_proto": 2,
-    "pw_rpc_generate_nanopb_rpc_header": 1
+    "libprotobuf-c-nano": 1,
+    "emboss_compiler": 1,
+    "py-httplib2": 3,
+    "telecom_flags": 1,
+    "libimage_io": 1,
+    "adb_py": 1,
+    "libvts_vintf_test_common": 1,
+    "pn532-python": 2,
+    "py-google-api-python-client": 4,
+    "py-oauth2client": 4,
+    "google-api-services-compute": 1,
+    "google-api-services-storage": 1
   }
 }
